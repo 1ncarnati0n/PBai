@@ -14,13 +14,14 @@ use gpui::{
     App, AppContext, Bounds, Context, FontWeight, IntoElement, ParentElement, Render, Styled,
     Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
+use pbai_core::{ProgressSnapshot, StageStatus};
 use tracing_subscriber::EnvFilter;
 
 use crate::format::{fmt_krw, fmt_usd};
 use crate::state::{ActivePage, DataSource, PbaiApp, TrackFilter};
 use crate::views::{
-    advisor::render_advisor, dashboard::render_dashboard, portfolio::render_portfolio,
-    settings::render_settings, strategy::render_strategy,
+    advisor::render_advisor, card, dashboard::render_dashboard, portfolio::render_portfolio,
+    ratio_bar, settings::render_settings, strategy::render_strategy,
 };
 
 const NAV_ITEMS: [(ActivePage, &str); 5] = [
@@ -237,6 +238,19 @@ impl Render for PbaiApp {
                             Tone::Warning
                         })
                         .dot(),
+                    )
+                    .child(
+                        Badge::new(if self.config.openai.is_configured() {
+                            "GPT 서브 OK"
+                        } else {
+                            "GPT 서브 미설정"
+                        })
+                        .tone(if self.config.openai.is_configured() {
+                            Tone::Success
+                        } else {
+                            Tone::Neutral
+                        })
+                        .dot(),
                     ),
             )
             .child(
@@ -275,6 +289,10 @@ impl Render for PbaiApp {
             .flex()
             .flex_col()
             .gap_4();
+
+        if let Some(snap) = &self.active_progress {
+            content_col = content_col.child(render_progress_banner(snap, entity.clone(), cx));
+        }
 
         if let Some((is_err, msg)) = &self.status_message {
             content_col = content_col.child(
@@ -316,6 +334,95 @@ impl Render for PbaiApp {
                     .child(content_col),
             )
     }
+}
+
+fn render_progress_banner(
+    snap: &ProgressSnapshot,
+    entity: gpui::Entity<PbaiApp>,
+    cx: &App,
+) -> impl IntoElement {
+    let colors = &cx.theme().colors;
+    let bar_color = if snap.is_error {
+        colors.danger
+    } else if snap.is_finished {
+        colors.success
+    } else {
+        colors.info
+    };
+
+    let mut stage_row = div().flex().flex_row().flex_wrap().gap_2();
+    for st in &snap.stages {
+        let (prefix, tone) = match st.status {
+            StageStatus::Pending => ("○", Tone::Neutral),
+            StageStatus::Running => ("●", Tone::Info),
+            StageStatus::Completed => ("✓", Tone::Success),
+            StageStatus::Skipped => ("–", Tone::Warning),
+            StageStatus::Failed => ("✕", Tone::Danger),
+        };
+        let label = match &st.detail {
+            Some(d) if !d.is_empty() => format!("{prefix} {} ({d})", st.label),
+            _ => format!("{prefix} {}", st.label),
+        };
+        stage_row = stage_row.child(Badge::new(label).tone(tone));
+    }
+
+    let elapsed_s = (snap.elapsed_ms as f64) / 1000.0;
+    let mut header = div()
+        .flex()
+        .flex_row()
+        .justify_between()
+        .items_center()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.fg)
+                        .child(format!(
+                            "{} — {}",
+                            snap.title, snap.active_label
+                        )),
+                )
+                .child(
+                    Badge::new(format!(
+                        "{}% ({}/{}) · {:.1}s",
+                        snap.percent, snap.current_step, snap.total_steps, elapsed_s
+                    ))
+                    .tone(if snap.is_error {
+                        Tone::Danger
+                    } else if snap.is_finished {
+                        Tone::Success
+                    } else {
+                        Tone::Info
+                    }),
+                ),
+        );
+
+    if snap.is_finished {
+        header = header.child(
+            Button::new("dismiss-progress-btn", "닫기")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |_, _, cx| {
+                    entity.update(cx, |app, cx| app.dismiss_progress(cx));
+                }),
+        );
+    }
+
+    card(colors)
+        .border_color(bar_color)
+        .gap_2()
+        .child(header)
+        .child(ratio_bar(snap.percent as f32, bar_color, cx))
+        .when_some(snap.detail.clone(), |el, d| {
+            el.child(div().text_xs().text_color(colors.fg_muted).child(d))
+        })
+        .child(stage_row)
 }
 
 fn main() {

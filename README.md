@@ -54,12 +54,17 @@ flowchart TD
     W --> D["일간 전략 (Daily) — KR+US 장 통합 브리핑·오늘의 체크리스트"]
 ```
 
-| 주기 | 기본 모델 (`.env` 설정 가능) | 주요 분석 및 산출물 |
-|---|---|---|
-| **분기 (`Quarterly`)** | `claude-opus-4-6` | 2-Track 목표 비중 적정성, 핵심 투자 논리(Thesis), 단일종목·현금 한도 재평가 |
-| **월간 (`Monthly`)** | `claude-opus-4-6` | 월 신규 적립금 Track A vs Track B 배분액, 괴리율 기반 리밸런싱 우선순위 |
-| **주간 (`Weekly`)** | `claude-opus-4-6` | 트랙별 주간 손익·환율 변화 점검, 섹터/종목 편중 및 차주 대응 시나리오 |
-| **일간 (`Daily`)** | `claude-sonnet-4-6` | 국내·미국장 포지션 점검, 오늘 직접 실행할 매수/매도/관망 체크리스트 |
+| 역할 | 에이전트 | 기본 프로바이더 & 모델 (`Balanced`) | 주요 분석 및 산출물 |
+|---|---|---|---|
+| **분기 (`Quarterly`)** | 분기 CIO | Claude `claude-opus-5-5` (`high`) | 2-Track 목표 비중 적정성, 핵심 투자 논리(Thesis), 단일종목·현금 한도 재평가 |
+| **월간 (`Monthly`)** | 월간 자산배분가 | Claude `claude-opus-5-5` (`high`) | 월 신규 적립금 Track A vs Track B 배분액, 괴리율 기반 리밸런싱 우선순위 |
+| **주간 (`Weekly`)** | 주간 리스크 매니저 | Claude `claude-sonnet-5-5` (`medium`) | 트랙별 주간 손익·환율 변화 점검, 섹터/종목 편중 및 차주 대응 시나리오 |
+| **일간 (`Daily`)** | 일간 데스크 | Claude `claude-sonnet-5-5` (`medium`) | 국내·미국장 포지션 점검, 오늘 직접 실행할 매수/매도/관망 체크리스트 |
+| **어드바이저 (`Advisor`)** | 대화형 어드바이저 | Claude `claude-sonnet-5-5` (`low`) | 현재 2-Track 포트폴리오 및 활성 전략 기반 실시간 Q&A |
+| **서브에이전트 (`Subagent`)** | GPT 사전분석·분류 | OpenAI GPT `gpt-6.1-terra` | Claude 실행 전 사전 리스크·UH/H 중복 점검 (Claude·Gemini 제외, GPT 전용) |
+
+- **원클릭 프리셋**: `최고 성능 (Max)`, `균형형 (Balanced)`, `절약·고속형 (Saver)` 지원 + `/v1/models` 실시간 조회 기반 최신 모델 자동 매핑
+- **전체 프로세스 프로그레스 바 훅 (`ProgressHook`)**: 계좌 조회 → 정량 분석 → GPT 서브에이전트 사전 점검 → Claude 스트리밍 → SQLite 저장 단계를 데스크톱 상단 배너 및 CLI `stderr` 진행 바로 실시간 표시
 
 ---
 
@@ -83,8 +88,8 @@ PBai/
 - **포트폴리오**: `전체 | Track A | Track B` 필터, 종목별 `원화순수 / 환헤지(H) / 환노출(UH) / 달러직접` 배지, 행 클릭 시 1-클릭 `UH ↔ H` 수동 분류 오버라이드
 - **전략 센터**: `일간 / 주간 / 월간 / 분기` 탭, 주입된 상위 전략 표시, Claude SSE 실시간 스트리밍 출력, 구조화 리포트 카드, `[완료]` / `[건너뜀]` 상태가 SQLite에 저장되는 직접 매매 체크리스트
 - **AI 어드바이저**: 현재 2-Track 포트폴리오와 활성 전략을 자동 컨텍스트로 사용하는 다중 턴 스트리밍 Q&A 채팅
-- **설정 & IPS**: `.env` 리로드, 토스 연결 테스트, 세션 메모리 전용 Claude API 키 입력, Track A/B 목표 비중·월 적립금·저/고환율 기준선 조정 및 IPS 저장
-- **공통 컨트롤**: `LIVE ↔ MOCK` 데이터 소스 전환, `다크 ↔ 라이트` 테마 전환
+- **설정 & IPS**: `.env` 리로드, 토스 연결 테스트, 세션 메모리 전용 Claude/GPT API 키 입력, 3종 프리셋 + `/v1/models` 기반 역할별 모델·Effort 구성, IPS 목표 비중·환율 기준선 조정 및 저장
+- **공통 컨트롤**: `LIVE ↔ MOCK` 데이터 소스 전환, `다크 ↔ 라이트` 테마 전환, 글로벌 파이프라인 프로그레스 바 배너
 
 ---
 
@@ -116,8 +121,10 @@ cp .env.example .env
 | `TOSS_ACCOUNT_SEQ` | 사용할 계좌 시퀀스 (비워두면 첫 번째 `BROKERAGE` 계좌 자동 선택) | 자동 선택 |
 | `TOSS_BASE_URL` | 토스증권 Open API 엔드포인트 | `https://openapi.tossinvest.com` |
 | `ANTHROPIC_API_KEY` | Claude API 키 (앱 내 설정 화면에서도 세션 단위로 입력/교체 가능) | - |
-| `CLAUDE_MODEL_DAILY` | 일간 분석 및 AI 어드바이저용 모델 | `claude-sonnet-4-6` |
-| `CLAUDE_MODEL_STRATEGIC` | 주간/월간/분기 전략 분석용 모델 | `claude-opus-4-6` |
+| `CLAUDE_MODEL_DAILY` | 일간 분석 및 AI 어드바이저용 기본 모델 | `claude-sonnet-5-5` |
+| `CLAUDE_MODEL_STRATEGIC` | 주간/월간/분기 전략 분석용 기본 모델 | `claude-opus-5-5` |
+| `OPENAI_API_KEY` | 서브에이전트 전용 OpenAI GPT API 키 (Claude·Gemini 제외) | - |
+| `OPENAI_SUBAGENT_MODEL` | 서브에이전트용 GPT 모델 ID | `gpt-6.1-terra` |
 | `PBAI_DB_PATH` | 로컬 SQLite 데이터베이스 파일 경로 | `data/pbai.db` |
 | `DEFAULT_USD_KRW_RATE` | 오프라인/Mock 또는 환율 조회 폴백용 USD/KRW 환율 | `1400.0` |
 
@@ -156,8 +163,11 @@ cargo run -p pbai-cli -- analyze daily --note "오늘 장전 체크"
 cargo run -p pbai-cli -- history
 cargo run -p pbai-cli -- action <ACTION_ID_PREFIX> done --note "직접 매수 완료"
 
-# 5) 투자정책서(IPS) 조회
+# 5) 투자정책서(IPS) 및 멀티 에이전트 관리
 cargo run -p pbai-cli -- ips show
+cargo run -p pbai-cli -- models
+cargo run -p pbai-cli -- agents show
+cargo run -p pbai-cli -- agents preset max --sync
 ```
 
 ### 3. 전체 테스트 실행

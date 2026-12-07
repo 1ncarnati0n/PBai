@@ -5,6 +5,7 @@ use ely_gpui_component::{
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use pbai_core::AgentRole;
 
 use crate::state::PbaiApp;
 use crate::views::card;
@@ -118,6 +119,7 @@ pub fn render_advisor(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoElem
         }
     }
 
+    let advisor_profile = app.agent_policy.profile_for(AgentRole::AdvisorChat);
     let send_entity = entity.clone();
     div()
         .flex()
@@ -138,7 +140,21 @@ pub fn render_advisor(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoElem
                                 .text_color(colors.fg)
                                 .child("AI 투자 어드바이저 (2-Track 컨텍스트 연동)"),
                         )
-                        .child(Badge::new("Read-Only 자문").tone(Tone::Neutral)),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    Badge::new(format!(
+                                        "{} ({})",
+                                        advisor_profile.model_id,
+                                        advisor_profile.effort.as_str()
+                                    ))
+                                    .tone(Tone::Info),
+                                )
+                                .child(Badge::new("Read-Only 자문").tone(Tone::Neutral)),
+                        ),
                 )
                 .child(presets),
         )

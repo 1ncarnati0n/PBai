@@ -5,9 +5,9 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use pbai_core::{
-    ActionKind, ActionPriority, ActionStatus, AssetClass, AssetClassificationOverride, Currency,
-    FxExposure, IpsPolicy, PortfolioSnapshot, StrategyAction, StrategyHorizon, StrategyReport,
-    Track,
+    ActionKind, ActionPriority, ActionStatus, AgentRoutingPolicy, AssetClass,
+    AssetClassificationOverride, Currency, FxExposure, IpsPolicy, PortfolioSnapshot,
+    StrategyAction, StrategyHorizon, StrategyReport, Track,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use rust_decimal::Decimal;
@@ -85,6 +85,12 @@ impl Storage {
                 ON portfolio_snapshots(captured_at DESC);
 
             CREATE TABLE IF NOT EXISTS ips_policies (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                updated_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_routing_policies (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 updated_at TEXT NOT NULL,
                 payload_json TEXT NOT NULL
@@ -243,6 +249,39 @@ impl Storage {
         let payload_json = serde_json::to_string(policy)?;
         self.conn.execute(
             "INSERT OR REPLACE INTO ips_policies (id, updated_at, payload_json) VALUES (1, ?1, ?2)",
+            params![Utc::now().to_rfc3339(), payload_json],
+        )?;
+        Ok(())
+    }
+
+    /// Loads the stored multi-agent routing policy, returning `AgentRoutingPolicy::default()` if unset.
+    pub fn get_agent_routing_policy(&self) -> Result<AgentRoutingPolicy, StorageError> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM agent_routing_policies WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            Some(json) => {
+                let mut policy: AgentRoutingPolicy = serde_json::from_str(&json)?;
+                policy.sanitize_subagent_roles();
+                Ok(policy)
+            }
+            None => Ok(AgentRoutingPolicy::default()),
+        }
+    }
+
+    /// Persists the singleton multi-agent routing policy.
+    pub fn save_agent_routing_policy(
+        &self,
+        policy: &AgentRoutingPolicy,
+    ) -> Result<(), StorageError> {
+        let payload_json = serde_json::to_string(policy)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO agent_routing_policies (id, updated_at, payload_json) VALUES (1, ?1, ?2)",
             params![Utc::now().to_rfc3339(), payload_json],
         )?;
         Ok(())
@@ -698,5 +737,24 @@ mod tests {
             .unwrap();
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].user_note.as_deref(), Some("직접 매수함"));
+
+        // AgentRoutingPolicy
+        let mut agent_policy = store.get_agent_routing_policy().unwrap();
+        assert_eq!(
+            agent_policy.active_preset,
+            Some(pbai_core::AgentPreset::Balanced)
+        );
+        agent_policy.set_profile_model(
+            pbai_core::AgentRole::QuarterlyCio,
+            "claude-fable-5-2".to_string(),
+        );
+        store.save_agent_routing_policy(&agent_policy).unwrap();
+        let reloaded_policy = store.get_agent_routing_policy().unwrap();
+        assert_eq!(
+            reloaded_policy
+                .profile_for(pbai_core::AgentRole::QuarterlyCio)
+                .model_id,
+            "claude-fable-5-2"
+        );
     }
 }

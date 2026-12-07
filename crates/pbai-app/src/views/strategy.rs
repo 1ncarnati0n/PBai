@@ -4,7 +4,7 @@ use ely_gpui_component::{
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
-use pbai_core::{ActionPriority, ActionStatus, StrategyHorizon};
+use pbai_core::{ActionPriority, ActionStatus, AgentRole, StrategyHorizon};
 
 use crate::format::{
     action_status_label, fmt_krw, fmt_usd, horizon_tab_label, priority_label,
@@ -62,6 +62,8 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
     };
 
     let selected_h = app.selected_horizon;
+    let active_role = AgentRole::from_horizon(selected_h);
+    let active_profile = app.agent_policy.profile_for(active_role);
     let run_entity = entity.clone();
 
     let mut root = div()
@@ -78,19 +80,35 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                         .items_center()
                         .child(tabs)
                         .child(
-                            Button::new(
-                                "run-claude-analysis",
-                                format!("{} 분석 실행", selected_h.label_ko()),
-                            )
-                            .primary()
-                            .size(ControlSize::Md)
-                            .loading(app.is_analyzing)
-                            .disabled(app.is_analyzing)
-                            .on_click(move |_, _, cx| {
-                                run_entity.update(cx, |app, cx| {
-                                    app.run_strategy_analysis(selected_h, cx);
-                                });
-                            }),
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Badge::new(format!(
+                                        "{} · {} ({})",
+                                        active_role.label_ko(),
+                                        active_profile.model_id,
+                                        active_profile.effort.as_str()
+                                    ))
+                                    .tone(Tone::Info),
+                                )
+                                .child(
+                                    Button::new(
+                                        "run-claude-analysis",
+                                        format!("{} 분석 실행", selected_h.label_ko()),
+                                    )
+                                    .primary()
+                                    .size(ControlSize::Md)
+                                    .loading(app.is_analyzing)
+                                    .disabled(app.is_analyzing)
+                                    .on_click(move |_, _, cx| {
+                                        run_entity.update(cx, |app, cx| {
+                                            app.run_strategy_analysis(selected_h, cx);
+                                        });
+                                    }),
+                                ),
                         ),
                 )
                 .child(

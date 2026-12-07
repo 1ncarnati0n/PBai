@@ -5,11 +5,12 @@ use chrono::Utc;
 use ely_gpui_component::forms::{InputEvent, TextInput};
 use ely_gpui_component::theme::{Mode, Theme};
 use gpui::{AppContext, Context, Entity, FocusHandle, Subscription, Window};
-use pbai_claude::{AnalysisContext, ClaudeClient};
+use pbai_claude::{AnalysisContext, ClaudeClient, OpenAiSubagentClient};
 use pbai_core::{
-    compute_analytics, ActionStatus, AppConfig, AssetClass, AssetClassificationOverride,
-    FxExposure, IpsPolicy, PortfolioAnalytics, PortfolioSnapshot, StrategyAction,
-    StrategyHorizon, StrategyReport, Track,
+    compute_analytics, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AppConfig,
+    AssetClass, AssetClassificationOverride, ClaudeModelInfo, FxExposure, IpsPolicy,
+    PipelineKind, PortfolioAnalytics, PortfolioSnapshot, ProcessTracker, ProgressHook,
+    ProgressSnapshot, StrategyAction, StrategyHorizon, StrategyReport, Track,
 };
 use pbai_storage::{ReportSummary, Storage};
 use pbai_toss::{LiveTossClient, MockTossClient, TossDataProvider};
@@ -42,11 +43,24 @@ pub enum DataSource {
     Mock,
 }
 
+struct ChannelProgressHook(async_channel::Sender<ProgressSnapshot>);
+
+impl ProgressHook for ChannelProgressHook {
+    fn on_progress(&self, snapshot: ProgressSnapshot) {
+        let _ = self.0.try_send(snapshot);
+    }
+}
+
 pub struct PbaiApp {
     pub focus_handle: FocusHandle,
     pub bridge: TokioBridge,
     pub config: AppConfig,
     pub ips: IpsPolicy,
+    pub agent_policy: AgentRoutingPolicy,
+    pub available_models: Vec<ClaudeModelInfo>,
+    pub available_gpt_models: Vec<ClaudeModelInfo>,
+    pub is_loading_models: bool,
+    pub is_loading_gpt_models: bool,
     pub overrides: Vec<AssetClassificationOverride>,
     pub latest_snapshot: Option<PortfolioSnapshot>,
     pub analytics: Option<PortfolioAnalytics>,
@@ -61,11 +75,13 @@ pub struct PbaiApp {
     pub streaming_text: String,
     pub is_analyzing: bool,
     pub is_fetching: bool,
+    pub active_progress: Option<ProgressSnapshot>,
     pub status_message: Option<(bool, String)>,
     pub advisor_messages: Vec<(String, String)>,
     pub advisor_streaming: String,
     pub is_chatting: bool,
     pub claude_key_input: Entity<TextInput>,
+    pub openai_key_input: Entity<TextInput>,
     pub advisor_input: Entity<TextInput>,
     pub dark_mode: bool,
     _subscriptions: Vec<Subscription>,
@@ -88,9 +104,19 @@ impl PbaiApp {
                 },
                 claude: pbai_core::ClaudeConfig {
                     api_key: None,
-                    model_daily: "claude-sonnet-4-6".to_string(),
-                    model_strategic: "claude-opus-4-6".to_string(),
+                    model_daily: "claude-sonnet-5-5".to_string(),
+                    model_strategic: "claude-opus-5-5".to_string(),
+                    model_quarterly: None,
+                    model_monthly: None,
+                    model_weekly: None,
+                    model_advisor: None,
+                    model_classifier: None,
                     base_url: "https://api.anthropic.com".to_string(),
+                },
+                openai: pbai_core::OpenAiConfig {
+                    api_key: None,
+                    base_url: "https://api.openai.com/v1".to_string(),
+                    subagent_model: "gpt-6.1-terra".to_string(),
                 },
                 storage: pbai_core::StorageConfig {
                     db_path: std::path::PathBuf::from("data/pbai.db"),
@@ -107,6 +133,11 @@ impl PbaiApp {
         let claude_key_input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("sk-ant-... (오늘 사용할 Claude API 키 입력)")
+                .masked()
+        });
+        let openai_key_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("sk-... (서브에이전트 전용 OpenAI GPT API 키 입력)")
                 .masked()
         });
         let advisor_input = cx.new(|cx| {
@@ -129,6 +160,11 @@ impl PbaiApp {
             bridge,
             config,
             ips: IpsPolicy::default(),
+            agent_policy: AgentRoutingPolicy::default(),
+            available_models: AgentRoutingPolicy::curated_default_models(),
+            available_gpt_models: AgentRoutingPolicy::curated_default_gpt_models(),
+            is_loading_models: false,
+            is_loading_gpt_models: false,
             overrides: Vec::new(),
             latest_snapshot: None,
             analytics: None,
@@ -143,11 +179,13 @@ impl PbaiApp {
             streaming_text: String::new(),
             is_analyzing: false,
             is_fetching: false,
+            active_progress: None,
             status_message: None,
             advisor_messages: Vec::new(),
             advisor_streaming: String::new(),
             is_chatting: false,
             claude_key_input,
+            openai_key_input,
             advisor_input,
             dark_mode: true,
             _subscriptions: vec![sub],
@@ -167,6 +205,10 @@ impl PbaiApp {
             Ok(store) => {
                 if let Ok(ips) = store.get_ips_policy() {
                     self.ips = ips;
+                }
+                if let Ok(mut policy) = store.get_agent_routing_policy() {
+                    self.config.apply_agent_env_overrides(&mut policy);
+                    self.agent_policy = policy;
                 }
                 if let Ok(ov) = store.list_asset_overrides() {
                     self.overrides = ov;
@@ -235,10 +277,14 @@ impl PbaiApp {
         match AppConfig::from_env() {
             Ok(new_cfg) => {
                 // Keep session key override if `.env` didn't specify one.
-                let prev_key = self.config.claude.api_key.clone();
+                let prev_claude = self.config.claude.api_key.clone();
+                let prev_openai = self.config.openai.api_key.clone();
                 self.config = new_cfg;
                 if self.config.claude.api_key.is_none() {
-                    self.config.claude.api_key = prev_key;
+                    self.config.claude.api_key = prev_claude;
+                }
+                if self.config.openai.api_key.is_none() {
+                    self.config.openai.api_key = prev_openai;
                 }
                 if self.config.toss.is_configured() && self.data_source == DataSource::Mock {
                     self.data_source = DataSource::Live;
@@ -265,6 +311,27 @@ impl PbaiApp {
             "세션 메모리에 Claude API 키를 적용했습니다 (디스크 미저장).",
             cx,
         );
+    }
+
+    pub fn apply_session_openai_key(&mut self, cx: &mut Context<Self>) {
+        let key = self.openai_key_input.read(cx).text().trim().to_string();
+        if key.is_empty() {
+            self.set_status(true, "적용할 OpenAI GPT API 키를 입력하세요.", cx);
+            return;
+        }
+        self.config.openai.api_key = Some(SecretString::from(key));
+        self.openai_key_input
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.set_status(
+            false,
+            "세션 메모리에 OpenAI GPT 서브에이전트 키를 적용했습니다.",
+            cx,
+        );
+    }
+
+    pub fn dismiss_progress(&mut self, cx: &mut Context<Self>) {
+        self.active_progress = None;
+        cx.notify();
     }
 
     pub fn test_toss_connection(&mut self, cx: &mut Context<Self>) {
@@ -307,58 +374,120 @@ impl PbaiApp {
         let overrides = self.overrides.clone();
         let ips = self.ips.clone();
 
-        let (tx, rx) =
-            async_channel::bounded::<Result<(PortfolioSnapshot, PortfolioAnalytics), String>>(1);
+        enum FetchMsg {
+            Progress(ProgressSnapshot),
+            Done(Result<(PortfolioSnapshot, PortfolioAnalytics), String>),
+        }
+
+        let (tx, rx) = async_channel::unbounded::<FetchMsg>();
+        let (tx_prog, rx_prog) = async_channel::unbounded::<ProgressSnapshot>();
+
+        let tx_fwd = tx.clone();
+        self.bridge.spawn(async move {
+            while let Ok(snap) = rx_prog.recv().await {
+                if tx_fwd.send(FetchMsg::Progress(snap)).await.is_err() {
+                    break;
+                }
+            }
+        });
 
         self.bridge.spawn(async move {
+            let hook: Arc<dyn ProgressHook> = Arc::new(ChannelProgressHook(tx_prog));
+            let mut tracker = ProcessTracker::new(
+                PipelineKind::PortfolioSync,
+                "포트폴리오 계좌 동기화",
+                &[
+                    ("provider", "API 클라이언트 준비"),
+                    ("fetch", "보유종목·예수금·환율 조회"),
+                    ("analytics", "2-Track 정량 계산"),
+                    ("save", "SQLite 스냅샷 저장"),
+                ],
+                hook,
+            );
+
             let result = async {
+                tracker.start_stage(0, Some(if source == DataSource::Live { "LIVE" } else { "MOCK" }.to_string()));
                 let provider: Arc<dyn TossDataProvider> = match source {
                     DataSource::Mock => Arc::new(MockTossClient::new(toss_cfg.default_usd_krw_rate)),
                     DataSource::Live => {
-                        Arc::new(LiveTossClient::new(toss_cfg).map_err(|e| e.to_string())?)
+                        Arc::new(LiveTossClient::new(toss_cfg).map_err(|e| {
+                            tracker.fail_stage(0, e.to_string());
+                            e.to_string()
+                        })?)
                     }
                 };
+                tracker.complete_stage(0, None);
+
+                tracker.start_stage(1, None);
                 let snap = provider
                     .fetch_portfolio_snapshot(&overrides)
                     .await
-                    .map_err(|e| e.to_string())?;
-                let store = Storage::open(&db_path).map_err(|e| e.to_string())?;
+                    .map_err(|e| {
+                        tracker.fail_stage(1, e.to_string());
+                        e.to_string()
+                    })?;
+                tracker.complete_stage(1, Some(format!("{}종목", snap.holdings.len())));
+
+                tracker.start_stage(2, None);
+                let store = Storage::open(&db_path).map_err(|e| {
+                    tracker.fail_stage(2, e.to_string());
+                    e.to_string()
+                })?;
                 let prior = store.snapshot_before(snap.captured_at).ok().flatten();
-                store.save_snapshot(&snap).map_err(|e| e.to_string())?;
                 let analytics = compute_analytics(&snap, &ips, prior.as_ref());
+                tracker.complete_stage(2, None);
+
+                tracker.start_stage(3, None);
+                store.save_snapshot(&snap).map_err(|e| {
+                    tracker.fail_stage(3, e.to_string());
+                    e.to_string()
+                })?;
+                tracker.complete_stage(3, None);
+                tracker.finish(Some("포트폴리오 업데이트 완료".to_string()));
                 Ok::<_, String>((snap, analytics))
             }
             .await;
 
-            let _ = tx.send(result).await;
+            let _ = tx.send(FetchMsg::Done(result)).await;
         });
 
         cx.spawn(async move |this, cx| {
-            if let Ok(res) = rx.recv().await {
-                let _ = this.update(cx, |app, cx| {
-                    app.is_fetching = false;
-                    match res {
-                        Ok((snap, analytics)) => {
-                            app.latest_snapshot = Some(snap);
-                            app.analytics = Some(analytics);
-                            app.status_message = Some((
-                                false,
-                                format!(
-                                    "{} 계좌 스냅샷을 업데이트했습니다.",
-                                    if app.data_source == DataSource::Live {
-                                        "실계좌"
-                                    } else {
-                                        "MOCK"
-                                    }
-                                ),
-                            ));
-                        }
-                        Err(err) => {
-                            app.status_message = Some((true, format!("조회 실패: {err}")));
-                        }
+            while let Ok(msg) = rx.recv().await {
+                match msg {
+                    FetchMsg::Progress(p) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.active_progress = Some(p);
+                            cx.notify();
+                        });
                     }
-                    cx.notify();
-                });
+                    FetchMsg::Done(res) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.is_fetching = false;
+                            match res {
+                                Ok((snap, analytics)) => {
+                                    app.latest_snapshot = Some(snap);
+                                    app.analytics = Some(analytics);
+                                    app.status_message = Some((
+                                        false,
+                                        format!(
+                                            "{} 계좌 스냅샷을 업데이트했습니다.",
+                                            if app.data_source == DataSource::Live {
+                                                "실계좌"
+                                            } else {
+                                                "MOCK"
+                                            }
+                                        ),
+                                    ));
+                                }
+                                Err(err) => {
+                                    app.status_message = Some((true, format!("조회 실패: {err}")));
+                                }
+                            }
+                            cx.notify();
+                        });
+                        break;
+                    }
+                }
             }
         })
         .detach();
@@ -391,53 +520,158 @@ impl PbaiApp {
         }
         let latest_same = self.reports_by_horizon.get(&horizon).cloned();
 
-        let ctx_payload = AnalysisContext {
-            horizon,
-            analytics,
-            ips: self.ips.clone(),
-            upper_reports,
-            latest_same_horizon_report: latest_same,
-            user_note: None,
-        };
+        let role = AgentRole::from_horizon(horizon);
+        let profile = self.agent_policy.profile_for(role);
+        let subagent_profile = self.agent_policy.profile_for(AgentRole::ClassifierSummarizer);
+        let openai_cfg = self.config.openai.clone();
+        let ips = self.ips.clone();
 
         self.selected_horizon = horizon;
         self.is_analyzing = true;
         self.streaming_text.clear();
         self.status_message = Some((
             false,
-            format!("Claude {} 분석 스트리밍 중...", horizon.label_ko()),
+            format!(
+                "전략 파이프라인 실행 중 (메인: {} / 서브에이전트: {})...",
+                profile.model_id, subagent_profile.model_id
+            ),
         ));
         cx.notify();
 
         enum StreamMsg {
+            Progress(ProgressSnapshot),
             Chunk(String),
             Done(Result<StrategyReport, String>),
         }
 
         let db_path = self.config.storage.db_path.clone();
         let (tx, rx) = async_channel::unbounded::<StreamMsg>();
+        let (tx_prog, rx_prog) = async_channel::unbounded::<ProgressSnapshot>();
+
+        let tx_fwd = tx.clone();
+        self.bridge.spawn(async move {
+            while let Ok(snap) = rx_prog.recv().await {
+                if tx_fwd.send(StreamMsg::Progress(snap)).await.is_err() {
+                    break;
+                }
+            }
+        });
 
         self.bridge.spawn(async move {
+            let hook: Arc<dyn ProgressHook> = Arc::new(ChannelProgressHook(tx_prog));
+            let mut tracker = ProcessTracker::new(
+                PipelineKind::StrategyAnalysis,
+                format!("{} 전략 에이전트 파이프라인", horizon.label_ko()),
+                &[
+                    ("context", "상위 전략·IPS 정리"),
+                    ("subagent", "GPT 서브에이전트 사전 점검"),
+                    ("claude", "Claude 메인 전략 스트리밍"),
+                    ("save", "SQLite 리포트 저장"),
+                ],
+                hook,
+            );
+
+            tracker.start_stage(0, Some(format!("상위전략 {}건", upper_reports.len())));
+            tracker.complete_stage(0, None);
+
+            let subagent_brief = if openai_cfg.is_configured() {
+                tracker.start_stage(1, Some(format!("모델: {}", subagent_profile.model_id)));
+                match OpenAiSubagentClient::new(openai_cfg) {
+                    Ok(sub) => {
+                        match sub
+                            .run_preanalysis_brief(&subagent_profile, &analytics, &ips, horizon)
+                            .await
+                        {
+                            Ok((brief, in_t, out_t)) => {
+                                tracker.complete_stage(1, Some(format!("tokens {in_t}/{out_t}")));
+                                Some(brief)
+                            }
+                            Err(e) => {
+                                tracker.skip_stage(1, format!("서브에이전트 생략: {e}"));
+                                None
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracker.skip_stage(1, format!("초기화 실패: {e}"));
+                        None
+                    }
+                }
+            } else {
+                tracker.skip_stage(1, "OPENAI_API_KEY 미설정 (건너뜀)");
+                None
+            };
+
+            let ctx_payload = AnalysisContext {
+                horizon,
+                analytics,
+                ips,
+                upper_reports,
+                latest_same_horizon_report: latest_same,
+                subagent_brief,
+                user_note: None,
+            };
+
+            tracker.start_stage(2, Some(format!("{} ({})", profile.model_id, profile.effort.as_str())));
             let outcome = match ClaudeClient::new(claude_cfg) {
                 Ok(client) => {
                     let tx_chunk = tx.clone();
+                    let mut streamed_chars = 0usize;
+                    let mut last_bucket = 0usize;
                     match client
-                        .analyze_streaming(&ctx_payload, |chunk| {
+                        .analyze_streaming(&ctx_payload, &profile, |chunk| {
+                            streamed_chars += chunk.len();
+                            let bucket = streamed_chars / 250;
+                            if bucket > last_bucket {
+                                last_bucket = bucket;
+                                let ratio = (streamed_chars as f32 / 3500.0).min(0.95);
+                                tracker.update_stage_progress(
+                                    2,
+                                    ratio,
+                                    Some(format!("수신 {streamed_chars} chars")),
+                                );
+                            }
                             let _ = tx_chunk.try_send(StreamMsg::Chunk(chunk.to_string()));
                         })
                         .await
                     {
-                        Ok(report) => match Storage::open(&db_path) {
-                            Ok(mut store) => match store.save_strategy_report(&report) {
-                                Ok(()) => Ok(report),
-                                Err(e) => Err(format!("리포트 저장 실패: {e}")),
-                            },
-                            Err(e) => Err(format!("DB 열기 실패: {e}")),
-                        },
-                        Err(e) => Err(format!("Claude 분석 오류: {e}")),
+                        Ok(report) => {
+                            tracker.complete_stage(
+                                2,
+                                Some(format!("tokens {}/{}", report.input_tokens, report.output_tokens)),
+                            );
+                            tracker.start_stage(3, None);
+                            match Storage::open(&db_path) {
+                                Ok(mut store) => match store.save_strategy_report(&report) {
+                                    Ok(()) => {
+                                        tracker.complete_stage(3, None);
+                                        tracker.finish(Some(format!(
+                                            "액션 {}건 생성",
+                                            report.actions.len()
+                                        )));
+                                        Ok(report)
+                                    }
+                                    Err(e) => {
+                                        tracker.fail_stage(3, e.to_string());
+                                        Err(format!("리포트 저장 실패: {e}"))
+                                    }
+                                },
+                                Err(e) => {
+                                    tracker.fail_stage(3, e.to_string());
+                                    Err(format!("DB 열기 실패: {e}"))
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracker.fail_stage(2, e.to_string());
+                            Err(format!("Claude 분석 오류: {e}"))
+                        }
                     }
                 }
-                Err(e) => Err(e.to_string()),
+                Err(e) => {
+                    tracker.fail_stage(2, e.to_string());
+                    Err(e.to_string())
+                }
             };
             let _ = tx.send(StreamMsg::Done(outcome)).await;
         });
@@ -445,6 +679,12 @@ impl PbaiApp {
         cx.spawn(async move |this, cx| {
             while let Ok(msg) = rx.recv().await {
                 match msg {
+                    StreamMsg::Progress(p) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.active_progress = Some(p);
+                            cx.notify();
+                        });
+                    }
                     StreamMsg::Chunk(chunk) => {
                         let _ = this.update(cx, |app, cx| {
                             app.streaming_text.push_str(&chunk);
@@ -616,6 +856,168 @@ impl PbaiApp {
         }
     }
 
+    pub fn fetch_claude_models(&mut self, cx: &mut Context<Self>) {
+        if self.is_loading_models {
+            return;
+        }
+        let claude_cfg = self.config.claude.clone();
+        if let Err(e) = claude_cfg.require_api_key() {
+            self.set_status(true, format!("{e} — Claude API 키를 먼저 입력하세요."), cx);
+            return;
+        }
+        self.is_loading_models = true;
+        self.set_status(false, "Anthropic /v1/models 최신 모델 목록 조회 중...", cx);
+
+        let (tx, rx) = async_channel::bounded::<Result<Vec<ClaudeModelInfo>, String>>(1);
+        self.bridge.spawn(async move {
+            let res = match ClaudeClient::new(claude_cfg) {
+                Ok(client) => client.list_models().await.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(res).await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            if let Ok(res) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.is_loading_models = false;
+                    match res {
+                        Ok(models) if !models.is_empty() => {
+                            let count = models.len();
+                            app.available_models = models;
+                            app.status_message = Some((
+                                false,
+                                format!("최신 Claude 모델 {}건을 불러왔습니다.", count),
+                            ));
+                        }
+                        Ok(_) => {
+                            app.status_message =
+                                Some((true, "조회된 Claude 모델이 없어 기본 목록을 유지합니다.".to_string()));
+                        }
+                        Err(err) => {
+                            app.status_message = Some((true, format!("모델 목록 조회 실패: {err}")));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn fetch_gpt_models(&mut self, cx: &mut Context<Self>) {
+        if self.is_loading_gpt_models {
+            return;
+        }
+        let openai_cfg = self.config.openai.clone();
+        if let Err(e) = openai_cfg.require_api_key() {
+            self.set_status(
+                true,
+                format!("{e} — OpenAI GPT API 키를 먼저 입력하세요."),
+                cx,
+            );
+            return;
+        }
+        self.is_loading_gpt_models = true;
+        self.set_status(false, "OpenAI /v1/models GPT 모델 목록 조회 중...", cx);
+
+        let (tx, rx) = async_channel::bounded::<Result<Vec<ClaudeModelInfo>, String>>(1);
+        self.bridge.spawn(async move {
+            let res = match OpenAiSubagentClient::new(openai_cfg) {
+                Ok(client) => client.list_gpt_models().await.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(res).await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            if let Ok(res) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.is_loading_gpt_models = false;
+                    match res {
+                        Ok(models) if !models.is_empty() => {
+                            let count = models.len();
+                            app.available_gpt_models = models;
+                            app.status_message = Some((
+                                false,
+                                format!("최신 GPT 서브에이전트 모델 {}건을 불러왔습니다.", count),
+                            ));
+                        }
+                        Ok(_) => {
+                            app.status_message = Some((
+                                true,
+                                "조회된 GPT 모델이 없어 기본 목록을 유지합니다.".to_string(),
+                            ));
+                        }
+                        Err(err) => {
+                            app.status_message =
+                                Some((true, format!("GPT 모델 목록 조회 실패: {err}")));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn apply_agent_preset(&mut self, preset: AgentPreset, cx: &mut Context<Self>) {
+        self.agent_policy = AgentRoutingPolicy::from_preset_with_catalogs(
+            preset,
+            &self.available_models,
+            &self.available_gpt_models,
+        );
+        match Storage::open(&self.config.storage.db_path) {
+            Ok(store) => {
+                let _ = store.save_agent_routing_policy(&self.agent_policy);
+            }
+            Err(e) => warn!("에이전트 프리셋 저장 실패: {e}"),
+        }
+        self.set_status(
+            false,
+            format!("프리셋 '{}' 을(를) 적용했습니다.", preset.label_ko()),
+            cx,
+        );
+    }
+
+    pub fn cycle_agent_model(&mut self, role: AgentRole, cx: &mut Context<Self>) {
+        let pool = if role.is_subagent() {
+            &self.available_gpt_models
+        } else {
+            &self.available_models
+        };
+        if pool.is_empty() {
+            return;
+        }
+        let current = self.agent_policy.profile_for(role).model_id;
+        let next_idx = pool
+            .iter()
+            .position(|m| m.id == current)
+            .map(|i| (i + 1) % pool.len())
+            .unwrap_or(0);
+        let next_id = pool[next_idx].id.clone();
+        if let Err(err) = self.agent_policy.try_set_profile_model(role, next_id) {
+            self.set_status(true, err, cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    pub fn cycle_agent_effort(&mut self, role: AgentRole, cx: &mut Context<Self>) {
+        self.agent_policy.cycle_profile_effort(role);
+        cx.notify();
+    }
+
+    pub fn save_agent_policy(&mut self, cx: &mut Context<Self>) {
+        match Storage::open(&self.config.storage.db_path) {
+            Ok(store) => match store.save_agent_routing_policy(&self.agent_policy) {
+                Ok(()) => self.set_status(false, "Claude 멀티 에이전트 구성을 저장했습니다.", cx),
+                Err(e) => self.set_status(true, format!("에이전트 구성 저장 실패: {e}"), cx),
+            },
+            Err(e) => self.set_status(true, format!("DB 오류: {e}"), cx),
+        }
+    }
+
     pub fn send_advisor_question(&mut self, question: String, cx: &mut Context<Self>) {
         if self.is_chatting {
             return;
@@ -638,25 +1040,76 @@ impl PbaiApp {
 
         let system_ctx = self.build_advisor_system_context();
         let history = self.advisor_messages.clone();
+        let profile = self.agent_policy.profile_for(AgentRole::AdvisorChat);
 
         enum ChatMsg {
+            Progress(ProgressSnapshot),
             Chunk(String),
             Done(Result<(String, u64, u64), String>),
         }
 
         let (tx, rx) = async_channel::unbounded::<ChatMsg>();
+        let (tx_prog, rx_prog) = async_channel::unbounded::<ProgressSnapshot>();
+        let tx_fwd = tx.clone();
         self.bridge.spawn(async move {
+            while let Ok(snap) = rx_prog.recv().await {
+                if tx_fwd.send(ChatMsg::Progress(snap)).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        self.bridge.spawn(async move {
+            let hook: Arc<dyn ProgressHook> = Arc::new(ChannelProgressHook(tx_prog));
+            let mut tracker = ProcessTracker::new(
+                PipelineKind::AdvisorChat,
+                "AI 어드바이저 질의응답",
+                &[
+                    ("context", "2-Track 컨텍스트 구성"),
+                    ("stream", "Claude 어드바이저 응답"),
+                ],
+                hook,
+            );
+            tracker.start_stage(0, None);
+            tracker.complete_stage(0, None);
+            tracker.start_stage(1, Some(profile.model_id.clone()));
+
             let outcome = match ClaudeClient::new(claude_cfg) {
                 Ok(client) => {
                     let tx_c = tx.clone();
-                    client
-                        .chat_streaming(&system_ctx, &history, |chunk| {
+                    let mut chars = 0usize;
+                    let mut last_b = 0usize;
+                    match client
+                        .chat_streaming(&profile, &system_ctx, &history, |chunk| {
+                            chars += chunk.len();
+                            let b = chars / 200;
+                            if b > last_b {
+                                last_b = b;
+                                tracker.update_stage_progress(
+                                    1,
+                                    (chars as f32 / 1500.0).min(0.95),
+                                    Some(format!("수신 {chars} chars")),
+                                );
+                            }
                             let _ = tx_c.try_send(ChatMsg::Chunk(chunk.to_string()));
                         })
                         .await
-                        .map_err(|e| e.to_string())
+                    {
+                        Ok(res) => {
+                            tracker.complete_stage(1, Some(format!("tokens {}/{}", res.1, res.2)));
+                            tracker.finish(Some("어드바이저 응답 완료".to_string()));
+                            Ok(res)
+                        }
+                        Err(e) => {
+                            tracker.fail_stage(1, e.to_string());
+                            Err(e.to_string())
+                        }
+                    }
                 }
-                Err(e) => Err(e.to_string()),
+                Err(e) => {
+                    tracker.fail_stage(1, e.to_string());
+                    Err(e.to_string())
+                }
             };
             let _ = tx.send(ChatMsg::Done(outcome)).await;
         });
@@ -664,6 +1117,12 @@ impl PbaiApp {
         cx.spawn(async move |this, cx| {
             while let Ok(msg) = rx.recv().await {
                 match msg {
+                    ChatMsg::Progress(p) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.active_progress = Some(p);
+                            cx.notify();
+                        });
+                    }
                     ChatMsg::Chunk(c) => {
                         let _ = this.update(cx, |app, cx| {
                             app.advisor_streaming.push_str(&c);

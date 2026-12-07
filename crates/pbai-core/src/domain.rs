@@ -386,3 +386,664 @@ pub struct StrategyReport {
     pub actions: Vec<StrategyAction>,
     pub raw_markdown: String,
 }
+
+/// Specialized investment agent role routed to an appropriate Claude model tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    QuarterlyCio,
+    MonthlyAllocator,
+    WeeklyReviewer,
+    DailyDesk,
+    AdvisorChat,
+    ClassifierSummarizer,
+}
+
+impl AgentRole {
+    pub const ALL: [AgentRole; 6] = [
+        AgentRole::QuarterlyCio,
+        AgentRole::MonthlyAllocator,
+        AgentRole::WeeklyReviewer,
+        AgentRole::DailyDesk,
+        AgentRole::AdvisorChat,
+        AgentRole::ClassifierSummarizer,
+    ];
+
+    pub fn from_horizon(horizon: StrategyHorizon) -> Self {
+        match horizon {
+            StrategyHorizon::Quarterly => AgentRole::QuarterlyCio,
+            StrategyHorizon::Monthly => AgentRole::MonthlyAllocator,
+            StrategyHorizon::Weekly => AgentRole::WeeklyReviewer,
+            StrategyHorizon::Daily => AgentRole::DailyDesk,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AgentRole::QuarterlyCio => "quarterly_cio",
+            AgentRole::MonthlyAllocator => "monthly_allocator",
+            AgentRole::WeeklyReviewer => "weekly_reviewer",
+            AgentRole::DailyDesk => "daily_desk",
+            AgentRole::AdvisorChat => "advisor_chat",
+            AgentRole::ClassifierSummarizer => "classifier_summarizer",
+        }
+    }
+
+    pub fn is_subagent(&self) -> bool {
+        matches!(self, AgentRole::ClassifierSummarizer)
+    }
+
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            AgentRole::QuarterlyCio => "분기 CIO",
+            AgentRole::MonthlyAllocator => "월간 자산배분가",
+            AgentRole::WeeklyReviewer => "주간 리스크 매니저",
+            AgentRole::DailyDesk => "일간 데스크",
+            AgentRole::AdvisorChat => "대화형 어드바이저",
+            AgentRole::ClassifierSummarizer => "GPT 서브에이전트 (사전분석·분류)",
+        }
+    }
+
+    pub fn description_ko(&self) -> &'static str {
+        match self {
+            AgentRole::QuarterlyCio => "분기 Track A↔B 목표 비중, IPS 및 핵심 투자 논리 재평가",
+            AgentRole::MonthlyAllocator => "월 적립금 Track A/B 배분액 산출 및 리밸런싱 우선순위",
+            AgentRole::WeeklyReviewer => "주간 성과·환차익 기여도, 종목 편중 및 차주 대응",
+            AgentRole::DailyDesk => "KR+US 장 통합 데일리 브리핑 및 오늘의 직접 매매 체크리스트",
+            AgentRole::AdvisorChat => "현재 2-Track 포트폴리오·활성 전략 기반 실시간 Q&A",
+            AgentRole::ClassifierSummarizer => {
+                "Claude 분석 전 사전 리스크·환노출 점검 및 분류/압축 (Claude·Gemini 제외, GPT 전용)"
+            }
+        }
+    }
+}
+
+impl fmt::Display for AgentRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.label_ko(), self.as_str())
+    }
+}
+
+/// Reasoning effort level passed to Claude (`output_config.effort` when supported).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortLevel {
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
+impl EffortLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EffortLevel::Low => "low",
+            EffortLevel::Medium => "medium",
+            EffortLevel::High => "high",
+            EffortLevel::Max => "max",
+        }
+    }
+
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            EffortLevel::Low => "Low (빠름)",
+            EffortLevel::Medium => "Medium (표준)",
+            EffortLevel::High => "High (심층)",
+            EffortLevel::Max => "Max (최고 추론)",
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            EffortLevel::Low => EffortLevel::Medium,
+            EffortLevel::Medium => EffortLevel::High,
+            EffortLevel::High => EffortLevel::Max,
+            EffortLevel::Max => EffortLevel::Low,
+        }
+    }
+}
+
+/// One-click routing presets balancing cost, latency, and reasoning depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPreset {
+    Max,
+    Balanced,
+    Saver,
+}
+
+impl AgentPreset {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AgentPreset::Max => "max",
+            AgentPreset::Balanced => "balanced",
+            AgentPreset::Saver => "saver",
+        }
+    }
+
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            AgentPreset::Max => "최고 성능 (Max)",
+            AgentPreset::Balanced => "균형형 (Balanced)",
+            AgentPreset::Saver => "절약·고속형 (Saver)",
+        }
+    }
+}
+
+/// LLM provider backing an `AgentProfile`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmProvider {
+    #[default]
+    AnthropicClaude,
+    OpenAiGpt,
+}
+
+impl LlmProvider {
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            LlmProvider::AnthropicClaude => "Anthropic Claude",
+            LlmProvider::OpenAiGpt => "OpenAI GPT (Non-Claude/Gemini)",
+        }
+    }
+}
+
+/// Enforces that subagents never run on Claude or Gemini models.
+pub fn is_allowed_subagent_model(model_id: &str) -> Result<(), String> {
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() {
+        return Err("서브에이전트 모델 ID는 비어 있을 수 없습니다.".to_string());
+    }
+    let lower = trimmed.to_lowercase();
+    if lower.contains("claude") || lower.contains("gemini") {
+        return Err(format!(
+            "서브에이전트는 Claude 및 Gemini 계열 모델을 사용할 수 없습니다 (입력됨: '{trimmed}'). OpenAI GPT 계열(예: gpt-6.1-terra, gpt-6-luna)을 지정하세요."
+        ));
+    }
+    Ok(())
+}
+
+/// Model metadata returned by `/v1/models` or curated defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaudeModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+/// Per-role LLM execution configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentProfile {
+    pub role: AgentRole,
+    #[serde(default)]
+    pub provider: LlmProvider,
+    pub model_id: String,
+    pub effort: EffortLevel,
+    pub max_tokens: u32,
+    #[serde(default)]
+    pub custom_instruction: Option<String>,
+}
+
+/// Persisted multi-agent routing configuration across all 6 investment roles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRoutingPolicy {
+    pub active_preset: Option<AgentPreset>,
+    pub profiles: Vec<AgentProfile>,
+}
+
+impl Default for AgentRoutingPolicy {
+    fn default() -> Self {
+        Self::from_preset(AgentPreset::Balanced)
+    }
+}
+
+impl AgentRoutingPolicy {
+    /// Curated default model catalog covering current Claude tiers.
+    pub fn curated_default_models() -> Vec<ClaudeModelInfo> {
+        vec![
+            ClaudeModelInfo {
+                id: "claude-fable-5-2".to_string(),
+                display_name: "Claude Fable 5.2 (Top Reasoning)".to_string(),
+                created_at: None,
+            },
+            ClaudeModelInfo {
+                id: "claude-opus-5-5".to_string(),
+                display_name: "Claude Opus 5.5".to_string(),
+                created_at: None,
+            },
+            ClaudeModelInfo {
+                id: "claude-sonnet-5-5".to_string(),
+                display_name: "Claude Sonnet 5.5".to_string(),
+                created_at: None,
+            },
+            ClaudeModelInfo {
+                id: "claude-haiku-5-5".to_string(),
+                display_name: "Claude Haiku 5.5".to_string(),
+                created_at: None,
+            },
+            ClaudeModelInfo {
+                id: "claude-opus-4-6".to_string(),
+                display_name: "Claude Opus 4.6".to_string(),
+                created_at: None,
+            },
+            ClaudeModelInfo {
+                id: "claude-sonnet-4-6".to_string(),
+                display_name: "Claude Sonnet 4.6".to_string(),
+                created_at: None,
+            },
+        ]
+    }
+
+    /// Curated default OpenAI GPT models for subagent tasks (strictly excluding Claude/Gemini).
+    pub fn curated_default_gpt_models() -> Vec<ClaudeModelInfo> {
+        vec![
+            ClaudeModelInfo {
+                id: "gpt-6.1-terra".to_string(),
+                display_name: "GPT-6.1 Terra (빠른 추론·서브에이전트 권장)".to_string(),
+                created_at: None,
+            },
+            ClaudeModelInfo {
+                id: "gpt-6-luna".to_string(),
+                display_name: "GPT-6 Luna (초고속·경량 분류)".to_string(),
+                created_at: None,
+            },
+            ClaudeModelInfo {
+                id: "gpt-6.2-sol".to_string(),
+                display_name: "GPT-6.2 Sol (균형형)".to_string(),
+                created_at: None,
+            },
+            ClaudeModelInfo {
+                id: "gpt-5.4-nano".to_string(),
+                display_name: "GPT-5.4 Nano (레거시 경량)".to_string(),
+                created_at: None,
+            },
+        ]
+    }
+
+    pub fn from_preset(preset: AgentPreset) -> Self {
+        Self::from_preset_with_catalogs(
+            preset,
+            &Self::curated_default_models(),
+            &Self::curated_default_gpt_models(),
+        )
+    }
+
+    /// Builds a preset policy using a Claude catalog and default GPT subagent catalog.
+    pub fn from_preset_with_catalog(preset: AgentPreset, catalog: &[ClaudeModelInfo]) -> Self {
+        Self::from_preset_with_catalogs(preset, catalog, &Self::curated_default_gpt_models())
+    }
+
+    /// Builds a preset policy by resolving Claude tiers against `claude_catalog` and
+    /// subagent (`ClassifierSummarizer`) strictly against `gpt_catalog` (never Claude/Gemini).
+    pub fn from_preset_with_catalogs(
+        preset: AgentPreset,
+        claude_catalog: &[ClaudeModelInfo],
+        gpt_catalog: &[ClaudeModelInfo],
+    ) -> Self {
+        let pick_tier = |catalog: &[ClaudeModelInfo], prefixes: &[&str], fallback: &str| -> String {
+            for prefix in prefixes {
+                if let Some(found) = catalog
+                    .iter()
+                    .find(|m| m.id.to_lowercase().contains(prefix))
+                {
+                    return found.id.clone();
+                }
+            }
+            fallback.to_string()
+        };
+
+        let pick_gpt = |prefixes: &[&str], fallback: &str| -> String {
+            for prefix in prefixes {
+                if let Some(found) = gpt_catalog.iter().find(|m| {
+                    m.id.to_lowercase().contains(prefix) && is_allowed_subagent_model(&m.id).is_ok()
+                }) {
+                    return found.id.clone();
+                }
+            }
+            if let Some(any_gpt) = gpt_catalog
+                .iter()
+                .find(|m| is_allowed_subagent_model(&m.id).is_ok())
+            {
+                return any_gpt.id.clone();
+            }
+            fallback.to_string()
+        };
+
+        let fable = pick_tier(claude_catalog, &["claude-fable", "fable"], "claude-opus-5-5");
+        let opus = pick_tier(claude_catalog, &["claude-opus-5", "claude-opus"], "claude-opus-5-5");
+        let sonnet = pick_tier(
+            claude_catalog,
+            &["claude-sonnet-5", "claude-sonnet"],
+            "claude-sonnet-5-5",
+        );
+        let haiku = pick_tier(
+            claude_catalog,
+            &["claude-haiku-5", "claude-haiku"],
+            "claude-haiku-5-5",
+        );
+
+        let gpt_fast = pick_gpt(&["gpt-6-luna", "gpt-5.4-nano", "nano", "mini"], "gpt-6-luna");
+        let gpt_smart = pick_gpt(&["gpt-6.1-terra", "gpt-6.2-sol", "gpt-5"], "gpt-6.1-terra");
+
+        let profiles = match preset {
+            AgentPreset::Max => vec![
+                AgentProfile {
+                    role: AgentRole::QuarterlyCio,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: if claude_catalog.iter().any(|m| m.id.contains("fable")) {
+                        fable
+                    } else {
+                        opus.clone()
+                    },
+                    effort: EffortLevel::High,
+                    max_tokens: 4096,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::MonthlyAllocator,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: opus.clone(),
+                    effort: EffortLevel::High,
+                    max_tokens: 4096,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::WeeklyReviewer,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: opus,
+                    effort: EffortLevel::Medium,
+                    max_tokens: 4096,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::DailyDesk,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: sonnet.clone(),
+                    effort: EffortLevel::Medium,
+                    max_tokens: 4096,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::AdvisorChat,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: sonnet,
+                    effort: EffortLevel::Low,
+                    max_tokens: 2048,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::ClassifierSummarizer,
+                    provider: LlmProvider::OpenAiGpt,
+                    model_id: gpt_smart,
+                    effort: EffortLevel::Medium,
+                    max_tokens: 1536,
+                    custom_instruction: None,
+                },
+            ],
+            AgentPreset::Balanced => vec![
+                AgentProfile {
+                    role: AgentRole::QuarterlyCio,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: opus.clone(),
+                    effort: EffortLevel::High,
+                    max_tokens: 4096,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::MonthlyAllocator,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: opus,
+                    effort: EffortLevel::High,
+                    max_tokens: 4096,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::WeeklyReviewer,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: sonnet.clone(),
+                    effort: EffortLevel::Medium,
+                    max_tokens: 4096,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::DailyDesk,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: sonnet.clone(),
+                    effort: EffortLevel::Medium,
+                    max_tokens: 4096,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::AdvisorChat,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: sonnet,
+                    effort: EffortLevel::Low,
+                    max_tokens: 2048,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::ClassifierSummarizer,
+                    provider: LlmProvider::OpenAiGpt,
+                    model_id: gpt_smart,
+                    effort: EffortLevel::Low,
+                    max_tokens: 1200,
+                    custom_instruction: None,
+                },
+            ],
+            AgentPreset::Saver => vec![
+                AgentProfile {
+                    role: AgentRole::QuarterlyCio,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: sonnet.clone(),
+                    effort: EffortLevel::Medium,
+                    max_tokens: 4096,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::MonthlyAllocator,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: sonnet,
+                    effort: EffortLevel::Medium,
+                    max_tokens: 4096,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::WeeklyReviewer,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: haiku.clone(),
+                    effort: EffortLevel::Low,
+                    max_tokens: 3072,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::DailyDesk,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: haiku.clone(),
+                    effort: EffortLevel::Low,
+                    max_tokens: 3072,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::AdvisorChat,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: haiku,
+                    effort: EffortLevel::Low,
+                    max_tokens: 2048,
+                    custom_instruction: None,
+                },
+                AgentProfile {
+                    role: AgentRole::ClassifierSummarizer,
+                    provider: LlmProvider::OpenAiGpt,
+                    model_id: gpt_fast,
+                    effort: EffortLevel::Low,
+                    max_tokens: 1024,
+                    custom_instruction: None,
+                },
+            ],
+        };
+
+        Self {
+            active_preset: Some(preset),
+            profiles,
+        }
+    }
+
+    pub fn profile_for(&self, role: AgentRole) -> AgentProfile {
+        self.profiles
+            .iter()
+            .find(|p| p.role == role)
+            .cloned()
+            .unwrap_or_else(|| {
+                Self::default()
+                    .profiles
+                    .into_iter()
+                    .find(|p| p.role == role)
+                    .expect("default profile for role")
+            })
+    }
+
+    /// Migrates any older persisted subagent profile that still holds a Claude/Gemini ID
+    /// over to OpenAI GPT (`gpt-6.1-terra`).
+    pub fn sanitize_subagent_roles(&mut self) {
+        for p in &mut self.profiles {
+            if p.role.is_subagent() {
+                p.provider = LlmProvider::OpenAiGpt;
+                if is_allowed_subagent_model(&p.model_id).is_err() {
+                    p.model_id = "gpt-6.1-terra".to_string();
+                }
+            } else {
+                p.provider = LlmProvider::AnthropicClaude;
+            }
+        }
+    }
+
+    pub fn try_set_profile_model(
+        &mut self,
+        role: AgentRole,
+        model_id: String,
+    ) -> Result<(), String> {
+        if role.is_subagent() {
+            is_allowed_subagent_model(&model_id)?;
+        }
+        self.active_preset = None;
+        let provider = if role.is_subagent() {
+            LlmProvider::OpenAiGpt
+        } else {
+            LlmProvider::AnthropicClaude
+        };
+        if let Some(p) = self.profiles.iter_mut().find(|p| p.role == role) {
+            p.provider = provider;
+            p.model_id = model_id;
+        } else {
+            let mut p = self.profile_for(role);
+            p.provider = provider;
+            p.model_id = model_id;
+            self.profiles.push(p);
+        }
+        Ok(())
+    }
+
+    pub fn set_profile_model(&mut self, role: AgentRole, model_id: String) {
+        let _ = self.try_set_profile_model(role, model_id);
+    }
+
+    pub fn set_profile_effort(&mut self, role: AgentRole, effort: EffortLevel) {
+        self.active_preset = None;
+        if let Some(p) = self.profiles.iter_mut().find(|p| p.role == role) {
+            p.effort = effort;
+        } else {
+            let mut p = self.profile_for(role);
+            p.effort = effort;
+            self.profiles.push(p);
+        }
+    }
+
+    pub fn cycle_profile_effort(&mut self, role: AgentRole) -> EffortLevel {
+        let next = self.profile_for(role).effort.next();
+        self.set_profile_effort(role, next);
+        next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effort_cycles_across_all_levels() {
+        assert_eq!(EffortLevel::Low.next(), EffortLevel::Medium);
+        assert_eq!(EffortLevel::Medium.next(), EffortLevel::High);
+        assert_eq!(EffortLevel::High.next(), EffortLevel::Max);
+        assert_eq!(EffortLevel::Max.next(), EffortLevel::Low);
+    }
+
+    #[test]
+    fn resolves_presets_from_live_catalog() {
+        let catalog = vec![
+            ClaudeModelInfo {
+                id: "claude-opus-4-6".to_string(),
+                display_name: "Claude Opus 4.6".to_string(),
+                created_at: None,
+            },
+            ClaudeModelInfo {
+                id: "claude-sonnet-4-6".to_string(),
+                display_name: "Claude Sonnet 4.6".to_string(),
+                created_at: None,
+            },
+            ClaudeModelInfo {
+                id: "claude-haiku-4-5".to_string(),
+                display_name: "Claude Haiku 4.5".to_string(),
+                created_at: None,
+            },
+        ];
+
+        let max_policy = AgentRoutingPolicy::from_preset_with_catalog(AgentPreset::Max, &catalog);
+        assert_eq!(
+            max_policy.profile_for(AgentRole::QuarterlyCio).model_id,
+            "claude-opus-4-6"
+        );
+        assert_eq!(
+            max_policy.profile_for(AgentRole::DailyDesk).model_id,
+            "claude-sonnet-4-6"
+        );
+        assert_eq!(
+            max_policy
+                .profile_for(AgentRole::ClassifierSummarizer)
+                .provider,
+            LlmProvider::OpenAiGpt
+        );
+        assert_eq!(
+            max_policy
+                .profile_for(AgentRole::ClassifierSummarizer)
+                .model_id,
+            "gpt-6.1-terra"
+        );
+    }
+
+    #[test]
+    fn subagent_rejects_claude_and_gemini_models() {
+        assert!(is_allowed_subagent_model("gpt-6.1-terra").is_ok());
+        assert!(is_allowed_subagent_model("gpt-6-luna").is_ok());
+        assert!(is_allowed_subagent_model("claude-haiku-5-5").is_err());
+        assert!(is_allowed_subagent_model("gemini-2.5-flash").is_err());
+
+        let mut policy = AgentRoutingPolicy::default();
+        assert!(policy
+            .try_set_profile_model(
+                AgentRole::ClassifierSummarizer,
+                "claude-sonnet-5-5".to_string()
+            )
+            .is_err());
+        assert!(policy
+            .try_set_profile_model(
+                AgentRole::ClassifierSummarizer,
+                "gemini-pro".to_string()
+            )
+            .is_err());
+        assert!(policy
+            .try_set_profile_model(AgentRole::ClassifierSummarizer, "gpt-6-luna".to_string())
+            .is_ok());
+    }
+}

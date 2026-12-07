@@ -1,12 +1,13 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use pbai_claude::{AnalysisContext, ClaudeClient};
+use pbai_claude::{AnalysisContext, ClaudeClient, OpenAiSubagentClient};
 use pbai_core::{
-    compute_analytics, ActionStatus, AppConfig, PortfolioAnalytics, StrategyHorizon,
-    StrategyReport,
+    compute_analytics, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AppConfig,
+    EffortLevel, PipelineKind, PortfolioAnalytics, ProcessTracker, ProgressHook, ProgressSnapshot,
+    StrategyHorizon, StrategyReport,
 };
 use pbai_storage::Storage;
 use pbai_toss::{LiveTossClient, MockTossClient, TossDataProvider};
@@ -70,12 +71,98 @@ enum Commands {
         #[command(subcommand)]
         sub: IpsCommands,
     },
+    /// 현재 Claude API 키로 호출 가능한 최신 모델 목록(/v1/models)을 조회합니다.
+    Models,
+    /// 역할별 Claude 에이전트 모델 라우팅 정책을 조회하거나 프리셋/모델을 변경합니다.
+    Agents {
+        #[command(subcommand)]
+        sub: AgentCommands,
+    },
 }
 
 #[derive(Subcommand)]
 enum IpsCommands {
     /// 현재 저장된 투자정책서(IPS)를 표시합니다.
     Show,
+}
+
+#[derive(Subcommand)]
+enum AgentCommands {
+    /// 현재 역할별 Claude 에이전트 구성을 출력합니다.
+    Show,
+    /// 프리셋 프로파일(max | balanced | saver)을 적용합니다.
+    Preset {
+        preset: PresetArg,
+        /// `/v1/models` 실시간 조회 결과에 맞춰 최신 모델 ID로 자동 매핑합니다.
+        #[arg(long)]
+        sync: bool,
+    },
+    /// 특정 에이전트 역할의 모델 ID 및 추론 강도(effort)를 설정합니다.
+    Set {
+        role: AgentRoleArg,
+        model_id: String,
+        #[arg(long)]
+        effort: Option<EffortArg>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum PresetArg {
+    Max,
+    Balanced,
+    Saver,
+}
+
+impl From<PresetArg> for AgentPreset {
+    fn from(value: PresetArg) -> Self {
+        match value {
+            PresetArg::Max => AgentPreset::Max,
+            PresetArg::Balanced => AgentPreset::Balanced,
+            PresetArg::Saver => AgentPreset::Saver,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AgentRoleArg {
+    Quarterly,
+    Monthly,
+    Weekly,
+    Daily,
+    Advisor,
+    Classifier,
+}
+
+impl From<AgentRoleArg> for AgentRole {
+    fn from(value: AgentRoleArg) -> Self {
+        match value {
+            AgentRoleArg::Quarterly => AgentRole::QuarterlyCio,
+            AgentRoleArg::Monthly => AgentRole::MonthlyAllocator,
+            AgentRoleArg::Weekly => AgentRole::WeeklyReviewer,
+            AgentRoleArg::Daily => AgentRole::DailyDesk,
+            AgentRoleArg::Advisor => AgentRole::AdvisorChat,
+            AgentRoleArg::Classifier => AgentRole::ClassifierSummarizer,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum EffortArg {
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
+impl From<EffortArg> for EffortLevel {
+    fn from(value: EffortArg) -> Self {
+        match value {
+            EffortArg::Low => EffortLevel::Low,
+            EffortArg::Medium => EffortLevel::Medium,
+            EffortArg::High => EffortLevel::High,
+            EffortArg::Max => EffortLevel::Max,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -145,6 +232,18 @@ async fn main() -> Result<()> {
         Commands::Ips { sub } => match sub {
             IpsCommands::Show => cmd_ips_show(&cfg)?,
         },
+        Commands::Models => cmd_models(&cfg).await?,
+        Commands::Agents { sub } => match sub {
+            AgentCommands::Show => cmd_agents_show(&cfg)?,
+            AgentCommands::Preset { preset, sync } => {
+                cmd_agents_preset(&cfg, preset.into(), sync).await?
+            }
+            AgentCommands::Set {
+                role,
+                model_id,
+                effort,
+            } => cmd_agents_set(&cfg, role.into(), model_id, effort.map(Into::into))?,
+        },
     }
 
     Ok(())
@@ -175,6 +274,15 @@ async fn cmd_check(cfg: &AppConfig, live: bool) -> Result<()> {
         } else {
             "미설정"
         }
+    );
+    println!(
+        "- OpenAI GPT (서브에이전트) 키: {} (기본 모델: {})",
+        if cfg.openai.is_configured() {
+            "설정됨"
+        } else {
+            "미설정"
+        },
+        cfg.openai.subagent_model
     );
     println!(
         "- Claude 모델: 일간={}, 전략(주/월/분기)={}",
@@ -229,17 +337,62 @@ fn make_provider(cfg: &AppConfig, mock: bool) -> Result<Arc<dyn TossDataProvider
     }
 }
 
+struct TerminalProgressHook;
+
+impl ProgressHook for TerminalProgressHook {
+    fn on_progress(&self, snap: ProgressSnapshot) {
+        let filled = ((snap.percent as usize) * 20) / 100;
+        let empty = 20_usize.saturating_sub(filled);
+        let bar = format!("{}{}", "█".repeat(filled), "░".repeat(empty));
+        let detail = snap.detail.as_deref().unwrap_or("");
+        eprintln!(
+            "[{bar}] {:>3}% ({}/{}) {} {}",
+            snap.percent, snap.current_step, snap.total_steps, snap.active_label, detail
+        );
+    }
+}
+
 async fn cmd_portfolio(cfg: &AppConfig, mock: bool) -> Result<()> {
+    let hook: Arc<dyn ProgressHook> = Arc::new(TerminalProgressHook);
+    let mut tracker = ProcessTracker::new(
+        PipelineKind::PortfolioSync,
+        "포트폴리오 조회",
+        &[
+            ("init", "설정·오버라이드 로드"),
+            ("fetch", "토스증권 스냅샷 조회"),
+            ("analytics", "2-Track 정량 분석"),
+            ("save", "SQLite 스냅샷 저장"),
+        ],
+        hook,
+    );
+
+    tracker.start_stage(0, None);
     let store = Storage::open(&cfg.storage.db_path)?;
     let overrides = store.list_asset_overrides()?;
     let ips = store.get_ips_policy()?;
     let prior = store.latest_snapshot()?;
+    tracker.complete_stage(0, None);
 
+    tracker.start_stage(1, Some(if mock { "MOCK" } else { "LIVE" }.to_string()));
     let provider = make_provider(cfg, mock)?;
-    let snapshot = provider.fetch_portfolio_snapshot(&overrides).await?;
-    store.save_snapshot(&snapshot)?;
+    let snapshot = match provider.fetch_portfolio_snapshot(&overrides).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracker.fail_stage(1, e.to_string());
+            return Err(e.into());
+        }
+    };
+    tracker.complete_stage(1, Some(format!("{}종목", snapshot.holdings.len())));
 
+    tracker.start_stage(2, None);
     let analytics = compute_analytics(&snapshot, &ips, prior.as_ref());
+    tracker.complete_stage(2, None);
+
+    tracker.start_stage(3, None);
+    store.save_snapshot(&snapshot)?;
+    tracker.complete_stage(3, None);
+    tracker.finish(Some("포트폴리오 업데이트 완료".to_string()));
+
     print_analytics_dashboard(&analytics, mock);
     Ok(())
 }
@@ -250,17 +403,43 @@ async fn cmd_analyze(
     mock: bool,
     note: Option<String>,
 ) -> Result<()> {
+    let hook: Arc<dyn ProgressHook> = Arc::new(TerminalProgressHook);
+    let mut tracker = ProcessTracker::new(
+        PipelineKind::StrategyAnalysis,
+        format!("{} 전략 파이프라인", horizon.label_ko()),
+        &[
+            ("fetch", "계좌 스냅샷 조회"),
+            ("analytics", "2-Track 정량 계산"),
+            ("context", "상위 전략·IPS 로드"),
+            ("subagent", "GPT 서브에이전트 사전 점검"),
+            ("claude", "Claude 메인 전략 스트리밍"),
+            ("save", "SQLite 리포트 저장"),
+        ],
+        hook,
+    );
+
     let mut store = Storage::open(&cfg.storage.db_path)?;
     let overrides = store.list_asset_overrides()?;
     let ips = store.get_ips_policy()?;
     let prior = store.latest_snapshot()?;
 
+    tracker.start_stage(0, Some(if mock { "MOCK" } else { "LIVE" }.to_string()));
     let provider = make_provider(cfg, mock)?;
-    let snapshot = provider.fetch_portfolio_snapshot(&overrides).await?;
+    let snapshot = match provider.fetch_portfolio_snapshot(&overrides).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracker.fail_stage(0, e.to_string());
+            return Err(e.into());
+        }
+    };
     store.save_snapshot(&snapshot)?;
+    tracker.complete_stage(0, None);
 
+    tracker.start_stage(1, None);
     let analytics = compute_analytics(&snapshot, &ips, prior.as_ref());
+    tracker.complete_stage(1, None);
 
+    tracker.start_stage(2, None);
     let mut upper_reports = Vec::new();
     for upper_h in horizon.upper_horizons() {
         if let Some(rep) = store.latest_report_for_horizon(upper_h)? {
@@ -268,6 +447,43 @@ async fn cmd_analyze(
         }
     }
     let latest_same = store.latest_report_for_horizon(horizon)?;
+    let mut policy = store.get_agent_routing_policy()?;
+    cfg.apply_agent_env_overrides(&mut policy);
+    let role = AgentRole::from_horizon(horizon);
+    let profile = policy.profile_for(role);
+    let subagent_profile = policy.profile_for(AgentRole::ClassifierSummarizer);
+    tracker.complete_stage(2, Some(format!("상위전략 {}건", upper_reports.len())));
+
+    let subagent_brief = if cfg.openai.is_configured() {
+        tracker.start_stage(
+            3,
+            Some(format!("모델: {}", subagent_profile.model_id)),
+        );
+        match OpenAiSubagentClient::new(cfg.openai.clone()) {
+            Ok(sub_client) => {
+                match sub_client
+                    .run_preanalysis_brief(&subagent_profile, &analytics, &ips, horizon)
+                    .await
+                {
+                    Ok((brief, in_t, out_t)) => {
+                        tracker.complete_stage(3, Some(format!("tokens {in_t}/{out_t}")));
+                        Some(brief)
+                    }
+                    Err(e) => {
+                        tracker.skip_stage(3, format!("서브에이전트 생략: {e}"));
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                tracker.skip_stage(3, format!("서브에이전트 초기화 실패: {e}"));
+                None
+            }
+        }
+    } else {
+        tracker.skip_stage(3, "OPENAI_API_KEY 미설정 (건너뜀)");
+        None
+    };
 
     let ctx = AnalysisContext {
         horizon,
@@ -275,25 +491,47 @@ async fn cmd_analyze(
         ips,
         upper_reports,
         latest_same_horizon_report: latest_same,
+        subagent_brief,
         user_note: note,
     };
 
+    tracker.start_stage(
+        4,
+        Some(format!("{} ({})", profile.model_id, profile.effort.as_str())),
+    );
     let claude = ClaudeClient::new(cfg.claude.clone())?;
     println!(
-        "=== {} 분석 시작 (모델: {}) ===\n",
+        "=== {} 분석 시작 (에이전트: {}, 모델: {}, effort: {}) ===\n",
         horizon.label_ko(),
-        claude.model_for(horizon)
+        role.label_ko(),
+        profile.model_id,
+        profile.effort.as_str()
     );
 
-    let report = claude
-        .analyze_streaming(&ctx, |chunk| {
+    let report = match claude
+        .analyze_streaming(&ctx, &profile, |chunk| {
             print!("{chunk}");
             let _ = io::stdout().flush();
         })
-        .await?;
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracker.fail_stage(4, e.to_string());
+            return Err(e.into());
+        }
+    };
+    tracker.complete_stage(
+        4,
+        Some(format!("tokens {}/{}", report.input_tokens, report.output_tokens)),
+    );
 
     println!("\n");
+    tracker.start_stage(5, None);
     store.save_strategy_report(&report)?;
+    tracker.complete_stage(5, None);
+    tracker.finish(Some(format!("액션 {}건 저장", report.actions.len())));
+
     print_saved_report_summary(&report);
     Ok(())
 }
@@ -384,6 +622,122 @@ fn cmd_ips_show(cfg: &AppConfig) -> Result<()> {
         ips.fx_high_threshold_krw
     );
     println!("- 핵심 투자 논리: {}", ips.investment_thesis);
+    Ok(())
+}
+
+async fn cmd_models(cfg: &AppConfig) -> Result<()> {
+    if cfg.claude.is_configured() {
+        let claude = ClaudeClient::new(cfg.claude.clone())?;
+        let models = claude.list_models().await?;
+        println!("=== 사용 가능한 Claude 모델 목록 ({}건) ===", models.len());
+        for m in models {
+            println!(
+                "- {:<34} | {:<28} | {}",
+                m.id,
+                m.display_name,
+                m.created_at.as_deref().unwrap_or("-")
+            );
+        }
+    } else {
+        println!("Claude API 키가 미설정되어 Claude 모델 목록을 조회할 수 없습니다.");
+    }
+
+    if cfg.openai.is_configured() {
+        let gpt = OpenAiSubagentClient::new(cfg.openai.clone())?;
+        let gpt_models = gpt.list_gpt_models().await?;
+        println!(
+            "\n=== 사용 가능한 OpenAI GPT 서브에이전트 모델 ({}건, Claude/Gemini 제외) ===",
+            gpt_models.len()
+        );
+        for m in gpt_models {
+            println!("- {:<34} | {}", m.id, m.display_name);
+        }
+    } else {
+        println!("\n(OPENAI_API_KEY 미설정 — 서브에이전트 기본 후보 GPT 모델 사용)");
+    }
+    Ok(())
+}
+
+fn cmd_agents_show(cfg: &AppConfig) -> Result<()> {
+    let store = Storage::open(&cfg.storage.db_path)?;
+    let mut policy = store.get_agent_routing_policy()?;
+    cfg.apply_agent_env_overrides(&mut policy);
+
+    println!("=== 멀티 에이전트 라우팅 정책 (Claude 메인 + GPT 서브에이전트) ===");
+    println!(
+        "- 활성 프리셋: {}",
+        policy
+            .active_preset
+            .map(|p| p.label_ko())
+            .unwrap_or("사용자 지정 (Custom)")
+    );
+    for role in AgentRole::ALL {
+        let p = policy.profile_for(role);
+        println!(
+            "  * {:<26} | {:<28} | {:<20} | effort={:<6} | max_tokens={}",
+            role.label_ko(),
+            p.provider.label_ko(),
+            p.model_id,
+            p.effort.as_str(),
+            p.max_tokens
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_agents_preset(
+    cfg: &AppConfig,
+    preset: AgentPreset,
+    sync: bool,
+) -> Result<()> {
+    let claude_catalog = if sync && cfg.claude.is_configured() {
+        let claude = ClaudeClient::new(cfg.claude.clone())?;
+        claude.list_models().await?
+    } else {
+        AgentRoutingPolicy::curated_default_models()
+    };
+
+    let gpt_catalog = if sync && cfg.openai.is_configured() {
+        let gpt = OpenAiSubagentClient::new(cfg.openai.clone())?;
+        gpt.list_gpt_models().await?
+    } else {
+        AgentRoutingPolicy::curated_default_gpt_models()
+    };
+
+    let policy =
+        AgentRoutingPolicy::from_preset_with_catalogs(preset, &claude_catalog, &gpt_catalog);
+    let store = Storage::open(&cfg.storage.db_path)?;
+    store.save_agent_routing_policy(&policy)?;
+    println!(
+        "프리셋 '{}' 을(를) 적용하고 저장했습니다.",
+        preset.label_ko()
+    );
+    cmd_agents_show(cfg)
+}
+
+fn cmd_agents_set(
+    cfg: &AppConfig,
+    role: AgentRole,
+    model_id: String,
+    effort: Option<EffortLevel>,
+) -> Result<()> {
+    let store = Storage::open(&cfg.storage.db_path)?;
+    let mut policy = store.get_agent_routing_policy()?;
+    policy
+        .try_set_profile_model(role, model_id.clone())
+        .map_err(|e| anyhow!(e))?;
+    if let Some(eff) = effort {
+        policy.set_profile_effort(role, eff);
+    }
+    store.save_agent_routing_policy(&policy)?;
+    let updated = policy.profile_for(role);
+    println!(
+        "에이전트 '{}' 설정 업데이트 완료 -> provider={}, model={}, effort={}",
+        role.label_ko(),
+        updated.provider.label_ko(),
+        updated.model_id,
+        updated.effort.as_str()
+    );
     Ok(())
 }
 

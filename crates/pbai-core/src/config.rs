@@ -61,12 +61,19 @@ impl TossConfig {
     }
 }
 
+use crate::domain::{is_allowed_subagent_model, AgentRole, AgentRoutingPolicy};
+
 /// Anthropic Claude API configuration.
 #[derive(Clone)]
 pub struct ClaudeConfig {
     pub api_key: Option<SecretString>,
     pub model_daily: String,
     pub model_strategic: String,
+    pub model_quarterly: Option<String>,
+    pub model_monthly: Option<String>,
+    pub model_weekly: Option<String>,
+    pub model_advisor: Option<String>,
+    pub model_classifier: Option<String>,
     pub base_url: String,
 }
 
@@ -76,6 +83,11 @@ impl fmt::Debug for ClaudeConfig {
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("model_daily", &self.model_daily)
             .field("model_strategic", &self.model_strategic)
+            .field("model_quarterly", &self.model_quarterly)
+            .field("model_monthly", &self.model_monthly)
+            .field("model_weekly", &self.model_weekly)
+            .field("model_advisor", &self.model_advisor)
+            .field("model_classifier", &self.model_classifier)
             .field("base_url", &self.base_url)
             .finish()
     }
@@ -88,6 +100,57 @@ impl ClaudeConfig {
             .as_ref()
             .filter(|v| !v.expose_secret().trim().is_empty())
             .ok_or(ConfigError::MissingEnv("ANTHROPIC_API_KEY"))
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.require_api_key().is_ok()
+    }
+
+    /// Applies any explicitly-set per-role `.env` model overrides onto `policy`.
+    pub fn apply_env_overrides(&self, policy: &mut AgentRoutingPolicy) {
+        let overrides = [
+            (AgentRole::QuarterlyCio, self.model_quarterly.as_deref()),
+            (AgentRole::MonthlyAllocator, self.model_monthly.as_deref()),
+            (AgentRole::WeeklyReviewer, self.model_weekly.as_deref()),
+            (AgentRole::AdvisorChat, self.model_advisor.as_deref()),
+            (
+                AgentRole::ClassifierSummarizer,
+                self.model_classifier.as_deref(),
+            ),
+        ];
+        for (role, model_opt) in overrides {
+            if let Some(m) = model_opt {
+                policy.set_profile_model(role, m.to_string());
+            }
+        }
+    }
+}
+
+/// OpenAI GPT configuration used exclusively for subagent pre-analysis/classification
+/// (never Claude or Gemini).
+#[derive(Clone)]
+pub struct OpenAiConfig {
+    pub api_key: Option<SecretString>,
+    pub base_url: String,
+    pub subagent_model: String,
+}
+
+impl fmt::Debug for OpenAiConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenAiConfig")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("base_url", &self.base_url)
+            .field("subagent_model", &self.subagent_model)
+            .finish()
+    }
+}
+
+impl OpenAiConfig {
+    pub fn require_api_key(&self) -> Result<&SecretString, ConfigError> {
+        self.api_key
+            .as_ref()
+            .filter(|v| !v.expose_secret().trim().is_empty())
+            .ok_or(ConfigError::MissingEnv("OPENAI_API_KEY"))
     }
 
     pub fn is_configured(&self) -> bool {
@@ -107,7 +170,21 @@ pub struct AppConfig {
     pub env_file_loaded: bool,
     pub toss: TossConfig,
     pub claude: ClaudeConfig,
+    pub openai: OpenAiConfig,
     pub storage: StorageConfig,
+}
+
+impl AppConfig {
+    /// Applies `.env` overrides across Claude main agents and the OpenAI GPT subagent.
+    pub fn apply_agent_env_overrides(&self, policy: &mut AgentRoutingPolicy) {
+        self.claude.apply_env_overrides(policy);
+        if is_allowed_subagent_model(&self.openai.subagent_model).is_ok() {
+            let _ = policy.try_set_profile_model(
+                AgentRole::ClassifierSummarizer,
+                self.openai.subagent_model.clone(),
+            );
+        }
+    }
 }
 
 impl AppConfig {
@@ -139,11 +216,22 @@ impl AppConfig {
 
         let anthropic_api_key = non_empty_env("ANTHROPIC_API_KEY").map(SecretString::from);
         let model_daily = non_empty_env("CLAUDE_MODEL_DAILY")
-            .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
+            .unwrap_or_else(|| "claude-sonnet-5-5".to_string());
         let model_strategic = non_empty_env("CLAUDE_MODEL_STRATEGIC")
-            .unwrap_or_else(|| "claude-opus-4-6".to_string());
+            .unwrap_or_else(|| "claude-opus-5-5".to_string());
+        let model_quarterly = non_empty_env("CLAUDE_MODEL_QUARTERLY");
+        let model_monthly = non_empty_env("CLAUDE_MODEL_MONTHLY");
+        let model_weekly = non_empty_env("CLAUDE_MODEL_WEEKLY");
+        let model_advisor = non_empty_env("CLAUDE_MODEL_ADVISOR");
+        let model_classifier = non_empty_env("CLAUDE_MODEL_CLASSIFIER");
         let claude_base_url = non_empty_env("ANTHROPIC_BASE_URL")
             .unwrap_or_else(|| "https://api.anthropic.com".to_string());
+
+        let openai_api_key = non_empty_env("OPENAI_API_KEY").map(SecretString::from);
+        let openai_base_url = non_empty_env("OPENAI_BASE_URL")
+            .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+        let openai_subagent_model = non_empty_env("OPENAI_SUBAGENT_MODEL")
+            .unwrap_or_else(|| "gpt-6.1-terra".to_string());
 
         let db_path = PathBuf::from(
             non_empty_env("PBAI_DB_PATH").unwrap_or_else(|| "data/pbai.db".to_string()),
@@ -162,7 +250,17 @@ impl AppConfig {
                 api_key: anthropic_api_key,
                 model_daily,
                 model_strategic,
+                model_quarterly,
+                model_monthly,
+                model_weekly,
+                model_advisor,
+                model_classifier,
                 base_url: claude_base_url,
+            },
+            openai: OpenAiConfig {
+                api_key: openai_api_key,
+                base_url: openai_base_url,
+                subagent_model: openai_subagent_model,
             },
             storage: StorageConfig { db_path },
         })

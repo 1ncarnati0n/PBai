@@ -8,6 +8,7 @@ pub struct AnalysisContext {
     pub ips: IpsPolicy,
     pub upper_reports: Vec<StrategyReport>,
     pub latest_same_horizon_report: Option<StrategyReport>,
+    pub subagent_brief: Option<String>,
     pub user_note: Option<String>,
 }
 
@@ -99,6 +100,13 @@ pub fn build_user_prompt(ctx: &AnalysisContext) -> String {
 
     if let Some(note) = ctx.user_note.as_deref().filter(|s| !s.trim().is_empty()) {
         sections.push(format!("## 사용자 추가 메모/질문\n{}", note.trim()));
+    }
+
+    if let Some(brief) = ctx.subagent_brief.as_deref().filter(|s| !s.trim().is_empty()) {
+        sections.push(format!(
+            "## GPT 서브에이전트 사전 점검 요약 (참고용)\n{}",
+            brief.trim()
+        ));
     }
 
     let ips_json = serde_json::to_string_pretty(&ctx.ips).unwrap_or_default();
@@ -203,6 +211,7 @@ mod tests {
             ips,
             upper_reports: vec![quarterly],
             latest_same_horizon_report: None,
+            subagent_brief: Some("Track B 달러 집중 주의".to_string()),
             user_note: Some("장전 브리핑 요청".to_string()),
         };
 
@@ -210,6 +219,7 @@ mod tests {
         assert!(prompt.contains("2026-Q4"));
         assert!(prompt.contains("분기 핵심 전략 요약"));
         assert!(prompt.contains("TIGER 미국S&P500"));
+        assert!(prompt.contains("Track B 달러 집중 주의"));
         assert!(prompt.contains("장전 브리핑 요청"));
     }
 }

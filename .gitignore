@@ -1,8 +1,28 @@
-/target
+# Build artifacts
+/target/
+**/*.rs.bk
+
+# Secrets & environment files (keep .env.example tracked)
 .env
-.env.local
+.env.*
+!.env.example
+
+# Local SQLite databases & runtime data
 data/
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
+
+# Logs & keys
+*.log
+*.pem
+*.key
+
+# OS & editor files
 .DS_Store
+.AppleDouble
+.LSOverride
+.idea/
+.vscode/

@@ -5,15 +5,23 @@ pub mod analytics;
 pub mod classifier;
 pub mod config;
 pub mod domain;
+pub mod progress;
 
 pub use analytics::{
     compute_analytics, AssetClassMetric, ContributionGuidance, CurrencyExposureBreakdown,
     GeographyExposureBreakdown, HoldingMetric, PeriodChange, PortfolioAnalytics, TrackAnalytics,
 };
 pub use classifier::classify_holding;
-pub use config::{AppConfig, ClaudeConfig, ConfigError, StorageConfig, TossConfig};
+pub use config::{
+    AppConfig, ClaudeConfig, ConfigError, OpenAiConfig, StorageConfig, TossConfig,
+};
 pub use domain::{
-    ActionKind, ActionPriority, ActionStatus, AssetClass, AssetClassificationOverride,
-    CashBalance, Currency, FxExposure, Holding, IpsPolicy, PortfolioSnapshot, StrategyAction,
-    StrategyHorizon, StrategyReport, Track,
+    is_allowed_subagent_model, ActionKind, ActionPriority, ActionStatus, AgentPreset,
+    AgentProfile, AgentRole, AgentRoutingPolicy, AssetClass, AssetClassificationOverride,
+    CashBalance, ClaudeModelInfo, Currency, EffortLevel, FxExposure, Holding, IpsPolicy,
+    LlmProvider, PortfolioSnapshot, StrategyAction, StrategyHorizon, StrategyReport, Track,
+};
+pub use progress::{
+    FnProgressHook, NoopProgressHook, PipelineKind, PipelineStage, ProcessTracker, ProgressHook,
+    ProgressSnapshot, StageStatus,
 };
