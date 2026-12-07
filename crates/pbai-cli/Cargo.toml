@@ -1,0 +1,19 @@
+[package]
+name = "pbai-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+pbai-claude = { path = "../pbai-claude" }
+pbai-core = { path = "../pbai-core" }
+pbai-storage = { path = "../pbai-storage" }
+pbai-toss = { path = "../pbai-toss" }
+reqwest.workspace = true
+rust_decimal.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,702 @@
+//! Local SQLite persistence for portfolio snapshots, IPS rules, asset classification overrides,
+//! and hierarchical Daily/Weekly/Monthly/Quarterly strategy reports and action checklists.
+
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use pbai_core::{
+    ActionKind, ActionPriority, ActionStatus, AssetClass, AssetClassificationOverride, Currency,
+    FxExposure, IpsPolicy, PortfolioSnapshot, StrategyAction, StrategyHorizon, StrategyReport,
+    Track,
+};
+use rusqlite::{params, Connection, OptionalExtension};
+use rust_decimal::Decimal;
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("SQLite 오류: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("JSON 직렬화/역직렬화 오류: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("I/O 오류: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("대상을 찾을 수 없습니다: {0}")]
+    NotFound(String),
+    #[error("ID 접두사가 모호합니다 ({0}건 일치)")]
+    AmbiguousId(usize),
+}
+
+/// Summary row for listing stored strategy reports.
+#[derive(Debug, Clone)]
+pub struct ReportSummary {
+    pub id: Uuid,
+    pub horizon: StrategyHorizon,
+    pub period_key: String,
+    pub created_at: DateTime<Utc>,
+    pub model_used: String,
+    pub summary: String,
+}
+
+/// SQLite-backed repository for PBai.
+pub struct Storage {
+    conn: Connection,
+}
+
+impl Storage {
+    /// Opens or creates the SQLite database at `path` and ensures schema initialization.
+    pub fn open(path: &Path) -> Result<Self, StorageError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(path)?;
+        let storage = Self { conn };
+        storage.init_schema()?;
+        Ok(storage)
+    }
+
+    /// Creates an isolated in-memory SQLite database (primarily for tests).
+    pub fn open_in_memory() -> Result<Self, StorageError> {
+        let conn = Connection::open_in_memory()?;
+        let storage = Self { conn };
+        storage.init_schema()?;
+        Ok(storage)
+    }
+
+    fn init_schema(&self) -> Result<(), StorageError> {
+        self.conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+                id TEXT PRIMARY KEY,
+                captured_at TEXT NOT NULL,
+                fx_usd_krw TEXT NOT NULL,
+                total_krw TEXT NOT NULL,
+                track_a_krw TEXT NOT NULL,
+                track_b_krw TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_snapshots_captured_at
+                ON portfolio_snapshots(captured_at DESC);
+
+            CREATE TABLE IF NOT EXISTS ips_policies (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                updated_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS asset_overrides (
+                symbol TEXT PRIMARY KEY,
+                track TEXT NOT NULL,
+                asset_class TEXT NOT NULL,
+                fx_exposure TEXT NOT NULL,
+                note TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS strategy_reports (
+                id TEXT PRIMARY KEY,
+                horizon TEXT NOT NULL,
+                period_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                model_used TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                summary TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                raw_markdown TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_reports_horizon_created
+                ON strategy_reports(horizon, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS strategy_actions (
+                id TEXT PRIMARY KEY,
+                report_id TEXT NOT NULL REFERENCES strategy_reports(id) ON DELETE CASCADE,
+                horizon TEXT NOT NULL,
+                track TEXT,
+                symbol TEXT,
+                action_kind TEXT NOT NULL,
+                suggested_amount_krw TEXT,
+                suggested_amount_usd TEXT,
+                rationale TEXT NOT NULL,
+                priority TEXT NOT NULL,
+                status TEXT NOT NULL,
+                user_note TEXT,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_actions_status_updated
+                ON strategy_actions(status, updated_at DESC);
+            ",
+        )?;
+        Ok(())
+    }
+
+    /// Saves a `PortfolioSnapshot` along with precomputed total/track KRW summary columns.
+    pub fn save_snapshot(&self, snapshot: &PortfolioSnapshot) -> Result<(), StorageError> {
+        let fx = snapshot.fx_usd_krw;
+        let mut track_a_krw = snapshot.cash_for(Currency::Krw);
+        let mut track_b_krw = snapshot.cash_for(Currency::Usd) * fx;
+
+        for h in &snapshot.holdings {
+            let val_krw = match h.currency {
+                Currency::Krw => h.evaluation_amount,
+                Currency::Usd => h.evaluation_amount * fx,
+            };
+            match h.track {
+                Track::KrwTrack => track_a_krw += val_krw,
+                Track::UsdDirectTrack => track_b_krw += val_krw,
+            }
+        }
+        let total_krw = (track_a_krw + track_b_krw).round_dp(2);
+        let payload_json = serde_json::to_string(snapshot)?;
+
+        self.conn.execute(
+            "INSERT OR REPLACE INTO portfolio_snapshots
+             (id, captured_at, fx_usd_krw, total_krw, track_a_krw, track_b_krw, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                snapshot.id.to_string(),
+                snapshot.captured_at.to_rfc3339(),
+                fx.to_string(),
+                total_krw.to_string(),
+                track_a_krw.round_dp(2).to_string(),
+                track_b_krw.round_dp(2).to_string(),
+                payload_json
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetches the most recent stored `PortfolioSnapshot`.
+    pub fn latest_snapshot(&self) -> Result<Option<PortfolioSnapshot>, StorageError> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM portfolio_snapshots ORDER BY captured_at DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Fetches the most recent snapshot captured strictly before `before_dt`.
+    pub fn snapshot_before(
+        &self,
+        before_dt: DateTime<Utc>,
+    ) -> Result<Option<PortfolioSnapshot>, StorageError> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM portfolio_snapshots
+                 WHERE captured_at < ?1
+                 ORDER BY captured_at DESC LIMIT 1",
+                params![before_dt.to_rfc3339()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Lists up to `limit` snapshots in reverse chronological order.
+    pub fn list_snapshots(&self, limit: usize) -> Result<Vec<PortfolioSnapshot>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT payload_json FROM portfolio_snapshots ORDER BY captured_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(serde_json::from_str(&row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Loads the stored IPS policy, returning `IpsPolicy::default()` if none is saved yet.
+    pub fn get_ips_policy(&self) -> Result<IpsPolicy, StorageError> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM ips_policies WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            Some(json) => Ok(serde_json::from_str(&json)?),
+            None => Ok(IpsPolicy::default()),
+        }
+    }
+
+    /// Persists the singleton IPS policy.
+    pub fn save_ips_policy(&self, policy: &IpsPolicy) -> Result<(), StorageError> {
+        let payload_json = serde_json::to_string(policy)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO ips_policies (id, updated_at, payload_json) VALUES (1, ?1, ?2)",
+            params![Utc::now().to_rfc3339(), payload_json],
+        )?;
+        Ok(())
+    }
+
+    /// Upserts a custom symbol classification override.
+    pub fn upsert_asset_override(
+        &self,
+        item: &AssetClassificationOverride,
+    ) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO asset_overrides
+             (symbol, track, asset_class, fx_exposure, note, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                item.symbol.trim().to_uppercase(),
+                serde_json::to_string(&item.track)?,
+                serde_json::to_string(&item.asset_class)?,
+                serde_json::to_string(&item.fx_exposure)?,
+                item.note,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all custom symbol classification overrides.
+    pub fn list_asset_overrides(&self) -> Result<Vec<AssetClassificationOverride>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT symbol, track, asset_class, fx_exposure, note FROM asset_overrides ORDER BY symbol ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (symbol, track_s, class_s, fx_s, note) = row?;
+            let track: Track = serde_json::from_str(&track_s)?;
+            let asset_class: AssetClass = serde_json::from_str(&class_s)?;
+            let fx_exposure: FxExposure = serde_json::from_str(&fx_s)?;
+            out.push(AssetClassificationOverride {
+                symbol,
+                track,
+                asset_class,
+                fx_exposure,
+                note,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Saves a `StrategyReport` and its normalized `StrategyAction` items in a single transaction.
+    pub fn save_strategy_report(&mut self, report: &StrategyReport) -> Result<(), StorageError> {
+        let tx = self.conn.transaction()?;
+        let payload_json = serde_json::to_string(report)?;
+        let now = Utc::now().to_rfc3339();
+
+        tx.execute(
+            "INSERT OR REPLACE INTO strategy_reports
+             (id, horizon, period_key, created_at, model_used, input_tokens, output_tokens, summary, payload_json, raw_markdown)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                report.id.to_string(),
+                report.horizon.as_str(),
+                report.period_key,
+                report.created_at.to_rfc3339(),
+                report.model_used,
+                report.input_tokens as i64,
+                report.output_tokens as i64,
+                report.summary,
+                payload_json,
+                report.raw_markdown
+            ],
+        )?;
+
+        for action in &report.actions {
+            let track_s = action.track.map(|t| serde_json::to_string(&t)).transpose()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO strategy_actions
+                 (id, report_id, horizon, track, symbol, action_kind, suggested_amount_krw, suggested_amount_usd, rationale, priority, status, user_note, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    action.id.to_string(),
+                    report.id.to_string(),
+                    action.horizon.as_str(),
+                    track_s,
+                    action.symbol,
+                    action.action_kind.as_str(),
+                    action.suggested_amount_krw.map(|d| d.to_string()),
+                    action.suggested_amount_usd.map(|d| d.to_string()),
+                    action.rationale,
+                    action.priority.as_str(),
+                    action.status.as_str(),
+                    action.user_note,
+                    now
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Loads the most recent `StrategyReport` for the specified horizon.
+    pub fn latest_report_for_horizon(
+        &self,
+        horizon: StrategyHorizon,
+    ) -> Result<Option<StrategyReport>, StorageError> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM strategy_reports
+                 WHERE horizon = ?1
+                 ORDER BY created_at DESC LIMIT 1",
+                params![horizon.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Lists report summaries optionally filtered by horizon.
+    pub fn list_reports(
+        &self,
+        horizon: Option<StrategyHorizon>,
+        limit: usize,
+    ) -> Result<Vec<ReportSummary>, StorageError> {
+        let sql = if horizon.is_some() {
+            "SELECT id, horizon, period_key, created_at, model_used, summary
+             FROM strategy_reports WHERE horizon = ?1 ORDER BY created_at DESC LIMIT ?2"
+        } else {
+            "SELECT id, horizon, period_key, created_at, model_used, summary
+             FROM strategy_reports ORDER BY created_at DESC LIMIT ?1"
+        };
+
+        let mut stmt = self.conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, String, String, String, String, String)> {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        };
+
+        let mut out = Vec::new();
+        let rows: Vec<_> = match horizon {
+            Some(h) => stmt
+                .query_map(params![h.as_str(), limit as i64], map_row)?
+                .collect::<Result<Vec<_>, _>>()?,
+            None => stmt
+                .query_map(params![limit as i64], map_row)?
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+
+        for (id_s, hor_s, period_key, created_s, model_used, summary) in rows {
+            if let (Ok(id), Some(hor), Ok(dt)) = (
+                Uuid::parse_str(&id_s),
+                parse_horizon(&hor_s),
+                DateTime::parse_from_rfc3339(&created_s),
+            ) {
+                out.push(ReportSummary {
+                    id,
+                    horizon: hor,
+                    period_key,
+                    created_at: dt.with_timezone(&Utc),
+                    model_used,
+                    summary,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lists strategy actions optionally filtered by status.
+    pub fn list_actions(
+        &self,
+        status: Option<ActionStatus>,
+        limit: usize,
+    ) -> Result<Vec<StrategyAction>, StorageError> {
+        let sql = if status.is_some() {
+            "SELECT id, horizon, track, symbol, action_kind, suggested_amount_krw, suggested_amount_usd, rationale, priority, status, user_note
+             FROM strategy_actions WHERE status = ?1 ORDER BY updated_at DESC LIMIT ?2"
+        } else {
+            "SELECT id, horizon, track, symbol, action_kind, suggested_amount_krw, suggested_amount_usd, rationale, priority, status, user_note
+             FROM strategy_actions ORDER BY updated_at DESC LIMIT ?1"
+        };
+
+        let mut stmt = self.conn.prepare(sql)?;
+        type ActionRow = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+            String,
+            Option<String>,
+        );
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ActionRow> {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        };
+
+        let rows: Vec<ActionRow> = match status {
+            Some(st) => stmt
+                .query_map(params![st.as_str(), limit as i64], map_row)?
+                .collect::<Result<Vec<_>, _>>()?,
+            None => stmt
+                .query_map(params![limit as i64], map_row)?
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+
+        let mut out = Vec::new();
+        for (id_s, hor_s, track_s, symbol, kind_s, amt_krw_s, amt_usd_s, rationale, prio_s, st_s, user_note) in rows {
+            let id = Uuid::parse_str(&id_s).unwrap_or_else(|_| Uuid::nil());
+            let horizon = parse_horizon(&hor_s).unwrap_or(StrategyHorizon::Daily);
+            let track = track_s.and_then(|s| serde_json::from_str(&s).ok());
+            let action_kind = parse_action_kind(&kind_s);
+            let suggested_amount_krw = amt_krw_s.and_then(|s| s.parse::<Decimal>().ok());
+            let suggested_amount_usd = amt_usd_s.and_then(|s| s.parse::<Decimal>().ok());
+            let priority = parse_priority(&prio_s);
+            let status = parse_status(&st_s);
+
+            out.push(StrategyAction {
+                id,
+                horizon,
+                track,
+                symbol,
+                action_kind,
+                suggested_amount_krw,
+                suggested_amount_usd,
+                rationale,
+                priority,
+                status,
+                user_note,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Updates status and optional user note for an action identified by full UUID or unique prefix.
+    pub fn update_action_status(
+        &self,
+        id_prefix: &str,
+        status: ActionStatus,
+        note: Option<&str>,
+    ) -> Result<Uuid, StorageError> {
+        let prefix = format!("{}%", id_prefix.trim());
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM strategy_actions WHERE id LIKE ?1")?;
+        let matches: Vec<String> = stmt
+            .query_map(params![prefix], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if matches.is_empty() {
+            return Err(StorageError::NotFound(format!("action id '{id_prefix}'")));
+        }
+        if matches.len() > 1 {
+            return Err(StorageError::AmbiguousId(matches.len()));
+        }
+
+        let target_id_str = &matches[0];
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE strategy_actions
+             SET status = ?1, user_note = COALESCE(?2, user_note), updated_at = ?3
+             WHERE id = ?4",
+            params![status.as_str(), note, now, target_id_str],
+        )?;
+
+        Ok(Uuid::parse_str(target_id_str).unwrap_or_else(|_| Uuid::nil()))
+    }
+}
+
+fn parse_horizon(s: &str) -> Option<StrategyHorizon> {
+    match s {
+        "daily" => Some(StrategyHorizon::Daily),
+        "weekly" => Some(StrategyHorizon::Weekly),
+        "monthly" => Some(StrategyHorizon::Monthly),
+        "quarterly" => Some(StrategyHorizon::Quarterly),
+        _ => None,
+    }
+}
+
+fn parse_action_kind(s: &str) -> ActionKind {
+    match s {
+        "buy" => ActionKind::Buy,
+        "sell" => ActionKind::Sell,
+        "rebalance" => ActionKind::Rebalance,
+        "hold" => ActionKind::Hold,
+        "fx_convert" => ActionKind::FxConvert,
+        _ => ActionKind::Watch,
+    }
+}
+
+fn parse_priority(s: &str) -> ActionPriority {
+    match s {
+        "high" => ActionPriority::High,
+        "low" => ActionPriority::Low,
+        _ => ActionPriority::Medium,
+    }
+}
+
+fn parse_status(s: &str) -> ActionStatus {
+    match s {
+        "completed" => ActionStatus::Completed,
+        "skipped" => ActionStatus::Skipped,
+        _ => ActionStatus::Pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pbai_core::{
+        AssetClass, CashBalance, Currency, FxExposure, Holding, Track,
+    };
+    use rust_decimal::Decimal;
+
+    use super::*;
+
+    #[test]
+    fn round_trips_snapshot_ips_overrides_and_reports() {
+        let mut store = Storage::open_in_memory().expect("open memory db");
+
+        // IPS defaults
+        let ips = store.get_ips_policy().expect("default ips");
+        assert_eq!(ips.target_track_a_pct, Decimal::from(50));
+
+        let mut updated_ips = ips.clone();
+        updated_ips.monthly_contribution_krw = Decimal::from(2_000_000);
+        store.save_ips_policy(&updated_ips).expect("save ips");
+        assert_eq!(
+            store.get_ips_policy().unwrap().monthly_contribution_krw,
+            Decimal::from(2_000_000)
+        );
+
+        // Snapshot
+        let snap = PortfolioSnapshot {
+            id: Uuid::new_v4(),
+            captured_at: Utc::now(),
+            account_seq: 1,
+            account_no_masked: "1234***8901".to_string(),
+            fx_usd_krw: Decimal::from(1410),
+            holdings: vec![Holding {
+                symbol: "005930".to_string(),
+                name: "삼성전자".to_string(),
+                currency: Currency::Krw,
+                track: Track::KrwTrack,
+                asset_class: AssetClass::KrEquity,
+                fx_exposure: FxExposure::KrwPure,
+                quantity: Decimal::from(10),
+                avg_purchase_price: Decimal::from(70000),
+                last_price: Decimal::from(75000),
+                evaluation_amount: Decimal::from(750000),
+                purchase_amount: Decimal::from(700000),
+                profit_loss: Decimal::from(50000),
+                profit_loss_rate: Decimal::from(7),
+            }],
+            cash: vec![CashBalance {
+                currency: Currency::Krw,
+                buying_power: Decimal::from(1000000),
+            }],
+        };
+        store.save_snapshot(&snap).expect("save snapshot");
+        let loaded_snap = store.latest_snapshot().expect("load latest").unwrap();
+        assert_eq!(loaded_snap.id, snap.id);
+
+        // Overrides
+        store
+            .upsert_asset_override(&AssetClassificationOverride {
+                symbol: "069500".to_string(),
+                track: Track::KrwTrack,
+                asset_class: AssetClass::KrEquity,
+                fx_exposure: FxExposure::KrwPure,
+                note: Some("KOSPI".to_string()),
+            })
+            .expect("upsert override");
+        assert_eq!(store.list_asset_overrides().unwrap().len(), 1);
+
+        // Report + Action
+        let action_id = Uuid::new_v4();
+        let report = StrategyReport {
+            id: Uuid::new_v4(),
+            horizon: StrategyHorizon::Daily,
+            period_key: "2026-12-07".to_string(),
+            created_at: Utc::now(),
+            model_used: "claude-sonnet-4-6".to_string(),
+            input_tokens: 1000,
+            output_tokens: 500,
+            summary: "오늘의 요약".to_string(),
+            integrated_analysis: "통합 분석".to_string(),
+            track_a_analysis: "Track A".to_string(),
+            track_b_analysis: "Track B".to_string(),
+            fx_guidance: "환율 중립".to_string(),
+            risk_alerts: vec!["주의 없음".to_string()],
+            actions: vec![StrategyAction {
+                id: action_id,
+                horizon: StrategyHorizon::Daily,
+                track: Some(Track::KrwTrack),
+                symbol: Some("360750".to_string()),
+                action_kind: ActionKind::Buy,
+                suggested_amount_krw: Some(Decimal::from(500000)),
+                suggested_amount_usd: None,
+                rationale: "적립식 매수".to_string(),
+                priority: ActionPriority::High,
+                status: ActionStatus::Pending,
+                user_note: None,
+            }],
+            raw_markdown: "# Daily".to_string(),
+        };
+
+        store.save_strategy_report(&report).expect("save report");
+        assert!(store
+            .latest_report_for_horizon(StrategyHorizon::Daily)
+            .unwrap()
+            .is_some());
+
+        let prefix = &action_id.to_string()[..8];
+        let updated = store
+            .update_action_status(prefix, ActionStatus::Completed, Some("직접 매수함"))
+            .expect("update action");
+        assert_eq!(updated, action_id);
+        let completed = store
+            .list_actions(Some(ActionStatus::Completed), 10)
+            .unwrap();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].user_note.as_deref(), Some("직접 매수함"));
+    }
+}
