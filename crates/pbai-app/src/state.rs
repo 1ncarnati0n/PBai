@@ -4,7 +4,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use ely_gpui_component::finance::{Arrangement, ChartKind, ChartSync};
 use ely_gpui_component::forms::{InputEvent, TextInput};
-use ely_gpui_component::theme::{Density, Mode, Theme};
+use ely_gpui_component::theme::{ActiveTheme, Density, Mode, Theme};
 use gpui::{AppContext, Context, Entity, FocusHandle, Subscription, Window};
 use pbai_claude::{AnalysisContext, ClaudeClient, OpenAiSubagentClient};
 use pbai_core::{
@@ -253,6 +253,9 @@ pub struct PbaiApp {
     pub dashboard_tab: DashboardTab,
     pub settings_tab: SettingsTab,
     pub inspector_collapsed: bool,
+    pub command_palette_open: bool,
+    pub recent_commands: Vec<String>,
+    pub drawer_symbol: Option<String>,
     pub portfolio_sort_key: PortfolioSortKey,
     pub portfolio_sort_desc: bool,
     pub portfolio_fx_filter: FxFilter,
@@ -405,6 +408,9 @@ impl PbaiApp {
             dashboard_tab: DashboardTab::Overview,
             settings_tab: SettingsTab::Appearance,
             inspector_collapsed: false,
+            command_palette_open: false,
+            recent_commands: Vec::new(),
+            drawer_symbol: None,
             portfolio_sort_key: PortfolioSortKey::Evaluation,
             portfolio_sort_desc: true,
             portfolio_fx_filter: FxFilter::All,
@@ -534,14 +540,14 @@ impl PbaiApp {
     pub fn apply_ui_preferences_now(&self, window: &Window, cx: &mut Context<Self>) {
         let mode = self.resolve_mode(window);
         let density = Self::to_ely_density(self.ui_prefs.density);
-        let hc = self.ui_prefs.high_contrast;
-        let cb = self.ui_prefs.color_blind_safe;
-        Theme::update(cx, |theme| {
-            theme.density = density;
-        });
-        Theme::set_high_contrast(hc, cx);
-        Theme::set_color_blind_safe(cb, cx);
-        Theme::set_mode_now(mode, cx);
+        crate::theme::install_pbai_theme(
+            mode,
+            density,
+            self.ui_prefs.high_contrast,
+            self.ui_prefs.color_blind_safe,
+            true,
+            cx,
+        );
     }
 
     pub fn save_ui_preferences(&self) {
@@ -558,7 +564,14 @@ impl PbaiApp {
     ) {
         self.ui_prefs.theme = pref;
         let mode = self.resolve_mode(window);
-        Theme::set_mode(mode, cx);
+        crate::theme::install_pbai_theme(
+            mode,
+            Self::to_ely_density(self.ui_prefs.density),
+            self.ui_prefs.high_contrast,
+            self.ui_prefs.color_blind_safe,
+            false,
+            cx,
+        );
         self.save_ui_preferences();
         self.set_status(
             false,
@@ -582,6 +595,7 @@ impl PbaiApp {
         );
     }
 
+    #[allow(dead_code)]
     pub fn toggle_portfolio_sort(&mut self, key: PortfolioSortKey, cx: &mut Context<Self>) {
         if self.portfolio_sort_key == key {
             self.portfolio_sort_desc = !self.portfolio_sort_desc;
@@ -608,6 +622,80 @@ impl PbaiApp {
         cx.notify();
     }
 
+    pub fn open_holding_drawer(&mut self, symbol: String, cx: &mut Context<Self>) {
+        let already_cached = self.candles_cache.contains_key(&symbol);
+        self.drawer_symbol = Some(symbol.clone());
+        self.selected_symbol = Some(symbol.clone());
+        cx.notify();
+        if !already_cached {
+            self.fetch_candles_for_symbol(symbol, false, cx);
+        }
+    }
+
+    pub fn close_holding_drawer(&mut self, cx: &mut Context<Self>) {
+        self.drawer_symbol = None;
+        cx.notify();
+    }
+
+    pub fn toggle_command_palette(&mut self, cx: &mut Context<Self>) {
+        self.command_palette_open = !self.command_palette_open;
+        cx.notify();
+    }
+
+    pub fn run_command_palette_item(
+        &mut self,
+        value: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.recent_commands.retain(|c| c != value);
+        self.recent_commands.insert(0, value.to_string());
+        self.recent_commands.truncate(6);
+        self.command_palette_open = false;
+
+        match value {
+            "nav:dashboard" => {
+                self.active_page = ActivePage::Dashboard;
+                cx.notify();
+            }
+            "nav:charts" => {
+                self.active_page = ActivePage::Charts;
+                cx.notify();
+            }
+            "nav:portfolio" => {
+                self.active_page = ActivePage::Portfolio;
+                cx.notify();
+            }
+            "nav:strategy" => {
+                self.active_page = ActivePage::Strategy;
+                cx.notify();
+            }
+            "nav:advisor" => {
+                self.active_page = ActivePage::Advisor;
+                cx.notify();
+            }
+            "nav:settings" => {
+                self.active_page = ActivePage::Settings;
+                cx.notify();
+            }
+            "act:refresh" => self.refresh_portfolio(cx),
+            "act:theme" => self.cycle_theme_preference(window, cx),
+            "act:daily" => {
+                self.active_page = ActivePage::Strategy;
+                self.run_strategy_analysis(StrategyHorizon::Daily, cx);
+            }
+            other if other.starts_with("sym:") => {
+                let sym = other.trim_start_matches("sym:").to_string();
+                if self.active_page == ActivePage::Charts {
+                    self.assign_symbol_to_active_slot(sym, cx);
+                } else {
+                    self.open_holding_drawer(sym, cx);
+                }
+            }
+            _ => cx.notify(),
+        }
+    }
+
     pub fn set_ui_density(&mut self, density: UiDensity, cx: &mut Context<Self>) {
         self.ui_prefs.density = density;
         let mapped = Self::to_ely_density(density);
@@ -624,7 +712,15 @@ impl PbaiApp {
 
     pub fn toggle_high_contrast(&mut self, cx: &mut Context<Self>) {
         self.ui_prefs.high_contrast = !self.ui_prefs.high_contrast;
-        Theme::set_high_contrast(self.ui_prefs.high_contrast, cx);
+        let cur_mode = cx.theme().mode();
+        crate::theme::install_pbai_theme(
+            cur_mode,
+            Self::to_ely_density(self.ui_prefs.density),
+            self.ui_prefs.high_contrast,
+            self.ui_prefs.color_blind_safe,
+            false,
+            cx,
+        );
         self.save_ui_preferences();
         self.set_status(
             false,
@@ -638,7 +734,15 @@ impl PbaiApp {
 
     pub fn toggle_color_blind_safe(&mut self, cx: &mut Context<Self>) {
         self.ui_prefs.color_blind_safe = !self.ui_prefs.color_blind_safe;
-        Theme::set_color_blind_safe(self.ui_prefs.color_blind_safe, cx);
+        let cur_mode = cx.theme().mode();
+        crate::theme::install_pbai_theme(
+            cur_mode,
+            Self::to_ely_density(self.ui_prefs.density),
+            self.ui_prefs.high_contrast,
+            self.ui_prefs.color_blind_safe,
+            false,
+            cx,
+        );
         self.save_ui_preferences();
         self.set_status(
             false,
@@ -1550,6 +1654,7 @@ impl PbaiApp {
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub fn select_holding(&mut self, symbol: String, cx: &mut Context<Self>) {
         let already_cached = self.candles_cache.contains_key(&symbol);
         self.selected_symbol = Some(symbol.clone());

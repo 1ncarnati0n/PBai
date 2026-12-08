@@ -1,14 +1,16 @@
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant, SegmentedControl},
     charts::{Bullet, BulletChart, Slice, Sunburst, Treemap, WaterfallChart},
-    data_display::{Badge, Tone},
+    data_display::{Badge, Gauge, KpiCard, Statistic, Tone, UsageBar},
     finance::{MarketHeatmap, PerformanceChart},
     forms::Choice,
+    layout::{Card, CardHeader, SimpleGrid},
     navigation::Tabs,
     primitives::IconName,
-    theme::{ActiveTheme, ControlSize, Palette},
+    theme::{ActiveTheme, ControlSize, Palette, Radius, TextSize},
+    typography::tabular,
 };
-use gpui::{Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui::{App, Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pbai_core::{
     AssetClass, Currency, PortfolioAnalytics, PortfolioSnapshot, StrategyHorizon, Track,
     TrackAnalytics,
@@ -18,135 +20,207 @@ use rust_decimal::Decimal;
 
 use crate::format::{fmt_krw, fmt_pct, fmt_signed_pct, fmt_usd};
 use crate::state::{ActivePage, DashboardMapMode, DashboardTab, PbaiApp};
-use crate::views::{card, market_pl_color, ratio_bar, sub_panel};
+use crate::views::{market_pl_color, pl_pill, ratio_bar, sub_panel};
 
 pub fn render_dashboard(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoElement {
-    let colors = cx.theme().colors.clone();
-    let mono = cx.theme().mono_family.clone();
+    let theme = cx.theme();
+    let colors = theme.colors.clone();
     let entity = cx.entity();
 
     let Some(a) = &app.analytics else {
         return div().flex().flex_col().gap_4().child(
-            card(&colors)
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.fg)
-                        .child("아직 불러온 포트폴리오 스냅샷이 없습니다."),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(colors.fg_muted)
-                        .child("우측 상단 [새로고침] 버튼을 눌러 토스증권 또는 MOCK 데이터를 조회하세요."),
+            Card::new()
+                .header(
+                    CardHeader::new("계좌 데이터가 아직 로드되지 않았습니다.")
+                        .description("우측 상단 [새로고침]을 누르면 보유 종목과 수익 현황을 불러옵니다."),
                 ),
         );
     };
 
-    let total_pl_color = market_pl_color(
-        a.total_profit_loss_krw,
-        app.ui_prefs.market_color,
-        &colors,
-    );
-    let total_subtitle = if let Some(chg) = &a.period_change {
+    // 1. Real Ely `SimpleGrid` + 4 `KpiCard` + `Statistic`
+    let net_caption = if let Some(chg) = &a.period_change {
         format!(
-            "{} · 직전 {}",
+            "USD {} · 직전 대비 {} ({})",
             fmt_usd(a.total_usd_equivalent),
+            fmt_krw(chg.delta_krw),
             fmt_signed_pct(chg.delta_pct)
         )
     } else {
-        format!("{} · 환율 {}원", fmt_usd(a.total_usd_equivalent), a.fx_usd_krw)
+        format!(
+            "USD {} · 환율 1달러 = {}원",
+            fmt_usd(a.total_usd_equivalent),
+            a.fx_usd_krw
+        )
     };
+
+    let kpi_strip = SimpleGrid::new("dash-kpi-grid", px(220.0), px(16.0))
+        .w_full()
+        .child(
+            KpiCard::new(
+                Statistic::new(
+                    "kpi-worth",
+                    "총 자산",
+                    a.total_krw.to_f64().unwrap_or(0.0),
+                )
+                .suffix("원"),
+            )
+            .icon(IconName::Wallet)
+            .caption(net_caption),
+        )
+        .child(
+            KpiCard::new(
+                Statistic::new(
+                    "kpi-pl",
+                    "평가 손익",
+                    a.total_profit_loss_krw.to_f64().unwrap_or(0.0),
+                )
+                .suffix("원"),
+            )
+            .icon(IconName::TrendingUp)
+            .caption(format!(
+                "수익률 {}",
+                fmt_signed_pct(a.total_profit_loss_rate_pct)
+            )),
+        )
+        .child(
+            KpiCard::new(
+                Statistic::new(
+                    "kpi-usd-fx",
+                    "실질 USD 비중",
+                    a.currency_exposure
+                        .usd_fx_effective_pct
+                        .to_f64()
+                        .unwrap_or(0.0),
+                )
+                .decimals(1)
+                .suffix("%"),
+            )
+            .icon(IconName::Globe)
+            .caption(format!(
+                "원화/헤지 {}",
+                fmt_pct(a.currency_exposure.krw_effective_pct)
+            )),
+        )
+        .child(
+            KpiCard::new(
+                Statistic::new(
+                    "kpi-cash",
+                    "가용 현금",
+                    a.total_cash_krw.to_f64().unwrap_or(0.0),
+                )
+                .suffix("원"),
+            )
+            .icon(IconName::DollarSign)
+            .caption(format!(
+                "비중 {} · 권고 {}%+",
+                fmt_pct(a.total_cash_pct),
+                app.ips.min_total_cash_pct
+            )),
+        );
+
+    // 2. Real Ely `Card` for Asset Allocation + Health Badges
+    let ta_invested_pct = if a.total_krw > Decimal::ZERO {
+        ((a.track_a.invested_krw / a.total_krw) * Decimal::from(100))
+            .to_f64()
+            .unwrap_or(0.0)
+            .max(0.0)
+    } else {
+        0.0
+    };
+    let tb_invested_pct = if a.total_krw > Decimal::ZERO {
+        ((a.track_b.invested_krw / a.total_krw) * Decimal::from(100))
+            .to_f64()
+            .unwrap_or(0.0)
+            .max(0.0)
+    } else {
+        0.0
+    };
+    let cash_share_pct = a.total_cash_pct.to_f64().unwrap_or(0.0).max(0.0);
+
+    let allocation_bar = UsageBar::new(100.0)
+        .part("원화 투자 (국내/ETF)", ta_invested_pct)
+        .part("달러 투자 (미국직투)", tb_invested_pct)
+        .part("가용 현금", cash_share_pct);
+
+    let balance_ok = a.track_a.drift_pct.abs() < Decimal::from(5)
+        && a.track_b.drift_pct.abs() < Decimal::from(5);
+    let cash_ok = a.total_cash_pct >= app.ips.min_total_cash_pct;
+
+    let mut signal_bar = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(
+            Badge::new(if balance_ok {
+                "트랙 균형"
+            } else {
+                "리밸런싱 검토"
+            })
+            .tone(if balance_ok { Tone::Success } else { Tone::Warning })
+            .dot(),
+        )
+        .child(
+            Badge::new(if cash_ok { "현금 적정" } else { "현금 부족" })
+                .tone(if cash_ok { Tone::Success } else { Tone::Warning })
+                .dot(),
+        )
+        .child(Badge::new(a.contribution_guidance.fx_regime.clone()).tone(Tone::Info));
+
+    if !a.rule_warnings.is_empty() {
+        signal_bar = signal_bar.child(
+            Badge::new(format!("주의 항목 {}건", a.rule_warnings.len())).tone(Tone::Warning),
+        );
+    }
+
+    let allocation_card = Card::new()
+        .header(
+            CardHeader::new("자산 배분")
+                .description("Track A 원화 투자 · Track B 달러 투자 · 가용 현금 비중")
+                .action(signal_bar),
+        )
+        .child(allocation_bar);
 
     let mut root = div()
         .w_full()
         .flex()
         .flex_col()
         .gap_4()
-        // 1. Uniform 4-column KPI Strip (strict min_w_0 + truncate so 1280px never overflows)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .gap_3()
-                .child(kpi_box(
-                    "총 평가자산",
-                    fmt_krw(a.total_krw),
-                    total_subtitle,
-                    colors.fg,
-                    &mono,
-                    &colors,
-                ))
-                .child(kpi_box(
-                    "총 평가손익 / 수익률",
-                    fmt_krw(a.total_profit_loss_krw),
-                    fmt_signed_pct(a.total_profit_loss_rate_pct),
-                    total_pl_color,
-                    &mono,
-                    &colors,
-                ))
-                .child(kpi_box(
-                    "실질 달러 환노출",
-                    fmt_pct(a.currency_exposure.usd_fx_effective_pct),
-                    format!(
-                        "원화/헤지 {}",
-                        fmt_pct(a.currency_exposure.krw_effective_pct)
-                    ),
-                    colors.chart[0],
-                    &mono,
-                    &colors,
-                ))
-                .child(kpi_box(
-                    "총 현금성 자산",
-                    fmt_krw(a.total_cash_krw),
-                    format!(
-                        "비중 {} (최소 {}%)",
-                        fmt_pct(a.total_cash_pct),
-                        app.ips.min_total_cash_pct
-                    ),
-                    colors.chart[1],
-                    &mono,
-                    &colors,
-                )),
-        );
+        .child(kpi_strip)
+        .child(allocation_card);
 
-    // 2. Quantitative Risk Alerts promoted directly below KPIs
     if !a.rule_warnings.is_empty() {
-        let mut warn_card = card(&colors)
-            .border_color(colors.warning)
+        let mut warn_box = div()
+            .rounded(theme.radius(Radius::Md))
+            .border_1()
+            .border_color(colors.warning.opacity(0.45))
             .bg(colors.warning_subtle)
-            .gap_1()
             .p_3()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(colors.warning)
-                    .child(format!("정량 리스크 경고 ({}건)", a.rule_warnings.len())),
-            );
+            .flex()
+            .flex_col()
+            .gap_1();
         for w in &a.rule_warnings {
-            warn_card = warn_card.child(
+            warn_box = warn_box.child(
                 div()
-                    .text_xs()
+                    .text_size(theme.text_size(TextSize::Xs))
                     .text_color(colors.fg)
                     .child(format!("• {w}")),
             );
         }
-        root = root.child(warn_card);
+        root = root.child(warn_box);
     }
 
-    // 3. 3-Tab Sub-navigation (Overview | Allocation | Performance)
+    // 3. 3-Tab Sub-navigation
     let e_tab = entity.clone();
     let subtabs = Tabs::new(
         "dashboard-subtabs",
         [
-            Choice::new(DashboardTab::Overview.as_str(), "자산 현황")
+            Choice::new(DashboardTab::Overview.as_str(), "개요")
                 .icon(IconName::LayoutDashboard),
             Choice::new(DashboardTab::Allocation.as_str(), "배분 · 리스크")
                 .icon(IconName::ChartPie),
-            Choice::new(DashboardTab::Performance.as_str(), "손익 · 추이")
+            Choice::new(DashboardTab::Performance.as_str(), "성과 추이")
                 .icon(IconName::TrendingUp),
         ],
         app.dashboard_tab.as_str(),
@@ -161,10 +235,10 @@ pub fn render_dashboard(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEl
 
     let tab_body = match app.dashboard_tab {
         DashboardTab::Overview => {
-            render_overview_tab(app, a, &mono, &colors, entity).into_any_element()
+            render_overview_tab(app, a, &colors, entity, cx).into_any_element()
         }
         DashboardTab::Allocation => {
-            render_allocation_tab(app, a, &mono, &colors, cx).into_any_element()
+            render_allocation_tab(app, a, &colors, cx).into_any_element()
         }
         DashboardTab::Performance => {
             render_performance_tab(app, a, &colors).into_any_element()
@@ -177,21 +251,20 @@ pub fn render_dashboard(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEl
 fn render_overview_tab(
     app: &PbaiApp,
     a: &PortfolioAnalytics,
-    mono: &SharedString,
     colors: &Palette,
     entity: gpui::Entity<PbaiApp>,
+    _cx: &App,
 ) -> impl IntoElement {
     let daily_summary = app
         .reports_by_horizon
         .get(&StrategyHorizon::Daily)
         .map(|r| format!("[{}] {}", r.period_key, r.summary))
         .unwrap_or_else(|| {
-            "일간 전략 리포트가 아직 없습니다. 우측 [일간 분석 실행]을 눌러 브리핑을 생성하세요."
+            "오늘의 AI 브리핑이 아직 없습니다. 우측 [일간 분석 실행]을 눌러 생성하세요."
                 .to_string()
         });
 
     let track_summary_row = |t: &TrackAnalytics| {
-        let pl_color = market_pl_color(t.profit_loss_krw, app.ui_prefs.market_color, colors);
         let subtitle = match t.total_usd {
             Some(usd) => format!("{} ({})", fmt_krw(t.total_krw), fmt_usd(usd)),
             None => fmt_krw(t.total_krw),
@@ -220,7 +293,7 @@ fn render_overview_tab(
                     )
                     .child(
                         Badge::new(format!(
-                            "{} / 목표 {}",
+                            "현재 {} / 목표 {}",
                             fmt_pct(t.portfolio_weight_pct),
                             fmt_pct(t.target_weight_pct)
                         ))
@@ -232,50 +305,31 @@ fn render_overview_tab(
                     .flex()
                     .flex_row()
                     .justify_between()
-                    .items_baseline()
+                    .items_center()
                     .gap_2()
-                    .child(
+                    .child(tabular(
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_family(mono.clone())
                             .text_base()
                             .font_weight(FontWeight::BOLD)
                             .text_color(colors.fg)
                             .child(subtitle),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(mono.clone())
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pl_color)
-                            .child(fmt_signed_pct(t.profit_loss_rate_pct)),
-                    ),
+                    ))
+                    .child(pl_pill(
+                        fmt_signed_pct(t.profit_loss_rate_pct),
+                        t.profit_loss_krw,
+                        app.ui_prefs.market_color,
+                        colors,
+                    )),
             )
     };
 
-    let right_col = card(colors)
-        .flex_1()
-        .min_w_0()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.fg)
-                        .child("2-Track 현황 & 적립 가이드"),
-                )
-                .child(
-                    Badge::new(a.contribution_guidance.fx_regime.clone()).tone(Tone::Accent),
-                ),
+    let right_col = Card::new()
+        .header(
+            CardHeader::new("트랙별 현황 · 적립금 배분")
+                .description("목표 비중 대비 괴리율 및 신규 자금 배분 가이드")
+                .action(Badge::new(a.contribution_guidance.fx_regime.clone()).tone(Tone::Accent)),
         )
         .child(track_summary_row(&a.track_a))
         .child(track_summary_row(&a.track_b))
@@ -293,20 +347,19 @@ fn render_overview_tab(
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors.fg_muted)
-                                .child("월 신규 적립금 배분"),
+                                .child("이번 달 권장 적립금 배분"),
                         )
-                        .child(
+                        .child(tabular(
                             div()
-                                .font_family(mono.clone())
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors.fg)
                                 .child(format!(
-                                    "A {} · B {}",
+                                    "원화 {} · 달러 {}",
                                     fmt_krw(a.contribution_guidance.suggested_track_a_krw),
                                     fmt_krw(a.contribution_guidance.suggested_track_b_krw)
                                 )),
-                        ),
+                        )),
                 )
                 .child(
                     div()
@@ -319,68 +372,51 @@ fn render_overview_tab(
     let e_goto = entity.clone();
     let e_run = entity.clone();
 
+    let briefing_actions = div()
+        .flex()
+        .flex_row()
+        .gap_2()
+        .child(
+            Button::new("dash-open-strategy", "전체 전략 보기")
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .on_click(move |_, _, cx| {
+                    e_goto.update(cx, |app, cx| {
+                        app.active_page = ActivePage::Strategy;
+                        app.selected_horizon = StrategyHorizon::Daily;
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(
+            Button::new("dash-run-daily", "일간 분석 실행")
+                .primary()
+                .size(ControlSize::Sm)
+                .loading(app.is_analyzing)
+                .on_click(move |_, _, cx| {
+                    e_run.update(cx, |app, cx| {
+                        app.active_page = ActivePage::Strategy;
+                        app.run_strategy_analysis(StrategyHorizon::Daily, cx);
+                    });
+                }),
+        );
+
     div()
         .flex()
         .flex_col()
         .gap_4()
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap_4()
+            SimpleGrid::new("dash-overview-grid", px(440.0), px(16.0))
+                .w_full()
                 .child(render_portfolio_map_card(app, a, colors, entity))
                 .child(right_col),
         )
         .child(
-            card(colors)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg)
-                                .child("오늘의 일간 전략 브리핑"),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .flex_row()
-                                .gap_2()
-                                .child(
-                                    Button::new("dash-open-strategy", "전략 센터 보기")
-                                        .variant(ButtonVariant::Secondary)
-                                        .size(ControlSize::Sm)
-                                        .on_click(move |_, _, cx| {
-                                            e_goto.update(cx, |app, cx| {
-                                                app.active_page = ActivePage::Strategy;
-                                                app.selected_horizon = StrategyHorizon::Daily;
-                                                cx.notify();
-                                            });
-                                        }),
-                                )
-                                .child(
-                                    Button::new("dash-run-daily", "일간 분석 실행")
-                                        .primary()
-                                        .size(ControlSize::Sm)
-                                        .loading(app.is_analyzing)
-                                        .on_click(move |_, _, cx| {
-                                            e_run.update(cx, |app, cx| {
-                                                app.active_page = ActivePage::Strategy;
-                                                app.run_strategy_analysis(
-                                                    StrategyHorizon::Daily,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                ),
-                        ),
+            Card::new()
+                .header(
+                    CardHeader::new("오늘의 AI 투자 브리핑")
+                        .description("IPS 및 상위 전략과 연동된 일간 요약")
+                        .action(briefing_actions),
                 )
                 .child(
                     div()
@@ -394,9 +430,8 @@ fn render_overview_tab(
 fn render_allocation_tab(
     app: &PbaiApp,
     a: &PortfolioAnalytics,
-    mono: &SharedString,
     colors: &Palette,
-    cx: &gpui::App,
+    cx: &App,
 ) -> impl IntoElement {
     let usd_fx_pct = a
         .currency_exposure
@@ -408,44 +443,74 @@ fn render_allocation_tab(
         .global_underlying_pct
         .to_f32()
         .unwrap_or(0.0);
+    let cash_pct_f64 = a.total_cash_pct.to_f64().unwrap_or(0.0).clamp(0.0, 100.0);
+    let usd_fx_f64 = usd_fx_pct as f64;
 
-    let ips_and_exposure_card = card(colors)
-        .flex_1()
-        .min_w_0()
-        .child(render_ips_bullets_content(app, a, colors))
+    let gauges_card = Card::new()
+        .header(
+            CardHeader::new("핵심 리스크 게이지")
+                .description("실질 USD 환노출 및 가용 현금 비중 다이얼")
+                .action(Badge::new("실시간 스냅샷").tone(Tone::Neutral)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .justify_around()
+                .items_center()
+                .gap_6()
+                .py_2()
+                .child(
+                    Gauge::new(
+                        "gauge-usd-fx",
+                        "실질 USD 비중",
+                        usd_fx_f64.clamp(0.0, 100.0),
+                        0.0,
+                        100.0,
+                    )
+                    .decimals(1)
+                    .suffix("%"),
+                )
+                .child(
+                    Gauge::new("gauge-cash", "가용 현금 비중", cash_pct_f64, 0.0, 100.0)
+                        .decimals(1)
+                        .suffix("%"),
+                ),
+        );
+
+    let ips_and_exposure_card = Card::new()
+        .header(
+            CardHeader::new("IPS 목표 대비 괴리 · 환율 노출")
+                .description("트랙별 목표 비중 Bullet 차트 및 기초자산 지역 노출")
+                .action(Badge::new("환헤지 구분 반영").tone(Tone::Info)),
+        )
+        .child(render_ips_bullets_content(app, a))
         .child(
             sub_panel(colors)
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg)
-                                .child("실질 기초자산 · 통화 노출"),
-                        )
-                        .child(Badge::new("UH/H 반영").tone(Tone::Info)),
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.fg)
+                        .child("실질 투자 지역 · 환율 노출"),
                 )
                 .child(exposure_row(
-                    "글로벌 실질 기초자산",
+                    "글로벌(미국 등) 실질 비중",
                     fmt_pct(a.geography_exposure.global_underlying_pct),
                     global_geo_pct,
                     colors.chart[0],
                     cx,
                 ))
                 .child(exposure_row(
-                    "한국 실질 기초자산",
+                    "한국 실질 비중",
                     fmt_pct(a.geography_exposure.kr_underlying_pct),
                     a.geography_exposure.kr_underlying_pct.to_f32().unwrap_or(0.0),
                     colors.chart[2],
                     cx,
                 ))
                 .child(exposure_row(
-                    "실질 달러 환노출 (직접+UH)",
+                    "실질 달러 환노출 (직접+언헤지)",
                     fmt_pct(a.currency_exposure.usd_fx_effective_pct),
                     usd_fx_pct,
                     colors.chart[4],
@@ -460,25 +525,21 @@ fn render_allocation_tab(
         .flex()
         .flex_col()
         .gap_4()
+        .child(gauges_card)
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap_4()
+            SimpleGrid::new("dash-alloc-grid", px(440.0), px(16.0))
+                .w_full()
                 .child(render_sunburst_card(a, colors))
                 .child(ips_and_exposure_card),
         )
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap_4()
+            SimpleGrid::new("dash-track-grid", px(440.0), px(16.0))
+                .w_full()
                 .child(track_card(
                     &a.track_a,
                     track_a_pct,
                     colors.chart[1],
                     app.ui_prefs.market_color,
-                    mono,
                     colors,
                     cx,
                 ))
@@ -487,7 +548,6 @@ fn render_allocation_tab(
                     track_b_pct,
                     colors.chart[0],
                     app.ui_prefs.market_color,
-                    mono,
                     colors,
                     cx,
                 )),
@@ -525,14 +585,14 @@ fn render_portfolio_map_card(
         div()
             .w_full()
             .h(px(280.0))
-            .rounded(px(8.0))
+            .rounded(px(10.0))
             .bg(colors.sunken)
             .flex()
             .items_center()
             .justify_center()
             .text_sm()
             .text_color(colors.fg_muted)
-            .child("표시할 보유 종목 평가금액이 없습니다.")
+            .child("표시할 보유 종목이 없어요.")
             .into_any_element()
     } else {
         match app.dashboard_map_mode {
@@ -575,72 +635,38 @@ fn render_portfolio_map_card(
         top_chips = top_chips.child(
             Button::new(
                 ("dash-map-jump", idx),
-                format!("{} {}", h.symbol, fmt_signed_pct(h.profit_loss_rate_pct)),
+                format!("{} {}", h.name, fmt_signed_pct(h.profit_loss_rate_pct)),
             )
-            .icon(IconName::ChartCandlestick)
-            .variant(ButtonVariant::Ghost)
+            .variant(ButtonVariant::Subtle)
             .size(ControlSize::Sm)
             .on_click(move |_, _, cx| {
                 e_jump.update(cx, |app, cx| {
-                    app.open_symbol_in_charts(sym.clone(), cx);
+                    app.open_holding_drawer(sym.clone(), cx);
                 });
             }),
         );
     }
 
-    card(colors)
-        .flex_1()
-        .min_w_0()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg)
-                                .truncate()
-                                .child("포트폴리오 맵"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors.fg_muted)
-                                .truncate()
-                                .child(format!(
-                                    "면적=비중 · 색상={} · 하단 클릭 시 차트 이동",
-                                    app.ui_prefs.market_color.short_label_ko()
-                                )),
-                        ),
-                )
-                .child(
-                    div().flex_none().child(
-                        SegmentedControl::new("dash-map-mode", app.dashboard_map_mode.as_str())
-                            .size(ControlSize::Sm)
-                            .segment(DashboardMapMode::Heatmap.as_str(), "히트맵", None)
-                            .segment(DashboardMapMode::Treemap.as_str(), "트리맵", None)
-                            .on_change(move |val, _, cx| {
-                                let mode = if val.as_ref() == DashboardMapMode::Treemap.as_str() {
-                                    DashboardMapMode::Treemap
-                                } else {
-                                    DashboardMapMode::Heatmap
-                                };
-                                e_mode.update(cx, |app, cx| {
-                                    app.dashboard_map_mode = mode;
-                                    cx.notify();
-                                });
-                            }),
-                    ),
+    Card::new()
+        .header(
+            CardHeader::new("종목 비중 · 수익 맵")
+                .description("종목 칩을 클릭하면 우측 퀵뷰 시트가 열립니다")
+                .action(
+                    SegmentedControl::new("dash-map-mode", app.dashboard_map_mode.as_str())
+                        .size(ControlSize::Sm)
+                        .segment(DashboardMapMode::Heatmap.as_str(), "수익 색상", None)
+                        .segment(DashboardMapMode::Treemap.as_str(), "비중 맵", None)
+                        .on_change(move |val, _, cx| {
+                            let mode = if val.as_ref() == DashboardMapMode::Treemap.as_str() {
+                                DashboardMapMode::Treemap
+                            } else {
+                                DashboardMapMode::Heatmap
+                            };
+                            e_mode.update(cx, |app, cx| {
+                                app.dashboard_map_mode = mode;
+                                cx.notify();
+                            });
+                        }),
                 ),
         )
         .child(chart_el)
@@ -683,10 +709,10 @@ fn render_sunburst_card(a: &PortfolioAnalytics, colors: &Palette) -> impl IntoEl
     };
 
     let mut root_slices = Vec::new();
-    if let Some(s) = build_track_slice(Track::KrwTrack, "Track A (원화)", &a.track_a) {
+    if let Some(s) = build_track_slice(Track::KrwTrack, "원화 자산", &a.track_a) {
         root_slices.push(s);
     }
-    if let Some(s) = build_track_slice(Track::UsdDirectTrack, "Track B (달러)", &a.track_b) {
+    if let Some(s) = build_track_slice(Track::UsdDirectTrack, "달러 자산", &a.track_b) {
         root_slices.push(s);
     }
 
@@ -694,14 +720,14 @@ fn render_sunburst_card(a: &PortfolioAnalytics, colors: &Palette) -> impl IntoEl
         div()
             .w_full()
             .h(px(280.0))
-            .rounded(px(8.0))
+            .rounded(px(10.0))
             .bg(colors.sunken)
             .flex()
             .items_center()
             .justify_center()
             .text_sm()
             .text_color(colors.fg_muted)
-            .child("계층 분해할 자산이 없습니다.")
+            .child("분해할 자산이 없어요.")
             .into_any_element()
     } else {
         Sunburst::new("dash-asset-sunburst", root_slices)
@@ -710,42 +736,14 @@ fn render_sunburst_card(a: &PortfolioAnalytics, colors: &Palette) -> impl IntoEl
             .into_any_element()
     };
 
-    card(colors)
-        .flex_1()
-        .min_w_0()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg)
-                                .truncate()
-                                .child("계층형 자산 분해 (Sunburst)"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors.fg_muted)
-                                .truncate()
-                                .child("호버 시 2-Track › 자산군 › 종목 경로 확인"),
-                        ),
-                )
-                .child(div().flex_none().child(Badge::new("2-Track").tone(Tone::Info))),
+    Card::new()
+        .header(
+            CardHeader::new("자산 세부 구성")
+                .description("마우스를 올리면 자산군과 종목 비중이 표시됩니다")
+                .action(Badge::new("원화 · 달러").tone(Tone::Info)),
         )
         .child(sunburst_el)
-        .child(
+        .child(tabular(
             div()
                 .flex()
                 .flex_row()
@@ -755,16 +753,16 @@ fn render_sunburst_card(a: &PortfolioAnalytics, colors: &Palette) -> impl IntoEl
                 .text_xs()
                 .text_color(colors.fg_muted)
                 .child(format!(
-                    "Track A: {} ({})",
+                    "원화: {} ({})",
                     fmt_pct(a.track_a.portfolio_weight_pct),
                     fmt_krw(a.track_a.total_krw)
                 ))
                 .child(format!(
-                    "Track B: {} ({})",
+                    "달러: {} ({})",
                     fmt_pct(a.track_b.portfolio_weight_pct),
                     fmt_krw(a.track_b.total_krw)
                 )),
-        )
+        ))
 }
 
 fn safe_pct_bands(target: f64) -> [f64; 3] {
@@ -774,11 +772,7 @@ fn safe_pct_bands(target: f64) -> [f64; 3] {
     [b0, b1, 100.0]
 }
 
-fn render_ips_bullets_content(
-    app: &PbaiApp,
-    a: &PortfolioAnalytics,
-    colors: &Palette,
-) -> impl IntoElement {
+fn render_ips_bullets_content(app: &PbaiApp, a: &PortfolioAnalytics) -> impl IntoElement {
     let val = |d: Decimal| d.to_f64().unwrap_or(0.0).clamp(0.0, 100.0);
 
     let ta_val = val(a.track_a.portfolio_weight_pct);
@@ -791,49 +785,14 @@ fn render_ips_bullets_content(
 
     let bullets = BulletChart::new("dash-ips-bullets")
         .format(|v| format!("{v:.1}%"))
-        .bullet(Bullet::new("Track A 비중", ta_val, ta_tgt).bands(safe_pct_bands(ta_tgt)))
-        .bullet(Bullet::new("Track B 비중", tb_val, tb_tgt).bands(safe_pct_bands(tb_tgt)))
-        .bullet(Bullet::new("총 현금 비중", cash_val, cash_tgt).bands(safe_pct_bands(cash_tgt)))
-        .bullet(Bullet::new("달러 실질 환노출", fx_val, tb_tgt).bands(safe_pct_bands(tb_tgt)))
+        .bullet(Bullet::new("원화 자산 비중", ta_val, ta_tgt).bands(safe_pct_bands(ta_tgt)))
+        .bullet(Bullet::new("달러 자산 비중", tb_val, tb_tgt).bands(safe_pct_bands(tb_tgt)))
+        .bullet(Bullet::new("현금 비중", cash_val, cash_tgt).bands(safe_pct_bands(cash_tgt)))
+        .bullet(Bullet::new("실질 달러 노출", fx_val, tb_tgt).bands(safe_pct_bands(tb_tgt)))
         .w_full()
         .h(px(200.0));
 
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg)
-                                .truncate()
-                                .child("IPS 목표 대비 비중 드리프트"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors.fg_muted)
-                                .truncate()
-                                .child("막대=현재 · 세로선=IPS 목표 · 배경=허용 밴드"),
-                        ),
-                )
-                .child(div().flex_none().child(Badge::new("IPS").tone(Tone::Neutral))),
-        )
-        .child(bullets)
+    bullets
 }
 
 fn render_pnl_waterfall_card(a: &PortfolioAnalytics, colors: &Palette) -> impl IntoElement {
@@ -841,14 +800,14 @@ fn render_pnl_waterfall_card(a: &PortfolioAnalytics, colors: &Palette) -> impl I
         div()
             .w_full()
             .h(px(230.0))
-            .rounded(px(8.0))
+            .rounded(px(10.0))
             .bg(colors.sunken)
             .flex()
             .items_center()
             .justify_center()
             .text_sm()
             .text_color(colors.fg_muted)
-            .child("손익 기여도를 계산할 보유 종목이 없습니다.")
+            .child("수익 기여도를 계산할 종목이 없어요.")
             .into_any_element()
     } else {
         let mut sorted: Vec<_> = a.holdings.iter().collect();
@@ -876,41 +835,15 @@ fn render_pnl_waterfall_card(a: &PortfolioAnalytics, colors: &Palette) -> impl I
                 wf = wf.step("기타 종목", rest_manwon);
             }
         }
-        wf = wf.total("총 손익");
+        wf = wf.total("전체 손익");
         wf.w_full().h(px(230.0)).into_any_element()
     };
 
-    card(colors)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg)
-                                .truncate()
-                                .child("종목별 평가손익 기여도 (Waterfall)"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors.fg_muted)
-                                .truncate()
-                                .child("상위 6개 종목 + 기타 종목의 누적 평가손익 합산 기여"),
-                        ),
-                )
-                .child(div().flex_none().child(Badge::new("단위: 만원").tone(Tone::Neutral))),
+    Card::new()
+        .header(
+            CardHeader::new("종목별 수익 기여")
+                .description("전체 포트폴리오 손익에 대한 종목별 기여도")
+                .action(Badge::new("단위: 만원").tone(Tone::Neutral)),
         )
         .child(body)
 }
@@ -961,93 +894,26 @@ fn render_snapshot_performance_card(app: &PbaiApp, colors: &Palette) -> impl Int
             .child(PerformanceChart::new("dash-equity-perf", labels, equity))
             .into_any_element()
     } else {
-        div()
+        sub_panel(colors)
             .p_4()
-            .rounded(px(8.0))
-            .bg(colors.sunken)
-            .text_sm()
-            .text_color(colors.fg_muted)
-            .child(format!(
-                "누적 스냅샷 {count}건 — 우측 상단 [새로고침]이 2회 이상 누적되면 자산 성장 곡선(Growth)과 낙폭(Drawdown)이 표시됩니다."
-            ))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(colors.fg_muted)
+                    .child(format!(
+                        "현재 기록 {count}건 — [새로고침] 기록이 2번 이상 쌓이면 자산 변화와 고점 대비 하락폭이 자동으로 그려져요."
+                    )),
+            )
             .into_any_element()
     };
 
-    card(colors)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg)
-                                .truncate()
-                                .child("누적 자산 추이 · 고점 대비 낙폭 (Drawdown)"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors.fg_muted)
-                                .truncate()
-                                .child("SQLite에 저장된 계좌 스냅샷 시계열 기반"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .child(Badge::new(format!("스냅샷 {count}건")).tone(Tone::Neutral)),
-                ),
+    Card::new()
+        .header(
+            CardHeader::new("자산 변화 추이 · 하락폭")
+                .description("새로고침 시점마다 스냅샷이 누적되어 자산 곡선과 낙폭을 표시합니다")
+                .action(Badge::new(format!("기록 {count}건")).tone(Tone::Neutral)),
         )
         .child(content)
-}
-
-fn kpi_box(
-    title: &'static str,
-    value: String,
-    subtitle: String,
-    value_color: gpui::Hsla,
-    mono: &SharedString,
-    colors: &Palette,
-) -> impl IntoElement {
-    card(colors)
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .text_color(colors.fg_muted)
-                .truncate()
-                .child(title),
-        )
-        .child(
-            div()
-                .text_xl()
-                .font_family(mono.clone())
-                .font_weight(FontWeight::BOLD)
-                .text_color(value_color)
-                .truncate()
-                .child(value),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(colors.fg_subtle)
-                .truncate()
-                .child(subtitle),
-        )
 }
 
 fn track_card(
@@ -1055,9 +921,8 @@ fn track_card(
     weight_f32: f32,
     bar_color: gpui::Hsla,
     market_mode: pbai_core::MarketColorMode,
-    mono: &SharedString,
     colors: &Palette,
-    cx: &gpui::App,
+    cx: &App,
 ) -> impl IntoElement {
     let drift_tone = if t.drift_pct.abs() >= Decimal::from(5) {
         Tone::Warning
@@ -1069,65 +934,43 @@ fn track_card(
         None => fmt_krw(t.total_krw),
     };
 
-    let mut box_el = card(colors)
-        .flex_1()
-        .min_w_0()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.fg)
-                        .child(t.track.label()),
-                )
-                .child(
-                    div().flex_none().child(
-                        Badge::new(format!("괴리 {}p", fmt_signed_pct(t.drift_pct)))
-                            .tone(drift_tone),
-                    ),
-                ),
+    let mut box_el = Card::new()
+        .header(
+            CardHeader::new(t.track.label()).action(
+                Badge::new(format!("차이 {}p", fmt_signed_pct(t.drift_pct))).tone(drift_tone),
+            ),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
+                .child(tabular(
                     div()
                         .text_lg()
-                        .font_family(mono.clone())
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors.fg)
                         .truncate()
                         .child(subtitle),
-                )
-                .child(
+                ))
+                .child(tabular(
                     div()
                         .text_xs()
-                        .font_family(mono.clone())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(market_pl_color(t.profit_loss_krw, market_mode, colors))
                         .child(format!(
-                            "평가손익 {} ({})",
+                            "현재 수익 {} ({})",
                             fmt_krw(t.profit_loss_krw),
                             fmt_signed_pct(t.profit_loss_rate_pct)
                         )),
-                ),
+                )),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
+                .child(tabular(
                     div()
                         .flex()
                         .flex_row()
@@ -1135,23 +978,20 @@ fn track_card(
                         .text_xs()
                         .text_color(colors.fg_muted)
                         .child(format!("현재 비중 {}", fmt_pct(t.portfolio_weight_pct)))
-                        .child(format!("IPS 목표 {}", fmt_pct(t.target_weight_pct))),
-                )
+                        .child(format!("목표 {}", fmt_pct(t.target_weight_pct))),
+                ))
                 .child(ratio_bar(weight_f32, bar_color, cx)),
         );
 
     for ac in &t.asset_classes {
         box_el = box_el.child(
-            div()
-                .flex()
+            sub_panel(colors)
                 .flex_row()
                 .justify_between()
-                .gap_2()
+                .items_center()
+                .px_2p5()
+                .py_1p5()
                 .text_xs()
-                .px_2()
-                .py_1()
-                .rounded(px(6.0))
-                .bg(colors.sunken)
                 .child(
                     div()
                         .min_w_0()
@@ -1159,10 +999,9 @@ fn track_card(
                         .text_color(colors.fg)
                         .child(ac.asset_class.label()),
                 )
-                .child(
+                .child(tabular(
                     div()
                         .flex_none()
-                        .font_family(mono.clone())
                         .text_color(colors.fg_muted)
                         .child(format!(
                             "{} · {} (목표 {})",
@@ -1170,7 +1009,7 @@ fn track_card(
                             fmt_pct(ac.track_weight_pct),
                             fmt_pct(ac.target_track_weight_pct)
                         )),
-                ),
+                )),
         );
     }
 
@@ -1197,13 +1036,13 @@ fn exposure_row(
                 .gap_2()
                 .text_xs()
                 .child(div().min_w_0().truncate().text_color(colors.fg).child(label))
-                .child(
+                .child(tabular(
                     div()
                         .flex_none()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.fg)
                         .child(pct_text),
-                ),
+                )),
         )
         .child(ratio_bar(pct_f32, bar_color, cx))
 }

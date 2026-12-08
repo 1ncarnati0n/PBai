@@ -1,6 +1,7 @@
 pub mod advisor;
 pub mod charts;
 pub mod dashboard;
+pub mod drawer;
 pub mod portfolio;
 pub mod settings;
 pub mod strategy;
@@ -8,38 +9,110 @@ pub mod strategy;
 use ely_gpui_component::{
     data_display::Tone,
     forms::Choice,
-    theme::{ActiveTheme, Palette},
+    theme::{ActiveTheme, Palette, Radius},
+    typography::tabular,
 };
 use gpui::{App, Div, Hsla, IntoElement, ParentElement, Styled, div, px};
 use pbai_core::{ClaudeModelInfo, EffortLevel, MarketColorMode};
 use rust_decimal::Decimal;
 
-/// Creates a standard elevated card surface container with hairline border, `min_w_0()`, and rounded corners.
+use crate::chart::convert_to_ely_candles;
+use crate::state::PbaiApp;
+
+/// Creates a crisp flat Ely surface card with a hairline border and `min_w_0()`.
 pub fn card(colors: &Palette) -> Div {
     div()
         .min_w_0()
         .bg(colors.surface)
         .border_1()
         .border_color(colors.border)
-        .rounded(px(10.0))
+        .rounded(px(8.0))
         .p_4()
         .flex()
         .flex_col()
         .gap_3()
 }
 
-/// Creates a recessed inset sub-panel inside cards with a subtle hairline border for crisp Light-mode separation.
+/// Primary Ely summary card matching `DashboardCard` and `KpiCard` geometry.
+#[allow(dead_code)]
+pub fn elevated_card(cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .min_w_0()
+        .bg(theme.colors.surface)
+        .border_1()
+        .border_color(theme.colors.border)
+        .rounded(theme.radius(Radius::Lg))
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+}
+
+/// Recessed Ely well inside cards for quiet nested groupings.
 pub fn sub_panel(colors: &Palette) -> Div {
     div()
         .min_w_0()
         .bg(colors.sunken)
         .border_1()
-        .border_color(colors.border)
-        .rounded(px(8.0))
+        .border_color(colors.border.opacity(0.65))
+        .rounded(px(6.0))
         .p_3()
         .flex()
         .flex_col()
         .gap_2()
+}
+
+/// Crisp tinted tag for returns / PnL respecting Korea/Global market color mode.
+pub fn pl_pill(
+    text: String,
+    value: Decimal,
+    mode: MarketColorMode,
+    colors: &Palette,
+) -> impl IntoElement {
+    let bg = if value > Decimal::ZERO {
+        match mode {
+            MarketColorMode::Korea => colors.danger_subtle,
+            MarketColorMode::Global => colors.success_subtle,
+        }
+    } else if value < Decimal::ZERO {
+        match mode {
+            MarketColorMode::Korea => colors.info_subtle,
+            MarketColorMode::Global => colors.danger_subtle,
+        }
+    } else {
+        colors.sunken
+    };
+    let fg = market_pl_color(value, mode, colors);
+    tabular(
+        div()
+            .px_1p5()
+            .py_0p5()
+            .rounded(px(4.0))
+            .bg(bg)
+            .text_xs()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(fg)
+            .child(text),
+    )
+}
+
+/// Extracts up to the last 30 finite daily closing prices for `Sparkline::new`.
+pub fn holding_sparkline_closes(app: &PbaiApp, symbol: &str) -> Option<Vec<f32>> {
+    let dtos = app.candles_cache.get(symbol)?;
+    let (candles, _) = convert_to_ely_candles(dtos);
+    let mut closes: Vec<f32> = candles
+        .into_iter()
+        .map(|c| c.close as f32)
+        .filter(|v| v.is_finite())
+        .collect();
+    if closes.len() < 2 {
+        return None;
+    }
+    if closes.len() > 30 {
+        closes = closes.split_off(closes.len() - 30);
+    }
+    Some(closes)
 }
 
 /// Renders a horizontal progress/ratio bar comparing an actual percentage against 100%.
@@ -48,15 +121,15 @@ pub fn ratio_bar(pct_value: f32, bar_color: Hsla, cx: &App) -> impl IntoElement 
     let clamped = pct_value.clamp(0.0, 100.0) / 100.0;
     div()
         .w_full()
-        .h(px(8.0))
-        .rounded(px(4.0))
+        .h(px(6.0))
+        .rounded(px(3.0))
         .bg(colors.sunken)
         .overflow_hidden()
         .child(
             div()
                 .h_full()
                 .w(gpui::relative(clamped))
-                .rounded(px(4.0))
+                .rounded(px(3.0))
                 .bg(bar_color),
         )
 }

@@ -2,6 +2,7 @@ mod chart;
 mod format;
 mod runtime;
 mod state;
+mod theme;
 mod views;
 
 use chrono::{Datelike, Timelike, Weekday};
@@ -9,52 +10,84 @@ use ely_gpui_component::{
     Assets,
     buttons::{Button, ButtonVariant, IconButton, SegmentedControl},
     data_display::{Badge, Tone},
-    navigation::NavItem,
+    layout::{AppShell, Page, Sidebar},
+    navigation::{Command, CommandPalette, NavItem},
     primitives::{FocusScope, IconName},
-    shell::{StatusBar, StatusBarItem},
-    theme::{ActiveTheme, ControlSize},
+    shell::{StatusBar, StatusBarItem, Toolbar, ToolbarGroup, ToolbarSeparator},
+    theme::{ActiveTheme, ControlSize, Radius, TextSize},
+    typography::tabular,
 };
 use gpui::{
-    App, AppContext, Bounds, Context, FontWeight, IntoElement, ParentElement, Render, Styled,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, AppContext, Bounds, Context, FontWeight, IntoElement, KeyBinding, ParentElement, Render,
+    Styled, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
 };
-use pbai_core::{ProgressSnapshot, StageStatus, ThemePreference};
+use pbai_core::{MarketColorMode, ProgressSnapshot, StageStatus, ThemePreference};
 use tracing_subscriber::EnvFilter;
 
 use crate::format::{fmt_krw, fmt_usd};
-use crate::state::{ActivePage, DataSource, PbaiApp, TrackFilter};
+use crate::state::{ActivePage, DataSource, PbaiApp, SettingsTab, TrackFilter};
 use crate::views::{
     advisor::render_advisor, card, charts::render_charts, dashboard::render_dashboard,
-    portfolio::render_portfolio, ratio_bar, settings::render_settings, strategy::render_strategy,
+    drawer::render_holding_drawer, portfolio::render_portfolio, ratio_bar,
+    settings::render_settings, strategy::render_strategy,
 };
 
+actions!(pbai, [OpenCommandPalette]);
+
 const NAV_ITEMS: [(ActivePage, &str, IconName); 6] = [
-    (ActivePage::Dashboard, "대시보드", IconName::LayoutDashboard),
-    (ActivePage::Charts, "차트 터미널", IconName::ChartCandlestick),
-    (ActivePage::Portfolio, "포트폴리오", IconName::Wallet),
-    (ActivePage::Strategy, "전략 센터", IconName::Sparkles),
-    (ActivePage::Advisor, "AI 어드바이저", IconName::MessageSquare),
-    (ActivePage::Settings, "설정 & IPS", IconName::Settings),
+    (ActivePage::Dashboard, "개요", IconName::LayoutDashboard),
+    (ActivePage::Portfolio, "보유 종목", IconName::Wallet),
+    (ActivePage::Charts, "차트", IconName::ChartCandlestick),
+    (ActivePage::Strategy, "투자 전략", IconName::Sparkles),
+    (ActivePage::Advisor, "어드바이저", IconName::MessageSquare),
+    (ActivePage::Settings, "설정", IconName::Settings),
 ];
+
+fn nav_label(page: ActivePage) -> &'static str {
+    NAV_ITEMS
+        .iter()
+        .find(|(p, _, _)| *p == page)
+        .map(|(_, label, _)| *label)
+        .unwrap_or("개요")
+}
 
 fn page_title(page: ActivePage) -> &'static str {
     match page {
-        ActivePage::Dashboard => "대시보드",
+        ActivePage::Dashboard => "포트폴리오 개요",
+        ActivePage::Portfolio => "보유 종목",
         ActivePage::Charts => "차트 터미널",
-        ActivePage::Portfolio => "포트폴리오",
-        ActivePage::Strategy => "전략 센터",
+        ActivePage::Strategy => "AI 투자 전략",
         ActivePage::Advisor => "AI 어드바이저",
-        ActivePage::Settings => "설정 & IPS",
+        ActivePage::Settings => "설정",
+    }
+}
+
+fn page_subtitle(page: ActivePage) -> &'static str {
+    match page {
+        ActivePage::Dashboard => "2-Track 자산 현황, 환노출 및 투자 원칙 점검",
+        ActivePage::Portfolio => "종목별 평가액·손익·30일 추이 및 상세 드로어",
+        ActivePage::Charts => "실시간 캔들·기술지표 멀티뷰 워크벤치",
+        ActivePage::Strategy => "분기→월간→주간→일간 계층형 전략 리포트",
+        ActivePage::Advisor => "IPS·2-Track 컨텍스트 연동 투자 상담",
+        ActivePage::Settings => "테마·시세 컬러·API 연결·IPS 투자정책 관리",
     }
 }
 
 impl Render for PbaiApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
-        let mono = cx.theme().mono_family.clone();
+        let theme = cx.theme();
+        let theme_font = theme.font_family.clone();
+        let colors = theme.colors.clone();
+        let radius_md = theme.radius(Radius::Md);
+        let radius_lg = theme.radius(Radius::Lg);
+        let text_xs = theme.text_size(TextSize::Xs);
+        let text_sm = theme.text_size(TextSize::Sm);
+        let text_base = theme.text_size(TextSize::Base);
+        let text_md = theme.text_size(TextSize::Md);
         let entity = cx.entity();
         let collapsed = self.ui_prefs.sidebar_collapsed;
 
+        // 1. Sidebar using real Ely `Sidebar` + `NavItem`
         let mut nav_col = div().w_full().flex().flex_col().gap_1();
         if collapsed {
             nav_col = nav_col.items_center();
@@ -76,9 +109,8 @@ impl Render for PbaiApp {
         }
 
         let e_collapse = entity.clone();
-        let e_source = entity.clone();
-        let e_theme = entity.clone();
-        let e_reload = entity.clone();
+        let e_theme_cycle = entity.clone();
+        let e_market = entity.clone();
 
         let theme_icon = match self.ui_prefs.theme {
             ThemePreference::Light => IconName::Sun,
@@ -90,156 +122,126 @@ impl Render for PbaiApp {
             self.ui_prefs.theme.label_ko(),
             self.ui_prefs.market_color.short_label_ko()
         );
-        let source_label = match self.data_source {
-            DataSource::Live => "소스: LIVE",
-            DataSource::Mock => "소스: MOCK",
-        };
 
-        let header_row = if collapsed {
+        let sidebar_bottom = if collapsed {
             div()
                 .w_full()
                 .flex()
-                .justify_center()
+                .flex_col()
+                .items_center()
+                .gap_1()
                 .child(
-                    IconButton::new("toggle-sidebar-rail", IconName::PanelLeft)
-                        .variant(ButtonVariant::Ghost)
+                    IconButton::new("toggle-theme", theme_icon)
+                        .variant(ButtonVariant::Subtle)
                         .size(ControlSize::Md)
-                        .tooltip("사이드바 펼치기")
-                        .on_click(move |_, _, cx| {
-                            e_collapse.update(cx, |app, cx| app.toggle_sidebar_collapsed(cx));
+                        .tooltip(format!("테마 전환 ({theme_label})"))
+                        .on_click(move |_, window, cx| {
+                            e_theme_cycle.update(cx, |app, cx| {
+                                app.cycle_theme_preference(window, cx);
+                            });
                         }),
                 )
         } else {
+            let theme_options = [
+                (ThemePreference::Light, IconName::Sun, "theme-light", "라이트"),
+                (ThemePreference::Dark, IconName::Moon, "theme-dark", "다크"),
+                (
+                    ThemePreference::System,
+                    IconName::Monitor,
+                    "theme-system",
+                    "시스템",
+                ),
+            ];
+            let switcher = div()
+                .flex_none()
+                .flex()
+                .gap_0p5()
+                .p_0p5()
+                .rounded(radius_lg)
+                .border_1()
+                .border_color(colors.border)
+                .children(theme_options.map(|(pref, icon, id, name)| {
+                    let variant = if pref == self.ui_prefs.theme {
+                        ButtonVariant::Subtle
+                    } else {
+                        ButtonVariant::Ghost
+                    };
+                    let e_pick = entity.clone();
+                    IconButton::new(id, icon)
+                        .tooltip(name)
+                        .variant(variant)
+                        .size(ControlSize::Sm)
+                        .on_click(move |_, window, cx| {
+                            e_pick.update(cx, |app, cx| {
+                                app.set_theme_preference(pref, window, cx);
+                            });
+                        })
+                }));
+
+            let next_market = match self.ui_prefs.market_color {
+                MarketColorMode::Korea => MarketColorMode::Global,
+                MarketColorMode::Global => MarketColorMode::Korea,
+            };
+            let market_chip = Button::new(
+                "sidebar-market-chip",
+                self.ui_prefs.market_color.short_label_ko(),
+            )
+            .variant(ButtonVariant::Outline)
+            .size(ControlSize::Sm)
+            .on_click(move |_, _, cx| {
+                e_market.update(cx, |app, cx| {
+                    app.set_market_color_mode(next_market, cx);
+                });
+            });
+
             div()
                 .w_full()
                 .flex()
                 .flex_row()
-                .justify_between()
                 .items_center()
-                .px_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(colors.fg)
-                                .child("PBai"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors.fg_muted)
-                                .child("2-Track Quant"),
-                        ),
-                )
-                .child(
-                    IconButton::new("toggle-sidebar-rail", IconName::PanelLeft)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Md)
-                        .tooltip("사이드바 접기")
-                        .on_click(move |_, _, cx| {
-                            e_collapse.update(cx, |app, cx| app.toggle_sidebar_collapsed(cx));
-                        }),
-                )
+                .justify_between()
+                .gap_2()
+                .child(switcher)
+                .child(market_chip)
         };
 
-        let mut sidebar_bottom = div().w_full().flex().flex_col().gap_1p5();
-        if collapsed {
-            sidebar_bottom = sidebar_bottom
-                .items_center()
-                .child(
-                    IconButton::new("toggle-source", IconName::RefreshCw)
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Md)
-                        .tooltip(source_label)
-                        .on_click(move |_, _, cx| {
-                            e_source.update(cx, |app, cx| app.toggle_data_source(cx));
-                        }),
-                )
-                .child(
-                    IconButton::new("toggle-theme", theme_icon)
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Md)
-                        .tooltip(format!("테마 전환 ({theme_label})"))
-                        .on_click(move |_, window, cx| {
-                            e_theme.update(cx, |app, cx| {
-                                app.cycle_theme_preference(window, cx);
-                            });
-                        }),
-                )
-                .child(
-                    IconButton::new("sidebar-reload-env", IconName::Settings)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Md)
-                        .tooltip(".env 설정 리로드")
-                        .on_click(move |_, _, cx| {
-                            e_reload.update(cx, |app, cx| app.reload_env(cx));
-                        }),
-                );
-        } else {
-            sidebar_bottom = sidebar_bottom
-                .child(
-                    Button::new("toggle-source", source_label)
-                        .icon(IconName::RefreshCw)
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Sm)
-                        .full_width()
-                        .on_click(move |_, _, cx| {
-                            e_source.update(cx, |app, cx| app.toggle_data_source(cx));
-                        }),
-                )
-                .child(
-                    Button::new("toggle-theme", theme_label.clone())
-                        .icon(theme_icon)
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Sm)
-                        .full_width()
-                        .on_click(move |_, window, cx| {
-                            e_theme.update(cx, |app, cx| {
-                                app.cycle_theme_preference(window, cx);
-                            });
-                        }),
-                )
-                .child(
-                    Button::new("sidebar-reload-env", ".env 리로드")
-                        .icon(IconName::Settings)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm)
-                        .full_width()
-                        .on_click(move |_, _, cx| {
-                            e_reload.update(cx, |app, cx| app.reload_env(cx));
-                        }),
-                );
-        }
-
-        let sidebar = div()
-            .w(px(if collapsed { 56.0 } else { 200.0 }))
-            .h_full()
-            .flex_none()
-            .bg(colors.bg)
-            .border_r_1()
-            .border_color(colors.border)
-            .p_2()
+        let mut sidebar_inner = div()
+            .size_full()
             .flex()
             .flex_col()
             .justify_between()
+            .p_2p5()
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .child(header_row)
+                    .gap_2()
+                    .when(!collapsed, |col| {
+                        col.child(
+                            div()
+                                .px_2()
+                                .pb_2()
+                                .text_size(text_xs)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.fg_subtle)
+                                .child("WORKSPACE"),
+                        )
+                    })
                     .child(nav_col),
             )
             .child(sidebar_bottom);
 
+        if collapsed {
+            sidebar_inner = sidebar_inner.items_center();
+        }
+
+        let sidebar = Sidebar::new("pbai-sidebar", collapsed).child(sidebar_inner);
+
+        // 2. Single-row full-width TitleBar with Ely `Toolbar`
         let header_summary = match &self.analytics {
             Some(a) => format!("{} ({})", fmt_krw(a.total_krw), fmt_usd(a.total_usd_equivalent)),
-            None => "계좌 데이터 미조회".to_string(),
+            None => "계좌 연결 대기".to_string(),
         };
 
         let show_track_filter = matches!(self.active_page, ActivePage::Charts | ActivePage::Portfolio);
@@ -249,47 +251,63 @@ impl Render for PbaiApp {
             TrackFilter::TrackB => "track_b",
         };
         let e_filter = entity.clone();
-
-        let mut right_bar = div().flex_none().flex().flex_row().items_center().gap_2();
-        if show_track_filter {
-            right_bar = right_bar.child(
-                SegmentedControl::new("top-track-filter", filter_key)
-                    .size(ControlSize::Sm)
-                    .segment("all", "전체", None)
-                    .segment("track_a", "Track A", None)
-                    .segment("track_b", "Track B", None)
-                    .on_change(move |val, _, cx| {
-                        let next = match val.as_ref() {
-                            "track_a" => TrackFilter::TrackA,
-                            "track_b" => TrackFilter::TrackB,
-                            _ => TrackFilter::All,
-                        };
-                        e_filter.update(cx, |app, cx| {
-                            app.track_filter = next;
-                            cx.notify();
-                        });
-                    }),
-            );
-        }
-
+        let e_cmd_open = entity.clone();
         let e_refresh = entity.clone();
-        right_bar = right_bar.child(
-            Button::new("refresh-portfolio-btn", "새로고침")
-                .icon(IconName::RefreshCw)
-                .primary()
-                .size(ControlSize::Sm)
-                .loading(self.is_fetching)
-                .disabled(self.is_fetching)
-                .on_click(move |_, _, cx| {
-                    e_refresh.update(cx, |app, cx| app.refresh_portfolio(cx));
-                }),
+
+        let mut toolbar = Toolbar::new();
+        if show_track_filter {
+            toolbar = toolbar
+                .child(
+                    ToolbarGroup::new().child(
+                        SegmentedControl::new("top-track-filter", filter_key)
+                            .size(ControlSize::Sm)
+                            .segment("all", "전체", None)
+                            .segment("track_a", "원화 자산", None)
+                            .segment("track_b", "달러 자산", None)
+                            .on_change(move |val, _, cx| {
+                                let next = match val.as_ref() {
+                                    "track_a" => TrackFilter::TrackA,
+                                    "track_b" => TrackFilter::TrackB,
+                                    _ => TrackFilter::All,
+                                };
+                                e_filter.update(cx, |app, cx| {
+                                    app.track_filter = next;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+                )
+                .child(ToolbarSeparator);
+        }
+        toolbar = toolbar.child(
+            ToolbarGroup::new()
+                .child(
+                    Button::new("open-cmd-palette-btn", "검색 ⌘K")
+                        .icon(IconName::Search)
+                        .variant(ButtonVariant::Outline)
+                        .size(ControlSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            e_cmd_open.update(cx, |app, cx| app.toggle_command_palette(cx));
+                        }),
+                )
+                .child(
+                    Button::new("refresh-portfolio-btn", "새로고침")
+                        .icon(IconName::RefreshCw)
+                        .primary()
+                        .size(ControlSize::Sm)
+                        .loading(self.is_fetching)
+                        .disabled(self.is_fetching)
+                        .on_click(move |_, _, cx| {
+                            e_refresh.update(cx, |app, cx| app.refresh_portfolio(cx));
+                        }),
+                ),
         );
 
-        let top_bar = div()
-            .h(px(46.0))
+        let title_bar = div()
+            .h(px(44.0))
             .flex_none()
             .px_4()
-            .bg(colors.bg)
+            .bg(colors.surface)
             .border_b_1()
             .border_color(colors.border)
             .flex()
@@ -304,29 +322,57 @@ impl Render for PbaiApp {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
+                    .child(
+                        IconButton::new("toggle-sidebar-rail", IconName::PanelLeft)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Sm)
+                            .tooltip(if collapsed {
+                                "사이드바 펼치기"
+                            } else {
+                                "사이드바 접기"
+                            })
+                            .on_click(move |_, _, cx| {
+                                e_collapse.update(cx, |app, cx| app.toggle_sidebar_collapsed(cx));
+                            }),
+                    )
                     .child(
                         div()
                             .flex_none()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(text_md)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(colors.fg)
-                            .child(page_title(self.active_page)),
+                            .child("PBai"),
                     )
-                    .child(div().w_px().h(px(14.0)).bg(colors.border))
                     .child(
+                        div()
+                            .flex_none()
+                            .text_size(text_sm)
+                            .text_color(colors.fg_subtle)
+                            .child("/"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(text_sm)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colors.fg_muted)
+                            .child(nav_label(self.active_page)),
+                    )
+                    .child(ToolbarSeparator)
+                    .child(tabular(
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_family(mono)
-                            .text_sm()
+                            .text_size(text_sm)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors.fg_muted)
                             .child(header_summary),
-                    ),
+                    )),
             )
-            .child(right_bar);
+            .child(div().flex_none().child(toolbar));
 
+        // 3. Page Content & Ely `Page` Wrapper
         let page_content = match self.active_page {
             ActivePage::Dashboard => render_dashboard(self, cx).into_any_element(),
             ActivePage::Charts => render_charts(self, cx).into_any_element(),
@@ -338,7 +384,7 @@ impl Render for PbaiApp {
 
         let mut banner_col = div().flex_none().flex().flex_col().gap_2();
         if self.active_progress.is_some() || self.status_message.is_some() {
-            banner_col = banner_col.px_4().pt_3();
+            banner_col = banner_col.px_6().pt_3();
         }
         if let Some(snap) = &self.active_progress {
             banner_col = banner_col.child(render_progress_banner(snap, entity.clone(), cx));
@@ -349,13 +395,13 @@ impl Render for PbaiApp {
                 div()
                     .px_3()
                     .py_1p5()
-                    .rounded(px(8.0))
+                    .rounded(radius_md)
                     .border_1()
-                    .border_color(if *is_err { colors.danger } else { colors.info })
+                    .border_color(if *is_err { colors.danger } else { colors.border })
                     .bg(if *is_err {
                         colors.danger_subtle
                     } else {
-                        colors.info_subtle
+                        colors.surface
                     })
                     .flex()
                     .flex_row()
@@ -367,7 +413,7 @@ impl Render for PbaiApp {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_size(text_xs)
                             .text_color(colors.fg)
                             .child(msg.clone()),
                     )
@@ -400,31 +446,31 @@ impl Render for PbaiApp {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p_5()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(page_content)
+                .child(
+                    div().w_full().max_w(px(1280.0)).mx_auto().child(
+                        Page::new(page_title(self.active_page))
+                            .subtitle(page_subtitle(self.active_page))
+                            .child(page_content),
+                    ),
+                )
                 .into_any_element()
         };
 
         let now_utc = chrono::Utc::now();
         let krx_dt = now_utc + chrono::Duration::hours(9);
-        let krx_weekday = krx_dt.weekday();
-        let krx_is_weekday = !matches!(krx_weekday, Weekday::Sat | Weekday::Sun);
+        let krx_is_weekday = !matches!(krx_dt.weekday(), Weekday::Sat | Weekday::Sun);
         let krx_min = krx_dt.hour() * 60 + krx_dt.minute();
         let krx_open = krx_is_weekday && (9 * 60..=15 * 60 + 30).contains(&krx_min);
 
         let nyse_dt = now_utc - chrono::Duration::hours(5);
-        let nyse_weekday = nyse_dt.weekday();
-        let nyse_is_weekday = !matches!(nyse_weekday, Weekday::Sat | Weekday::Sun);
+        let nyse_is_weekday = !matches!(nyse_dt.weekday(), Weekday::Sat | Weekday::Sun);
         let us_min = nyse_dt.hour() * 60 + nyse_dt.minute();
         let nyse_open = nyse_is_weekday && (9 * 60 + 30..=16 * 60).contains(&us_min);
 
         let market_status_text = format!(
-            "KRX {} · NYSE {}",
-            if krx_open { "장중" } else { "휴장" },
-            if nyse_open { "개장" } else { "휴장" }
+            "KRX {} · US {}",
+            if krx_open { "열림" } else { "마감" },
+            if nyse_open { "열림" } else { "마감" }
         );
         let configured_keys = [
             self.config.toss.is_configured(),
@@ -440,24 +486,24 @@ impl Render for PbaiApp {
         let fx_rate_str = self
             .analytics
             .as_ref()
-            .map(|a| format!("USD/KRW {}원", a.fx_usd_krw))
-            .unwrap_or_else(|| "USD/KRW -".to_string());
+            .map(|a| format!("USD/KRW {}", a.fx_usd_krw))
+            .unwrap_or_else(|| "USD/KRW —".to_string());
 
         let status_bar = StatusBar::new()
             .left(
                 StatusBarItem::new("sb-readonly")
                     .icon(IconName::Shield)
-                    .label("Read-Only")
-                    .tooltip("주문/이체 API가 없는 읽기 전용 모드입니다"),
+                    .label("조회 전용")
+                    .tooltip("매매/이체 기능이 없는 안전한 조회 전용 모드입니다"),
             )
             .left(StatusBarItem::new("sb-markets").label(market_status_text))
             .left(
                 StatusBarItem::new("sb-keys")
                     .label(format!("API {configured_keys}/3"))
-                    .tooltip("Toss · Claude · OpenAI 키 상태 (클릭 시 설정 이동)")
+                    .tooltip("클릭하여 API 연동 상태 확인")
                     .on_click(move |_, _, cx| {
                         e_status_api.update(cx, |app, cx| {
-                            app.settings_tab = crate::state::SettingsTab::ApiKeys;
+                            app.settings_tab = SettingsTab::ApiKeys;
                             app.active_page = ActivePage::Settings;
                             cx.notify();
                         });
@@ -466,10 +512,10 @@ impl Render for PbaiApp {
             .left(
                 StatusBarItem::new("sb-source")
                     .label(match self.data_source {
-                        DataSource::Live => "Toss LIVE",
-                        DataSource::Mock => "Mock",
+                        DataSource::Live => "LIVE",
+                        DataSource::Mock => "MOCK",
                     })
-                    .tooltip("클릭하여 LIVE / MOCK 전환")
+                    .tooltip("클릭하여 실계좌 / 시뮬레이션 전환")
                     .on_click(move |_, _, cx| {
                         e_status_source.update(cx, |app, cx| app.toggle_data_source(cx));
                     }),
@@ -482,34 +528,109 @@ impl Render for PbaiApp {
                     .tooltip("클릭하여 화면·테마 설정 열기")
                     .on_click(move |_, _, cx| {
                         e_status_theme.update(cx, |app, cx| {
-                            app.settings_tab = crate::state::SettingsTab::Appearance;
+                            app.settings_tab = SettingsTab::Appearance;
                             app.active_page = ActivePage::Settings;
                             cx.notify();
                         });
                     }),
             );
 
+        let cmd_overlay = if self.command_palette_open {
+            Some(self.render_command_palette(entity.clone()))
+        } else {
+            None
+        };
+        let drawer_overlay = self
+            .drawer_symbol
+            .as_deref()
+            .map(|sym| render_holding_drawer(self, sym, cx));
+
+        let shell = AppShell::new()
+            .title_bar(title_bar)
+            .sidebar(sidebar)
+            .status_bar(status_bar)
+            .child(banner_col)
+            .child(body_area);
+
         FocusScope::new(&self.focus_handle)
             .root()
             .size_full()
-            .flex()
-            .flex_row()
-            .bg(colors.sunken)
-            .text_color(colors.fg)
-            .child(sidebar)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .bg(colors.sunken)
-                    .child(top_bar)
-                    .child(banner_col)
-                    .child(body_area)
-                    .child(status_bar),
+                    .relative()
+                    .size_full()
+                    .font_family(theme_font)
+                    .text_size(text_base)
+                    .bg(colors.bg)
+                    .text_color(colors.fg)
+                    .on_action(cx.listener(|this, _: &OpenCommandPalette, _, cx| {
+                        this.toggle_command_palette(cx);
+                    }))
+                    .child(shell)
+                    .when_some(drawer_overlay, |root, sheet| root.child(sheet))
+                    .when_some(cmd_overlay, |root, palette| root.child(palette)),
             )
+    }
+}
+
+impl PbaiApp {
+    fn render_command_palette(&self, entity: gpui::Entity<PbaiApp>) -> impl IntoElement {
+        let e_close = entity.clone();
+        let e_run = entity;
+
+        let holding_cmds: Vec<Command> = self
+            .analytics
+            .as_ref()
+            .map(|a| {
+                a.holdings
+                    .iter()
+                    .map(|h| {
+                        Command::new(
+                            format!("sym:{}", h.symbol),
+                            format!("{} ({}) · {}", h.name, h.symbol, h.track.label()),
+                        )
+                        .icon(IconName::ChartCandlestick)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let nav_cmds = [
+            Command::new("nav:dashboard", "개요 · 포트폴리오 현황").icon(IconName::LayoutDashboard),
+            Command::new("nav:portfolio", "보유 종목 · 전체 목록").icon(IconName::Wallet),
+            Command::new("nav:charts", "차트 터미널 · 실시간 지표").icon(IconName::ChartCandlestick),
+            Command::new("nav:strategy", "AI 투자 전략 리포트").icon(IconName::Sparkles),
+            Command::new("nav:advisor", "AI 어드바이저 상담").icon(IconName::MessageSquare),
+            Command::new("nav:settings", "설정 · 테마 및 IPS 투자정책").icon(IconName::Settings),
+        ];
+
+        let action_cmds = [
+            Command::new("act:refresh", "최신 계좌 스냅샷 새로고침").icon(IconName::RefreshCw),
+            Command::new("act:daily", "오늘의 AI 일간 전략 분석 실행").icon(IconName::Sparkles),
+            Command::new("act:theme", "테마 모드 전환 (라이트 / 시스템 / 다크)")
+                .icon(IconName::Sun),
+        ];
+
+        let mut palette = CommandPalette::new("pbai-cmd-palette", move |_, cx| {
+            e_close.update(cx, |app, cx| {
+                app.command_palette_open = false;
+                cx.notify();
+            });
+        })
+        .recent(self.recent_commands.iter().cloned())
+        .on_run(move |value, window, cx| {
+            let val = value.to_string();
+            e_run.update(cx, |app, cx| {
+                app.run_command_palette_item(&val, window, cx);
+            });
+        });
+
+        if !holding_cmds.is_empty() {
+            palette = palette.group("보유 종목", holding_cmds);
+        }
+        palette
+            .group("화면 이동", nav_cmds)
+            .group("빠른 실행", action_cmds)
     }
 }
 
@@ -560,10 +681,7 @@ fn render_progress_banner(
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.fg)
-                        .child(format!(
-                            "{} — {}",
-                            snap.title, snap.active_label
-                        )),
+                        .child(format!("{} — {}", snap.title, snap.active_label)),
                 )
                 .child(
                     Badge::new(format!(
@@ -613,6 +731,11 @@ fn main() {
         .with_assets(Assets)
         .run(|cx: &mut App| {
             ely_gpui_component::init(cx).expect("Ely failed to start");
+            cx.bind_keys([KeyBinding::new(
+                ely_gpui_component::secondary!("k"),
+                OpenCommandPalette,
+                None,
+            )]);
 
             let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
             let options = WindowOptions {
@@ -631,4 +754,12 @@ fn main() {
 
             cx.activate(true);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn command_palette_keybinding_parses() {
+        assert!(gpui::Keystroke::parse(ely_gpui_component::secondary!("k")).is_ok());
+    }
 }

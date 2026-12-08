@@ -1,9 +1,15 @@
+use chrono::Timelike;
 use ely_gpui_component::{
-    buttons::{Button, ButtonVariant, IconButton},
+    buttons::{ButtonVariant, IconButton},
+    chat::{
+        ChatContainer, MessageAvatar, MessageBubble, MessageHeader, Role, SendButton,
+        StreamingMarkdown, SuggestionChips, ThinkingIndicator, WelcomeScreen,
+    },
     data_display::{Badge, Tone},
     forms::{Input, Select},
     primitives::IconName,
-    theme::{ActiveTheme, ControlSize},
+    shell::{Toolbar, ToolbarGroup, ToolbarSeparator},
+    theme::{ActiveTheme, ControlSize, Radius, TextSize},
 };
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -12,7 +18,7 @@ use gpui::{
 use pbai_core::AgentRole;
 
 use crate::state::PbaiApp;
-use crate::views::{card, model_choices, sub_panel};
+use crate::views::model_choices;
 
 const PRESET_QUESTIONS: &[(&str, &str)] = &[
     (
@@ -30,287 +36,241 @@ const PRESET_QUESTIONS: &[(&str, &str)] = &[
 ];
 
 pub fn render_advisor(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoElement {
-    let colors = cx.theme().colors.clone();
+    let theme = cx.theme();
+    let colors = theme.colors.clone();
+    let radius_lg = theme.radius(Radius::Lg);
+    let text_md = theme.text_size(TextSize::Md);
+    let text_sm = theme.text_size(TextSize::Sm);
     let entity = cx.entity();
 
     let advisor_profile = app.agent_policy.profile_for(AgentRole::AdvisorChat);
     let model_entity = entity.clone();
     let clear_entity = entity.clone();
     let send_entity = entity.clone();
+    let preset_entity = entity.clone();
 
-    // 1. Fixed top bar (controls + model selector + clear)
-    let header = card(&colors)
+    // 1. Clean hairline Toolbar header
+    let top_toolbar = div()
         .flex_none()
-        .p_3()
+        .h(px(44.0))
+        .px_3()
+        .bg(colors.surface)
+        .border_b_1()
+        .border_color(colors.border)
+        .flex()
+        .flex_row()
+        .justify_between()
+        .items_center()
+        .gap_2()
         .child(
             div()
                 .flex()
                 .flex_row()
-                .flex_wrap()
-                .justify_between()
                 .items_center()
                 .gap_2()
                 .child(
                     div()
-                        .min_w_0()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg)
-                                .child("AI 투자 어드바이저"),
-                        )
-                        .child(Badge::new("2-Track · IPS 연동").tone(Tone::Info)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div().w(px(240.0)).child(
-                                Select::new(
-                                    "advisor-model-select",
-                                    model_choices(
-                                        &app.available_models,
-                                        &advisor_profile.model_id,
-                                    ),
-                                )
-                                .selected(advisor_profile.model_id.clone())
-                                .size(ControlSize::Sm)
-                                .on_change(move |val, _, cx| {
-                                    let next = val.to_string();
-                                    model_entity.update(cx, |app, cx| {
-                                        app.set_agent_model(
-                                            AgentRole::AdvisorChat,
-                                            next.clone(),
-                                            cx,
-                                        );
-                                    });
-                                }),
-                            ),
-                        )
-                        .child(
-                            IconButton::new("advisor-clear-chat", IconName::Trash2)
-                                .variant(ButtonVariant::Ghost)
-                                .size(ControlSize::Sm)
-                                .tooltip("대화 내역 비우기")
-                                .disabled(app.advisor_messages.is_empty() || app.is_chatting)
-                                .on_click(move |_, _, cx| {
-                                    clear_entity.update(cx, |app, cx| app.clear_advisor_messages(cx));
-                                }),
-                        ),
-                ),
-        );
-
-    // 2. Scrollable centered reading stage (`max_w(860px)`)
-    let mut thread_col = div()
-        .w_full()
-        .max_w(px(860.0))
-        .mx_auto()
-        .flex()
-        .flex_col()
-        .gap_3();
-
-    if app.advisor_messages.is_empty() && !app.is_chatting {
-        let mut preset_row = div().flex().flex_row().flex_wrap().gap_2();
-        for (idx, (label, prompt)) in PRESET_QUESTIONS.iter().enumerate() {
-            let e = entity.clone();
-            let q = (*prompt).to_string();
-            preset_row = preset_row.child(
-                Button::new(("advisor-preset", idx), *label)
-                    .icon(IconName::Sparkles)
-                    .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Sm)
-                    .on_click(move |_, _, cx| {
-                        e.update(cx, |app, cx| {
-                            app.send_advisor_question(q.clone(), cx);
-                        });
-                    }),
-            );
-        }
-
-        thread_col = thread_col.child(
-            sub_panel(&colors)
-                .mt_8()
-                .p_5()
-                .gap_3()
-                .child(
-                    div()
-                        .text_base()
+                        .text_size(text_md)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.fg)
-                        .child("현재 포트폴리오 스냅샷과 4단계 전략 컨텍스트가 준비되어 있습니다."),
+                        .child("AI 투자 어드바이저"),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(colors.fg_muted)
-                        .child("아래 추천 질문을 선택하거나 하단 입력창에 자유롭게 질문하세요. 차트 터미널에서 종목별 지표를 질문할 수도 있습니다."),
-                )
-                .child(preset_row),
-        );
-    } else {
-        for (role, text) in &app.advisor_messages {
-            let is_user = role == "user";
-            if is_user {
-                thread_col = thread_col.child(
-                    div().w_full().flex().justify_end().child(
-                        div()
-                            .max_w(px(620.0))
-                            .p_3()
-                            .rounded(px(10.0))
-                            .bg(colors.info_subtle)
-                            .border_1()
-                            .border_color(colors.info)
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors.info)
-                                    .child("나"),
-                            )
-                            .child(div().text_sm().text_color(colors.fg).child(text.clone())),
-                    ),
-                );
-            } else {
-                thread_col = thread_col.child(
-                    div().w_full().flex().justify_start().child(
-                        div()
-                            .max_w(px(740.0))
-                            .p_4()
-                            .rounded(px(10.0))
-                            .bg(colors.surface)
-                            .border_1()
-                            .border_color(colors.border)
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors.fg_muted)
-                                    .child("PBai 어드바이저"),
-                            )
-                            .child(div().text_sm().text_color(colors.fg).child(text.clone())),
-                    ),
-                );
-            }
-        }
-
-        if app.is_chatting {
-            thread_col = thread_col.child(
-                div().w_full().flex().justify_start().child(
-                    div()
-                        .max_w(px(740.0))
-                        .p_4()
-                        .rounded(px(10.0))
-                        .bg(colors.surface)
-                        .border_1()
-                        .border_color(colors.info)
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .justify_between()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(colors.info)
-                                        .child("PBai 어드바이저"),
-                                )
-                                .child(Badge::new("Streaming").tone(Tone::Info).dot()),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(colors.fg)
-                                .child(if app.advisor_streaming.is_empty() {
-                                    "생각 중...".to_string()
-                                } else {
-                                    app.advisor_streaming.clone()
-                                }),
-                        ),
-                ),
-            );
-        }
-    }
-
-    let messages_scroll = div()
-        .id("advisor-messages-scroll")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .bg(colors.surface)
-        .border_1()
-        .border_color(colors.border)
-        .rounded(px(10.0))
-        .p_4()
-        .child(thread_col);
-
-    // 3. Pinned bottom composer
-    let composer = card(&colors)
-        .flex_none()
-        .p_3()
+                .child(Badge::new("2-Track · IPS 연동").tone(Tone::Info)),
+        )
         .child(
-            div()
-                .w_full()
-                .max_w(px(860.0))
-                .mx_auto()
-                .flex()
-                .flex_row()
-                .gap_2()
-                .items_center()
+            Toolbar::new()
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&app.advisor_input).size(ControlSize::Md).clearable()),
-                )
-                .child(
-                    div().flex_none().child(
-                        Button::new("advisor-send", "질문 전송")
-                            .primary()
-                            .size(ControlSize::Md)
-                            .loading(app.is_chatting)
-                            .disabled(app.is_chatting)
-                            .on_click(move |_, _, cx| {
-                                send_entity.update(cx, |app, cx| {
-                                    let q = app.advisor_input.read(cx).text().trim().to_string();
-                                    if !q.is_empty() {
-                                        app.advisor_input.update(cx, |s, cx| s.set_text("", cx));
-                                        app.send_advisor_question(q, cx);
-                                    }
+                    ToolbarGroup::new().child(
+                        div().w(px(240.0)).child(
+                            Select::new(
+                                "advisor-model-select",
+                                model_choices(
+                                    &app.available_models,
+                                    &advisor_profile.model_id,
+                                ),
+                            )
+                            .selected(advisor_profile.model_id.clone())
+                            .size(ControlSize::Sm)
+                            .on_change(move |val, _, cx| {
+                                let next = val.to_string();
+                                model_entity.update(cx, |app, cx| {
+                                    app.set_agent_model(
+                                        AgentRole::AdvisorChat,
+                                        next.clone(),
+                                        cx,
+                                    );
                                 });
+                            }),
+                        ),
+                    ),
+                )
+                .child(ToolbarSeparator)
+                .child(
+                    ToolbarGroup::new().child(
+                        IconButton::new("advisor-clear-chat", IconName::Trash2)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Sm)
+                            .tooltip("대화 내역 비우기")
+                            .disabled(app.advisor_messages.is_empty() || app.is_chatting)
+                            .on_click(move |_, _, cx| {
+                                clear_entity.update(cx, |app, cx| app.clear_advisor_messages(cx));
                             }),
                     ),
                 ),
         );
 
+    // 2. Main stage inside Ely `ChatContainer`
+    let stage = if app.advisor_messages.is_empty() && !app.is_chatting {
+        let local_hour = (chrono::Local::now().hour() as u8).min(23);
+        let chips = SuggestionChips::new(
+            "advisor-starters",
+            PRESET_QUESTIONS
+                .iter()
+                .map(|(label, _)| (*label, IconName::Sparkles)),
+            move |ix, _, cx| {
+                if let Some((_, prompt)) = PRESET_QUESTIONS.get(ix) {
+                    let q = (*prompt).to_string();
+                    preset_entity.update(cx, |app, cx| app.send_advisor_question(q, cx));
+                }
+            },
+        );
+
+        WelcomeScreen::new("advisor-welcome", local_hour)
+            .name("PBai")
+            .child(
+                div()
+                    .text_center()
+                    .text_size(text_sm)
+                    .text_color(colors.fg_muted)
+                    .child("현재 2-Track 포트폴리오 스냅샷과 IPS 정책이 컨텍스트로 연결되어 있습니다."),
+            )
+            .child(chips)
+            .into_any_element()
+    } else {
+        let mut thread_col = div()
+            .w_full()
+            .max_w(px(860.0))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap_4();
+
+        for (idx, (role, text)) in app.advisor_messages.iter().enumerate() {
+            let is_user = role == "user";
+            if is_user {
+                thread_col = thread_col.child(
+                    MessageBubble::new(Role::User)
+                        .avatar(MessageAvatar::new(("adv-u-av", idx), Role::User, "나"))
+                        .header(MessageHeader::new(("adv-u-hdr", idx), "나"))
+                        .child(text.clone()),
+                );
+            } else {
+                thread_col = thread_col.child(
+                    MessageBubble::new(Role::Assistant)
+                        .avatar(MessageAvatar::new(
+                            ("adv-a-av", idx),
+                            Role::Assistant,
+                            "PBai",
+                        ))
+                        .header(
+                            MessageHeader::new(("adv-a-hdr", idx), "PBai 어드바이저")
+                                .model(advisor_profile.model_id.clone()),
+                        )
+                        .child(StreamingMarkdown::new(
+                            ("adv-a-md", idx),
+                            text.clone(),
+                            false,
+                        )),
+                );
+            }
+        }
+
+        if app.is_chatting {
+            let live_body = if app.advisor_streaming.is_empty() {
+                ThinkingIndicator::new("advisor-thinking")
+                    .label("포트폴리오 분석 중...")
+                    .into_any_element()
+            } else {
+                StreamingMarkdown::new(
+                    "advisor-stream-md",
+                    app.advisor_streaming.clone(),
+                    true,
+                )
+                .into_any_element()
+            };
+
+            thread_col = thread_col.child(
+                MessageBubble::new(Role::Assistant)
+                    .avatar(MessageAvatar::new(
+                        "adv-stream-av",
+                        Role::Assistant,
+                        "PBai",
+                    ))
+                    .header(
+                        MessageHeader::new("adv-stream-hdr", "PBai 어드바이저")
+                            .model(advisor_profile.model_id.clone()),
+                    )
+                    .child(live_body),
+            );
+        }
+
+        div()
+            .id("advisor-messages-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .px_6()
+            .py_5()
+            .child(thread_col)
+            .into_any_element()
+    };
+
+    // 3. Composer bar with Ely `SendButton`
+    let composer = div()
+        .w_full()
+        .bg(colors.surface)
+        .border_1()
+        .border_color(colors.border)
+        .rounded(radius_lg)
+        .p_2()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&app.advisor_input).size(ControlSize::Md).clearable()),
+        )
+        .child(SendButton::new(
+            "advisor-send",
+            !app.is_chatting,
+            move |_, cx| {
+                send_entity.update(cx, |app, cx| {
+                    let q = app.advisor_input.read(cx).text().trim().to_string();
+                    if !q.is_empty() {
+                        app.advisor_input.update(cx, |s, cx| s.set_text("", cx));
+                        app.send_advisor_question(q, cx);
+                    }
+                });
+            },
+        ));
+
     div()
         .size_full()
         .min_h_0()
         .overflow_hidden()
+        .border_1()
+        .border_color(colors.border)
+        .rounded(radius_lg)
+        .bg(colors.bg)
         .flex()
         .flex_col()
-        .gap_3()
-        .child(header)
-        .child(messages_scroll)
-        .child(composer)
+        .child(top_toolbar)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(ChatContainer::new(stage).composer(composer)),
+        )
 }

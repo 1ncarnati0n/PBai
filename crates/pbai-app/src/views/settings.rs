@@ -1,10 +1,12 @@
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant, SegmentedControl},
     data_display::{Badge, Tone},
-    forms::{Choice, Input, Select},
-    navigation::Tabs,
+    forms::{Input, Select, Switch},
+    layout::{Card, CardHeader},
     primitives::IconName,
+    settings::{SettingsLayout, SettingsRow, SettingsSection},
     theme::{ActiveTheme, ControlSize},
+    typography::tabular,
 };
 use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
 
@@ -12,35 +14,28 @@ use pbai_core::{AgentPreset, AgentRole, LlmProvider, MarketColorMode, ThemePrefe
 use rust_decimal::dec;
 
 use crate::format::fmt_krw;
-use crate::state::{PbaiApp, SettingsTab};
-use crate::views::{card, effort_choices, market_pl_color, model_choices, parse_effort, sub_panel};
+use crate::state::{DataSource, PbaiApp, SettingsTab};
+use crate::views::{effort_choices, market_pl_color, model_choices, parse_effort, sub_panel};
 
 pub fn render_settings(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoElement {
     let colors = cx.theme().colors.clone();
     let entity = cx.entity();
-    let e_tab = entity.clone();
+    let e_nav = entity.clone();
 
-    let tabs = Tabs::new(
-        "settings-subtabs",
-        [
-            Choice::new(SettingsTab::Appearance.as_str(), "화면 · 테마")
-                .icon(IconName::Sun),
-            Choice::new(SettingsTab::ApiKeys.as_str(), "API · 연결")
-                .icon(IconName::Key),
-            Choice::new(SettingsTab::IpsPolicy.as_str(), "IPS 투자정책")
-                .icon(IconName::SlidersHorizontal),
-            Choice::new(SettingsTab::Agents.as_str(), "AI 에이전트")
-                .icon(IconName::Sparkles),
-        ],
-        app.settings_tab.as_str(),
-    )
-    .on_change(move |val, _, cx| {
-        let next = SettingsTab::from_str_lossy(val.as_ref());
-        e_tab.update(cx, |app, cx| {
-            app.settings_tab = next;
-            cx.notify();
-        });
-    });
+    let sections = [
+        (SettingsTab::Appearance.as_str(), "화면 · 테마", IconName::Sun),
+        (SettingsTab::ApiKeys.as_str(), "API · 연결", IconName::Key),
+        (
+            SettingsTab::IpsPolicy.as_str(),
+            "IPS 투자정책",
+            IconName::SlidersHorizontal,
+        ),
+        (
+            SettingsTab::Agents.as_str(),
+            "AI 에이전트",
+            IconName::Sparkles,
+        ),
+    ];
 
     let body = match app.settings_tab {
         SettingsTab::Appearance => {
@@ -51,14 +46,21 @@ pub fn render_settings(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
         SettingsTab::Agents => render_agents_tab(app, &colors, entity).into_any_element(),
     };
 
-    div()
-        .w_full()
-        .max_w(px(980.0))
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(tabs)
-        .child(body)
+    div().w_full().child(
+        SettingsLayout::new(
+            "pbai-settings",
+            sections,
+            app.settings_tab.as_str(),
+            move |key, _, cx| {
+                let next = SettingsTab::from_str_lossy(key.as_ref());
+                e_nav.update(cx, |app, cx| {
+                    app.settings_tab = next;
+                    cx.notify();
+                });
+            },
+        )
+        .page(body),
+    )
 }
 
 fn render_appearance_tab(
@@ -75,115 +77,66 @@ fn render_appearance_tab(
     let up_preview_color = market_pl_color(dec!(3.42), app.ui_prefs.market_color, colors);
     let down_preview_color = market_pl_color(dec!(-1.85), app.ui_prefs.market_color, colors);
 
-    card(colors)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg)
-                                .child("화면 · 테마 · 시세 표시 설정"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors.fg_muted)
-                                .child("기본은 라이트 모드 + 한국식 시세 컬러이며, 변경 즉시 반영되고 SQLite에 자동 저장됩니다."),
-                        ),
-                )
-                .child(
-                    div().flex_none().child(
-                        Badge::new(format!(
-                            "{} · {} · {}",
-                            app.ui_prefs.theme.label_ko(),
-                            app.ui_prefs.market_color.short_label_ko(),
-                            app.ui_prefs.density.label_ko()
-                        ))
-                        .tone(Tone::Info),
-                    ),
+    Card::new()
+        .header(
+            CardHeader::new("화면 · 테마 · 시세 표시")
+                .description("화이트·그레이 뉴트럴 라이트/다크/시스템 테마와 한국식·글로벌 시세 컬러를 설정합니다. 변경 즉시 반영되며 SQLite에 자동 저장됩니다.")
+                .action(
+                    Badge::new(format!(
+                        "{} · {} · {}",
+                        app.ui_prefs.theme.label_ko(),
+                        app.ui_prefs.market_color.short_label_ko(),
+                        app.ui_prefs.density.label_ko()
+                    ))
+                    .tone(Tone::Info),
                 ),
         )
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap_3()
-                .child(
-                    sub_panel(colors)
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg_muted)
-                                .child("컬러 테마 (기본: 라이트 · OS 연동 지원)"),
-                        )
-                        .child(
-                            div().min_w_0().child(
-                                SegmentedControl::new(
-                                    "settings-theme-mode",
-                                    app.ui_prefs.theme.as_str(),
-                                )
-                                .size(ControlSize::Sm)
-                                .segment(
-                                    ThemePreference::Light.as_str(),
-                                    "라이트",
-                                    Some(IconName::Sun),
-                                )
-                                .segment(
-                                    ThemePreference::System.as_str(),
-                                    "시스템",
-                                    Some(IconName::Monitor),
-                                )
-                                .segment(
-                                    ThemePreference::Dark.as_str(),
-                                    "다크",
-                                    Some(IconName::Moon),
-                                )
-                                .on_change(move |val, window, cx| {
-                                    let pref = ThemePreference::from_str_lossy(val.as_ref());
-                                    e_theme_seg.update(cx, |app, cx| {
-                                        app.set_theme_preference(pref, window, cx);
-                                    });
-                                }),
-                            ),
+            SettingsSection::new("테마 · 시세")
+                .description("작업 환경과 시장 표기 관행에 맞춰 화면을 구성합니다.")
+                .row(
+                    SettingsRow::new("컬러 테마")
+                        .description("기본 라이트(화이트·그레이), OS 연동 시스템, 다크 모드를 선택합니다.")
+                        .control(
+                            SegmentedControl::new(
+                                "settings-theme-mode",
+                                app.ui_prefs.theme.as_str(),
+                            )
+                            .size(ControlSize::Sm)
+                            .segment(
+                                ThemePreference::Light.as_str(),
+                                "라이트",
+                                Some(IconName::Sun),
+                            )
+                            .segment(
+                                ThemePreference::System.as_str(),
+                                "시스템",
+                                Some(IconName::Monitor),
+                            )
+                            .segment(
+                                ThemePreference::Dark.as_str(),
+                                "다크",
+                                Some(IconName::Moon),
+                            )
+                            .on_change(move |val, window, cx| {
+                                let pref = ThemePreference::from_str_lossy(val.as_ref());
+                                e_theme_seg.update(cx, |app, cx| {
+                                    app.set_theme_preference(pref, window, cx);
+                                });
+                            }),
                         ),
                 )
-                .child(
-                    sub_panel(colors)
-                        .flex_1()
-                        .min_w_0()
-                        .child(
+                .row(
+                    SettingsRow::new("시세 · 손익 컬러")
+                        .description("상승/하락 색상 기준을 선택합니다.")
+                        .control(
                             div()
                                 .flex()
                                 .flex_row()
-                                .justify_between()
                                 .items_center()
-                                .gap_2()
+                                .gap_3()
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(colors.fg_muted)
-                                        .child("시세 · 손익 컬러"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
                                         .flex()
                                         .flex_row()
                                         .gap_2()
@@ -199,117 +152,70 @@ fn render_appearance_tab(
                                                 .text_color(down_preview_color)
                                                 .child("▼ -1.85%"),
                                         ),
+                                )
+                                .child(
+                                    SegmentedControl::new(
+                                        "settings-market-color",
+                                        app.ui_prefs.market_color.as_str(),
+                                    )
+                                    .size(ControlSize::Sm)
+                                    .segment(
+                                        MarketColorMode::Korea.as_str(),
+                                        "한국식 (빨강↑·파랑↓)",
+                                        None,
+                                    )
+                                    .segment(
+                                        MarketColorMode::Global.as_str(),
+                                        "글로벌 (초록↑·빨강↓)",
+                                        None,
+                                    )
+                                    .on_change(move |val, _, cx| {
+                                        let mode = MarketColorMode::from_str_lossy(val.as_ref());
+                                        e_market_seg.update(cx, |app, cx| {
+                                            app.set_market_color_mode(mode, cx);
+                                        });
+                                    }),
                                 ),
-                        )
-                        .child(
-                            div().min_w_0().child(
-                                SegmentedControl::new(
-                                    "settings-market-color",
-                                    app.ui_prefs.market_color.as_str(),
-                                )
-                                .size(ControlSize::Sm)
-                                .segment(
-                                    MarketColorMode::Korea.as_str(),
-                                    "한국식 (빨강↑·파랑↓)",
-                                    None,
-                                )
-                                .segment(
-                                    MarketColorMode::Global.as_str(),
-                                    "글로벌 (초록↑·빨강↓)",
-                                    None,
-                                )
-                                .on_change(move |val, _, cx| {
-                                    let mode = MarketColorMode::from_str_lossy(val.as_ref());
-                                    e_market_seg.update(cx, |app, cx| {
-                                        app.set_market_color_mode(mode, cx);
-                                    });
-                                }),
-                            ),
-                        ),
-                ),
-        )
-        .child(
-            sub_panel(colors)
-                .flex_row()
-                .flex_wrap()
-                .justify_between()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg_muted)
-                                .child("화면 밀도"),
-                        )
-                        .child(
-                            div().min_w_0().child(
-                                SegmentedControl::new(
-                                    "settings-ui-density",
-                                    app.ui_prefs.density.as_str(),
-                                )
-                                .size(ControlSize::Sm)
-                                .segment(UiDensity::Compact.as_str(), "컴팩트", None)
-                                .segment(UiDensity::Standard.as_str(), "표준", None)
-                                .segment(UiDensity::Comfortable.as_str(), "여유", None)
-                                .on_change(move |val, _, cx| {
-                                    let density = UiDensity::from_str_lossy(val.as_ref());
-                                    e_density_seg.update(cx, |app, cx| {
-                                        app.set_ui_density(density, cx);
-                                    });
-                                }),
-                            ),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .gap_2()
-                        .child(
-                            Button::new(
-                                "toggle-high-contrast",
-                                if app.ui_prefs.high_contrast {
-                                    "고대비: 켜짐"
-                                } else {
-                                    "고대비: 꺼짐"
-                                },
+                .row(
+                    SettingsRow::new("화면 밀도")
+                        .description("표와 컨트롤의 높이와 여백을 조절합니다.")
+                        .control(
+                            SegmentedControl::new(
+                                "settings-ui-density",
+                                app.ui_prefs.density.as_str(),
                             )
-                            .variant(if app.ui_prefs.high_contrast {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Secondary
-                            })
                             .size(ControlSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                e_hc.update(cx, |app, cx| app.toggle_high_contrast(cx));
+                            .segment(UiDensity::Compact.as_str(), "컴팩트", None)
+                            .segment(UiDensity::Standard.as_str(), "표준", None)
+                            .segment(UiDensity::Comfortable.as_str(), "여유", None)
+                            .on_change(move |val, _, cx| {
+                                let density = UiDensity::from_str_lossy(val.as_ref());
+                                e_density_seg.update(cx, |app, cx| {
+                                    app.set_ui_density(density, cx);
+                                });
                             }),
-                        )
-                        .child(
-                            Button::new(
-                                "toggle-color-blind",
-                                if app.ui_prefs.color_blind_safe {
-                                    "색맹 친화 차트: 켜짐"
-                                } else {
-                                    "색맹 친화 차트: 꺼짐"
-                                },
-                            )
-                            .variant(if app.ui_prefs.color_blind_safe {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Secondary
-                            })
-                            .size(ControlSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                e_cb.update(cx, |app, cx| app.toggle_color_blind_safe(cx));
-                            }),
+                        ),
+                )
+                .row(
+                    SettingsRow::new("고대비 모드")
+                        .description("경계선과 보조 텍스트 대비를 강화합니다.")
+                        .control(
+                            Switch::new("settings-hc-switch", app.ui_prefs.high_contrast)
+                                .on_change(move |_, _, cx| {
+                                    e_hc.update(cx, |app, cx| app.toggle_high_contrast(cx));
+                                }),
+                        ),
+                )
+                .row(
+                    SettingsRow::new("색맹 친화 차트 팔레트")
+                        .description("차트 계열에 색각 이상 친화(Okabe-Ito) 색상을 적용합니다.")
+                        .control(
+                            Switch::new("settings-cb-switch", app.ui_prefs.color_blind_safe)
+                                .on_change(move |_, _, cx| {
+                                    e_cb.update(cx, |app, cx| app.toggle_color_blind_safe(cx));
+                                }),
                         ),
                 ),
         )
@@ -322,49 +228,52 @@ fn render_api_tab(
 ) -> impl IntoElement {
     let e_reload = entity.clone();
     let e_test_toss = entity.clone();
+    let e_toggle_src = entity.clone();
     let e_apply_key = entity.clone();
     let e_apply_openai_key = entity;
 
-    card(colors)
+    let api_actions = div()
+        .flex()
+        .flex_row()
+        .gap_2()
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.fg)
-                        .child("API 키 & 환경설정 (.env 기반 + 세션 오버라이드)"),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .gap_2()
-                        .child(
-                            Button::new("settings-reload-env", ".env 리로드")
-                                .variant(ButtonVariant::Secondary)
-                                .size(ControlSize::Sm)
-                                .on_click(move |_, _, cx| {
-                                    e_reload.update(cx, |app, cx| app.reload_env(cx));
-                                }),
-                        )
-                        .child(
-                            Button::new("settings-test-toss", "토스 연결 테스트")
-                                .variant(ButtonVariant::Secondary)
-                                .size(ControlSize::Sm)
-                                .on_click(move |_, _, cx| {
-                                    e_test_toss
-                                        .update(cx, |app, cx| app.test_toss_connection(cx));
-                                }),
-                        ),
-                ),
+            Button::new("settings-reload-env", ".env 리로드")
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .on_click(move |_, _, cx| {
+                    e_reload.update(cx, |app, cx| app.reload_env(cx));
+                }),
+        )
+        .child(
+            Button::new("settings-test-toss", "토스 연결 테스트")
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .on_click(move |_, _, cx| {
+                    e_test_toss.update(cx, |app, cx| app.test_toss_connection(cx));
+                }),
+        );
+
+    Card::new()
+        .header(
+            CardHeader::new("API 키 · 데이터 연결")
+                .description(".env 설정 및 메모리 세션 키 오버라이드(조회 전용)")
+                .action(api_actions),
+        )
+        .child(
+            SettingsSection::new("데이터 소스 · 연동 상태").row(
+                SettingsRow::new("실계좌 (LIVE) 연결")
+                    .description("끄면 내장 시뮬레이션(MOCK) 포트폴리오로 동작합니다.")
+                    .control(
+                        Switch::new("settings-live-switch", app.data_source == DataSource::Live)
+                            .label(match app.data_source {
+                                DataSource::Live => "LIVE",
+                                DataSource::Mock => "MOCK",
+                            })
+                            .on_change(move |_, _, cx| {
+                                e_toggle_src.update(cx, |app, cx| app.toggle_data_source(cx));
+                            }),
+                    ),
+            ),
         )
         // 2x2 Grid prevents 1280px overflow on long labels / db_path
         .child(
@@ -510,30 +419,17 @@ fn render_ips_tab(
     let e_fx_high_plus = entity.clone();
     let e_save_ips = entity;
 
-    card(colors)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.fg)
-                        .child("투자정책서 (IPS) — 2-Track 목표 비중 및 환율 기준"),
-                )
-                .child(
-                    div().flex_none().child(
-                        Button::new("save-ips-btn", "IPS 저장")
-                            .primary()
-                            .size(ControlSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                e_save_ips.update(cx, |app, cx| app.save_ips(cx));
-                            }),
-                    ),
+    Card::new()
+        .header(
+            CardHeader::new("투자정책서 (IPS) — 2-Track 목표 비중 및 환율 기준")
+                .description("AI 전략 분석과 적립금 배분 가이드에 직접 반영됩니다.")
+                .action(
+                    Button::new("save-ips-btn", "IPS 저장")
+                        .primary()
+                        .size(ControlSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            e_save_ips.update(cx, |app, cx| app.save_ips(cx));
+                        }),
                 ),
         )
         // 2x2 Grid layout for steppers
@@ -758,25 +654,12 @@ fn render_agents_tab(
         );
     }
 
-    card(colors)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
+    Card::new()
+        .header(
+            CardHeader::new("Claude · GPT 멀티 에이전트 모델 라우팅")
+                .description("역할별 기본 모델 및 reasoning effort를 설정합니다.")
+                .action(
                     div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.fg)
-                        .child("Claude · GPT 멀티 에이전트 모델 라우팅"),
-                )
-                .child(
-                    div()
-                        .flex_none()
                         .flex()
                         .flex_row()
                         .gap_2()
@@ -876,7 +759,7 @@ fn stepper_row(
     id_plus: &'static str,
     plus_label: &'static str,
     on_plus: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-    mono: &gpui::SharedString,
+    _mono: &gpui::SharedString,
     colors: &ely_gpui_component::theme::Palette,
 ) -> impl IntoElement {
     sub_panel(colors)
@@ -898,15 +781,14 @@ fn stepper_row(
                         .truncate()
                         .child(label),
                 )
-                .child(
+                .child(tabular(
                     div()
-                        .font_family(mono.clone())
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.fg)
                         .truncate()
                         .child(value),
-                ),
+                )),
         )
         .child(
             div()

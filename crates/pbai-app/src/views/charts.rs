@@ -1,11 +1,14 @@
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant, IconButton, SegmentedControl},
-    data_display::{Badge, Tone},
+    data_display::{Badge, Sparkline, Tone},
     finance::{Arrangement, CandlestickChart, ChartKind, Overlay, Study},
     forms::{Choice, Input, Select},
-    layout::SplitPane,
+    layout::{Panel, SplitPane},
+    overlays::Popover,
     primitives::IconName,
+    shell::{Toolbar, ToolbarGroup, ToolbarSeparator},
     theme::{ActiveTheme, ControlSize, Palette},
+    typography::tabular,
 };
 use gpui::{
     Axis, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -18,7 +21,9 @@ use rust_decimal::Decimal;
 use crate::chart::convert_to_ely_candles;
 use crate::format::{fmt_krw, fmt_pct, fmt_signed_pct, fmt_usd, fx_short_label};
 use crate::state::{ChartRange, InspectorTab, PbaiApp, TrackFilter};
-use crate::views::{card, market_pl_color, market_pl_tone, sub_panel};
+use crate::views::{
+    card, holding_sparkline_closes, market_pl_color, market_pl_tone, sub_panel,
+};
 
 const COMPACT_CHART_KINDS: [(ChartKind, &str, &str); 5] = [
     (ChartKind::Candles, "candles", "캔들"),
@@ -40,13 +45,13 @@ pub fn render_charts(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEleme
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors.fg)
-                    .child("차트 터미널을 열기 위한 포트폴리오 스냅샷이 아직 없습니다."),
+                    .child("계좌 데이터가 로드되지 않았습니다."),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(colors.fg_muted)
-                    .child("우측 상단 [새로고침]을 눌러 보유 종목과 일봉 데이터를 조회하세요."),
+                    .child("우측 상단 [새로고침]을 눌러 보유 종목과 일봉 데이터를 불러오세요."),
             )
             .into_any_element();
     };
@@ -108,7 +113,6 @@ pub fn render_charts(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEleme
             app,
             analytics,
             active_symbol.as_deref(),
-            &mono,
             &colors,
             entity,
         );
@@ -127,7 +131,6 @@ pub fn render_charts(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEleme
             app,
             analytics,
             active_symbol.as_deref(),
-            &mono,
             &colors,
             entity,
         );
@@ -154,7 +157,7 @@ pub fn render_charts(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEleme
         .child(
             SplitPane::new("charts-main-split", Axis::Horizontal, px(220.0))
                 .edges()
-                .sizes(&[0.23, 0.77])
+                .sizes(&[0.24, 0.76])
                 .pane(watchlist_pane)
                 .pane(right_pane),
         )
@@ -185,15 +188,15 @@ fn render_watchlist_pane(
     let mut row_idx = 0usize;
     if !track_a.is_empty() {
         scroll = scroll.child(watchlist_section_header(
-            format!("Track A · 원화 ({})", track_a.len()),
+            format!("원화 자산 ({})", track_a.len()),
             colors,
         ));
         for h in track_a {
             scroll = scroll.child(render_watchlist_row(
                 row_idx,
+                app,
                 h,
                 active_symbol.is_some_and(|s| s.eq_ignore_ascii_case(&h.symbol)),
-                app.ui_prefs.market_color,
                 mono,
                 colors,
                 entity.clone(),
@@ -204,15 +207,15 @@ fn render_watchlist_pane(
 
     if !track_b.is_empty() {
         scroll = scroll.child(watchlist_section_header(
-            format!("Track B · 달러 ({})", track_b.len()),
+            format!("달러 자산 ({})", track_b.len()),
             colors,
         ));
         for h in track_b {
             scroll = scroll.child(render_watchlist_row(
                 row_idx,
+                app,
                 h,
                 active_symbol.is_some_and(|s| s.eq_ignore_ascii_case(&h.symbol)),
-                app.ui_prefs.market_color,
                 mono,
                 colors,
                 entity.clone(),
@@ -227,49 +230,33 @@ fn render_watchlist_pane(
                 .p_4()
                 .text_xs()
                 .text_color(colors.fg_muted)
-                .child("검색 조건에 일치하는 종목이 없습니다."),
+                .child("검색 조건에 맞는 종목이 없어요."),
         );
     }
 
-    let mut container = div()
+    let mut inner = div()
         .size_full()
         .min_h_0()
         .overflow_hidden()
-        .bg(colors.surface)
-        .border_1()
-        .border_color(colors.border)
-        .rounded(px(10.0))
         .p_3()
         .flex()
         .flex_col()
         .gap_2()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.fg)
-                        .child("워치리스트"),
-                )
-                .child(Badge::new(format!("{total_count}")).tone(Tone::Neutral)),
-        )
         .child(Input::new(&app.watchlist_filter_input).size(ControlSize::Sm));
 
     if app.chart_arrangement != Arrangement::One {
-        container = container.child(
+        inner = inner.child(
             div()
                 .text_xs()
                 .text_color(colors.fg_subtle)
-                .child(format!("활성 슬롯 #{}에 반영", app.active_chart_slot + 1)),
+                .child(format!("클릭 시 #{} 차트에 열림", app.active_chart_slot + 1)),
         );
     }
 
-    container.child(scroll)
+    Panel::new(format!("종목 ({total_count})"))
+        .size_full()
+        .min_h_0()
+        .child(inner.child(scroll))
 }
 
 fn watchlist_section_header(title: String, colors: &Palette) -> impl IntoElement {
@@ -277,7 +264,7 @@ fn watchlist_section_header(title: String, colors: &Palette) -> impl IntoElement
         .px_2()
         .py_1()
         .mt_1()
-        .rounded(px(4.0))
+        .rounded(px(6.0))
         .bg(colors.sunken)
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
@@ -287,19 +274,26 @@ fn watchlist_section_header(title: String, colors: &Palette) -> impl IntoElement
 
 fn render_watchlist_row(
     idx: usize,
+    app: &PbaiApp,
     h: &HoldingMetric,
     is_active: bool,
-    market_mode: pbai_core::MarketColorMode,
     mono: &gpui::SharedString,
     colors: &Palette,
     entity: Entity<PbaiApp>,
 ) -> impl IntoElement {
     let symbol = h.symbol.clone();
-    let pl_color = market_pl_color(h.profit_loss_rate_pct, market_mode, colors);
+    let pl_color = market_pl_color(h.profit_loss_rate_pct, app.ui_prefs.market_color, colors);
     let price_str = match h.currency {
         Currency::Krw => fmt_krw(h.last_price),
         Currency::Usd => fmt_usd(h.last_price),
     };
+
+    let mini_spark = holding_sparkline_closes(app, &h.symbol).map(|closes| {
+        Sparkline::new(closes)
+            .color(pl_color)
+            .w(px(36.0))
+            .h(px(18.0))
+    });
 
     div()
         .id(("wl-row", idx))
@@ -307,16 +301,10 @@ fn render_watchlist_row(
         .flex_row()
         .justify_between()
         .items_center()
-        .gap_2()
+        .gap_1p5()
         .px_2()
         .py_1p5()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(if is_active {
-            colors.focus
-        } else {
-            gpui::transparent_black()
-        })
+        .rounded(px(8.0))
         .bg(if is_active {
             colors.info_subtle
         } else {
@@ -346,14 +334,22 @@ fn render_watchlist_row(
                 )
                 .child(
                     div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
                         .text_xs()
-                        .font_family(mono.clone())
                         .text_color(colors.fg_subtle)
                         .truncate()
-                        .child(format!("{} · {}", h.symbol, fmt_pct(h.portfolio_weight_pct))),
+                        .child(div().font_family(mono.clone()).child(h.symbol.clone()))
+                        .child(tabular(div().child(format!(
+                            "· {}",
+                            fmt_pct(h.portfolio_weight_pct)
+                        )))),
                 ),
         )
-        .child(
+        .children(mini_spark)
+        .child(tabular(
             div()
                 .flex_none()
                 .flex()
@@ -362,7 +358,6 @@ fn render_watchlist_row(
                 .child(
                     div()
                         .text_xs()
-                        .font_family(mono.clone())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors.fg)
                         .child(price_str),
@@ -370,12 +365,11 @@ fn render_watchlist_row(
                 .child(
                     div()
                         .text_xs()
-                        .font_family(mono.clone())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pl_color)
                         .child(fmt_signed_pct(h.profit_loss_rate_pct)),
                 ),
-        )
+        ))
 }
 
 fn render_chart_stage(
@@ -386,11 +380,7 @@ fn render_chart_stage(
 ) -> impl IntoElement {
     let e_kind = entity.clone();
     let e_range = entity.clone();
-    let e_ma = entity.clone();
-    let e_bb = entity.clone();
-    let e_vol = entity.clone();
-    let e_rsi = entity.clone();
-    let e_macd = entity.clone();
+    let e_ind_pop = entity.clone();
     let e_refresh = entity.clone();
     let e_collapse = entity.clone();
 
@@ -444,7 +434,7 @@ fn render_chart_stage(
         arr_strip = arr_strip.child(
             IconButton::new(("arr-btn", idx), icon)
                 .variant(if active {
-                    ButtonVariant::Primary
+                    ButtonVariant::Subtle
                 } else {
                     ButtonVariant::Ghost
                 })
@@ -458,10 +448,112 @@ fn render_chart_stage(
         );
     }
 
-    let sep = || div().flex_none().w_px().h(px(16.0)).bg(colors.border);
+    let active_ind_count = [
+        app.chart_show_ma,
+        app.chart_show_bb,
+        app.chart_show_volume,
+        app.chart_show_rsi,
+        app.chart_show_macd,
+    ]
+    .into_iter()
+    .filter(|b| *b)
+    .count();
+
+    let indicators_popover = Popover::new(
+        "chart-indicators-pop",
+        format!("지표 ({active_ind_count})"),
+        move |_, cx| {
+            let cur = e_ind_pop.read(cx);
+            let show_ma = cur.chart_show_ma;
+            let show_bb = cur.chart_show_bb;
+            let show_vol = cur.chart_show_volume;
+            let show_rsi = cur.chart_show_rsi;
+            let show_macd = cur.chart_show_macd;
+
+            let e1 = e_ind_pop.clone();
+            let e2 = e_ind_pop.clone();
+            let e3 = e_ind_pop.clone();
+            let e4 = e_ind_pop.clone();
+            let e5 = e_ind_pop.clone();
+
+            let row_btn = |id: &'static str,
+                           label: &'static str,
+                           active: bool,
+                           cb: Box<dyn Fn(&mut PbaiApp, &mut Context<PbaiApp>)>,
+                           ent: Entity<PbaiApp>| {
+                Button::new(
+                    id,
+                    format!("{} {}", if active { "✓" } else { "○" }, label),
+                )
+                .variant(if active {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Subtle
+                })
+                .size(ControlSize::Sm)
+                .full_width()
+                .on_click(move |_, _, cx| {
+                    ent.update(cx, |app, cx| {
+                        cb(app, cx);
+                        cx.notify();
+                    });
+                })
+            };
+
+            div()
+                .w(px(200.0))
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().colors.fg_muted)
+                        .child("오버레이 · 보조지표"),
+                )
+                .child(row_btn(
+                    "pop-ma",
+                    "이동평균선 (MA 20/60)",
+                    show_ma,
+                    Box::new(|a, _| a.chart_show_ma = !a.chart_show_ma),
+                    e1,
+                ))
+                .child(row_btn(
+                    "pop-bb",
+                    "볼린저 밴드 (20, 2.0)",
+                    show_bb,
+                    Box::new(|a, _| a.chart_show_bb = !a.chart_show_bb),
+                    e2,
+                ))
+                .child(row_btn(
+                    "pop-vol",
+                    "거래량 막대",
+                    show_vol,
+                    Box::new(|a, _| a.chart_show_volume = !a.chart_show_volume),
+                    e3,
+                ))
+                .child(row_btn(
+                    "pop-rsi",
+                    "RSI (14일 강도)",
+                    show_rsi,
+                    Box::new(|a, _| a.chart_show_rsi = !a.chart_show_rsi),
+                    e4,
+                ))
+                .child(row_btn(
+                    "pop-macd",
+                    "MACD (추세 오실레이터)",
+                    show_macd,
+                    Box::new(|a, _| a.chart_show_macd = !a.chart_show_macd),
+                    e5,
+                ))
+        },
+    )
+    .icon(IconName::SlidersHorizontal)
+    .variant(ButtonVariant::Subtle)
+    .size(ControlSize::Sm);
 
     let toolbar = div()
-        .h(px(36.0))
         .flex_none()
         .flex()
         .flex_row()
@@ -473,128 +565,79 @@ fn render_chart_stage(
         .border_color(colors.border)
         .overflow_hidden()
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
+            Toolbar::new()
                 .child(
-                    div().w(px(92.0)).flex_none().child(
-                        Select::new("terminal-chart-kind", kind_choices)
-                            .selected(selected_kind_key)
-                            .size(ControlSize::Sm)
-                            .on_change(move |key, _, cx| {
-                                if let Some((kind, ..)) = COMPACT_CHART_KINDS
-                                    .iter()
-                                    .find(|(_, k, _)| *k == key.as_ref())
-                                {
-                                    let k = *kind;
-                                    e_kind.update(cx, |app, cx| {
-                                        app.chart_kind = k;
+                    ToolbarGroup::new()
+                        .child(
+                            div().w(px(92.0)).flex_none().child(
+                                Select::new("terminal-chart-kind", kind_choices)
+                                    .selected(selected_kind_key)
+                                    .size(ControlSize::Sm)
+                                    .on_change(move |key, _, cx| {
+                                        if let Some((kind, ..)) = COMPACT_CHART_KINDS
+                                            .iter()
+                                            .find(|(_, k, _)| *k == key.as_ref())
+                                        {
+                                            let k = *kind;
+                                            e_kind.update(cx, |app, cx| {
+                                                app.chart_kind = k;
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                            ),
+                        )
+                        .child(
+                            div().flex_none().child(
+                                SegmentedControl::new(
+                                    "terminal-chart-range",
+                                    app.chart_range.as_str(),
+                                )
+                                .size(ControlSize::Sm)
+                                .segment(ChartRange::M1.as_str(), "1개월", None)
+                                .segment(ChartRange::M3.as_str(), "3개월", None)
+                                .segment(ChartRange::M6.as_str(), "6개월", None)
+                                .segment(ChartRange::All.as_str(), "전체", None)
+                                .on_change(move |val, _, cx| {
+                                    let next = ChartRange::from_str_lossy(val.as_ref());
+                                    e_range.update(cx, |app, cx| {
+                                        app.chart_range = next;
                                         cx.notify();
                                     });
-                                }
-                            }),
-                    ),
+                                }),
+                            ),
+                        ),
                 )
-                .child(
-                    div().flex_none().child(
-                        SegmentedControl::new("terminal-chart-range", app.chart_range.as_str())
-                            .size(ControlSize::Sm)
-                            .segment(ChartRange::M1.as_str(), "1M", None)
-                            .segment(ChartRange::M3.as_str(), "3M", None)
-                            .segment(ChartRange::M6.as_str(), "6M", None)
-                            .segment(ChartRange::All.as_str(), "전체", None)
-                            .on_change(move |val, _, cx| {
-                                let next = ChartRange::from_str_lossy(val.as_ref());
-                                e_range.update(cx, |app, cx| {
-                                    app.chart_range = next;
-                                    cx.notify();
-                                });
-                            }),
-                    ),
-                )
-                .child(sep())
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(toggle_chip("term-ma", "MA", app.chart_show_ma, move |_, cx| {
-                            e_ma.update(cx, |app, cx| {
-                                app.chart_show_ma = !app.chart_show_ma;
-                                cx.notify();
-                            });
-                        }))
-                        .child(toggle_chip("term-bb", "BB", app.chart_show_bb, move |_, cx| {
-                            e_bb.update(cx, |app, cx| {
-                                app.chart_show_bb = !app.chart_show_bb;
-                                cx.notify();
-                            });
-                        }))
-                        .child(toggle_chip(
-                            "term-vol",
-                            "거래량",
-                            app.chart_show_volume,
-                            move |_, cx| {
-                                e_vol.update(cx, |app, cx| {
-                                    app.chart_show_volume = !app.chart_show_volume;
-                                    cx.notify();
-                                });
-                            },
-                        ))
-                        .child(toggle_chip("term-rsi", "RSI", app.chart_show_rsi, move |_, cx| {
-                            e_rsi.update(cx, |app, cx| {
-                                app.chart_show_rsi = !app.chart_show_rsi;
-                                cx.notify();
-                            });
-                        }))
-                        .child(toggle_chip(
-                            "term-macd",
-                            "MACD",
-                            app.chart_show_macd,
-                            move |_, cx| {
-                                e_macd.update(cx, |app, cx| {
-                                    app.chart_show_macd = !app.chart_show_macd;
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                ),
+                .child(ToolbarSeparator)
+                .child(ToolbarGroup::new().child(indicators_popover)),
         )
         .child(
-            div()
-                .flex_none()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(arr_strip)
-                .child(sep())
-                .child(refresh_btn)
+            Toolbar::new()
+                .child(ToolbarGroup::new().child(arr_strip))
+                .child(ToolbarSeparator)
                 .child(
-                    IconButton::new(
-                        "toggle-inspector-collapse",
-                        if app.inspector_collapsed {
-                            IconName::ChevronUp
-                        } else {
-                            IconName::ChevronDown
-                        },
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .tooltip(if app.inspector_collapsed {
-                        "하단 기술지표 패널 펼치기"
-                    } else {
-                        "하단 기술지표 패널 접기 (차트 최대화)"
-                    })
-                    .on_click(move |_, _, cx| {
-                        e_collapse.update(cx, |app, cx| app.toggle_inspector_collapsed(cx));
-                    }),
+                    ToolbarGroup::new()
+                        .child(refresh_btn)
+                        .child(
+                            IconButton::new(
+                                "toggle-inspector-collapse",
+                                if app.inspector_collapsed {
+                                    IconName::ChevronUp
+                                } else {
+                                    IconName::ChevronDown
+                                },
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Sm)
+                            .tooltip(if app.inspector_collapsed {
+                                "상세 지표 펼치기"
+                            } else {
+                                "차트 크게 보기"
+                            })
+                            .on_click(move |_, _, cx| {
+                                e_collapse.update(cx, |app, cx| app.toggle_inspector_collapsed(cx));
+                            }),
+                        ),
                 ),
         );
 
@@ -676,7 +719,7 @@ fn render_chart_stage(
         .bg(colors.surface)
         .border_1()
         .border_color(colors.border)
-        .rounded(px(10.0))
+        .rounded(px(6.0))
         .p_3()
         .flex()
         .flex_col()
@@ -701,12 +744,12 @@ fn render_chart_slot_box(
         .min_w_0()
         .min_h_0()
         .h_full()
-        .rounded(px(8.0))
+        .rounded(px(10.0))
         .border_1()
         .border_color(if is_active {
-            colors.focus
+            colors.accent
         } else {
-            colors.border
+            colors.border.opacity(0.65)
         })
         .p_1()
         .overflow_hidden()
@@ -736,14 +779,14 @@ fn render_single_chart_cell(
         return div()
             .size_full()
             .min_h_0()
-            .rounded(px(8.0))
+            .rounded(px(10.0))
             .bg(colors.sunken)
             .flex()
             .items_center()
             .justify_center()
             .text_xs()
             .text_color(colors.fg_muted)
-            .child("좌측 워치리스트에서 종목을 선택하세요.")
+            .child("왼쪽 목록에서 종목을 선택해 주세요.")
             .into_any_element();
     };
 
@@ -764,14 +807,14 @@ fn render_single_chart_cell(
             return div()
                 .size_full()
                 .min_h_0()
-                .rounded(px(8.0))
+                .rounded(px(10.0))
                 .bg(colors.sunken)
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_xs()
                 .text_color(colors.fg_muted)
-                .child(format!("{symbol}: 표시할 캔들이 없습니다."))
+                .child(format!("{symbol}: 표시할 일봉이 없어요."))
                 .into_any_element();
         }
 
@@ -787,7 +830,7 @@ fn render_single_chart_cell(
         )
         .kind(app.chart_kind)
         .title(format!(
-            "{} ({}) · 일봉 {}",
+            "{} ({}) · {}",
             display_name,
             symbol,
             app.chart_range.as_str()
@@ -836,7 +879,7 @@ fn render_single_chart_cell(
     div()
         .size_full()
         .min_h_0()
-        .rounded(px(8.0))
+        .rounded(px(10.0))
         .bg(colors.sunken)
         .flex()
         .flex_col()
@@ -848,14 +891,14 @@ fn render_single_chart_cell(
                 .text_sm()
                 .text_color(colors.fg_muted)
                 .child(if loading {
-                    format!("{symbol} 일봉 데이터 조회 중...")
+                    format!("{symbol} 일봉 데이터를 가져오고 있어요...")
                 } else {
-                    format!("{symbol} 일봉 데이터가 아직 로드되지 않았습니다.")
+                    format!("{symbol} 일봉을 불러오면 차트가 표시돼요.")
                 }),
         )
         .child(
             Button::new(("slot-fetch", slot_idx), "일봉 불러오기")
-                .variant(ButtonVariant::Secondary)
+                .variant(ButtonVariant::Subtle)
                 .size(ControlSize::Sm)
                 .loading(loading)
                 .disabled(loading)
@@ -872,7 +915,6 @@ fn render_collapsed_inspector_bar(
     _app: &PbaiApp,
     analytics: &pbai_core::PortfolioAnalytics,
     active_symbol: Option<&str>,
-    mono: &gpui::SharedString,
     colors: &Palette,
     entity: Entity<PbaiApp>,
 ) -> impl IntoElement {
@@ -893,13 +935,13 @@ fn render_collapsed_inspector_bar(
                 fmt_pct(h.portfolio_weight_pct)
             )
         })
-        .unwrap_or_else(|| "하단 인스펙터 접힘".to_string());
+        .unwrap_or_else(|| "상세 지표 접힘".to_string());
 
     let e_ask = entity;
     let ask_btn = if let Some(sym) = active_symbol.map(|s| s.to_string()) {
-        Button::new("collapsed-ask-ai", "AI 질문")
+        Button::new("collapsed-ask-ai", "AI에게 묻기")
             .icon(IconName::Sparkles)
-            .variant(ButtonVariant::Secondary)
+            .variant(ButtonVariant::Subtle)
             .size(ControlSize::Sm)
             .on_click(move |_, _, cx| {
                 e_ask.update(cx, |app, cx| app.ask_advisor_about_symbol(&sym, cx));
@@ -914,24 +956,23 @@ fn render_collapsed_inspector_bar(
         .flex_none()
         .bg(colors.surface)
         .border_1()
-        .border_color(colors.border)
-        .rounded(px(8.0))
+        .border_color(colors.border.opacity(0.65))
+        .rounded(px(12.0))
         .px_3()
         .flex()
         .flex_row()
         .justify_between()
         .items_center()
         .gap_2()
-        .child(
+        .child(tabular(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(mono.clone())
                 .text_xs()
                 .text_color(colors.fg_muted)
                 .child(summary),
-        )
+        ))
         .child(
             div()
                 .flex_none()
@@ -944,7 +985,7 @@ fn render_collapsed_inspector_bar(
                     IconButton::new("expand-inspector-btn", IconName::ChevronUp)
                         .variant(ButtonVariant::Ghost)
                         .size(ControlSize::Sm)
-                        .tooltip("기술지표 인스펙터 펼치기")
+                        .tooltip("상세 지표 펼치기")
                         .on_click(move |_, _, cx| {
                             e_expand.update(cx, |app, cx| app.toggle_inspector_collapsed(cx));
                         }),
@@ -956,7 +997,6 @@ fn render_inspector(
     app: &PbaiApp,
     analytics: &pbai_core::PortfolioAnalytics,
     active_symbol: Option<&str>,
-    mono: &gpui::SharedString,
     colors: &Palette,
     entity: Entity<PbaiApp>,
 ) -> impl IntoElement {
@@ -966,9 +1006,9 @@ fn render_inspector(
     let e_ask = entity.clone();
 
     let ask_btn = if let Some(sym) = sym_opt {
-        Button::new("inspector-ask-ai", "AI 어드바이저에 질문")
+        Button::new("inspector-ask-ai", "AI에게 묻기")
             .icon(IconName::Sparkles)
-            .variant(ButtonVariant::Secondary)
+            .variant(ButtonVariant::Subtle)
             .size(ControlSize::Sm)
             .on_click(move |_, _, cx| {
                 e_ask.update(cx, |app, cx| app.ask_advisor_about_symbol(&sym, cx));
@@ -978,57 +1018,33 @@ fn render_inspector(
         div().into_any_element()
     };
 
-    let header = div()
-        .flex_none()
-        .flex()
-        .flex_row()
-        .justify_between()
-        .items_center()
-        .gap_2()
-        .pb_2()
-        .border_b_1()
-        .border_color(colors.border)
-        .child(
-            div().flex_none().child(
-                SegmentedControl::new("inspector-tab-seg", app.inspector_tab.as_str())
-                    .size(ControlSize::Sm)
-                    .segment(InspectorTab::Technicals.as_str(), "기술지표 · 포지션", None)
-                    .segment(
-                        InspectorTab::Classification.as_str(),
-                        "환노출 · IPS 분류",
-                        None,
-                    )
-                    .on_change(move |val, _, cx| {
-                        let tab = if val.as_ref() == InspectorTab::Classification.as_str() {
-                            InspectorTab::Classification
-                        } else {
-                            InspectorTab::Technicals
-                        };
-                        e_tab.update(cx, |app, cx| {
-                            app.inspector_tab = tab;
-                            cx.notify();
-                        });
-                    }),
-            ),
+    let seg = SegmentedControl::new("inspector-tab-seg", app.inspector_tab.as_str())
+        .size(ControlSize::Sm)
+        .segment(InspectorTab::Technicals.as_str(), "보유 · 기술 지표", None)
+        .segment(
+            InspectorTab::Classification.as_str(),
+            "자산 · 환율 구분",
+            None,
         )
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(ask_btn)
-                .child(
-                    IconButton::new("collapse-inspector-btn", IconName::ChevronDown)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm)
-                        .tooltip("인스펙터 접기")
-                        .on_click(move |_, _, cx| {
-                            e_collapse.update(cx, |app, cx| app.toggle_inspector_collapsed(cx));
-                        }),
-                ),
-        );
+        .on_change(move |val, _, cx| {
+            let tab = if val.as_ref() == InspectorTab::Classification.as_str() {
+                InspectorTab::Classification
+            } else {
+                InspectorTab::Technicals
+            };
+            e_tab.update(cx, |app, cx| {
+                app.inspector_tab = tab;
+                cx.notify();
+            });
+        });
+
+    let collapse_btn = IconButton::new("collapse-inspector-btn", IconName::ChevronDown)
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Sm)
+        .tooltip("차트 크게 보기 (상세 접기)")
+        .on_click(move |_, _, cx| {
+            e_collapse.update(cx, |app, cx| app.toggle_inspector_collapsed(cx));
+        });
 
     let holding = active_symbol
         .and_then(|sym| analytics.holdings.iter().find(|h| h.symbol.eq_ignore_ascii_case(sym)));
@@ -1042,7 +1058,7 @@ fn render_inspector(
             .into_any_element(),
         Some(h) => match app.inspector_tab {
             InspectorTab::Technicals => {
-                render_inspector_technicals(app, h, mono, colors).into_any_element()
+                render_inspector_technicals(app, h, colors).into_any_element()
             }
             InspectorTab::Classification => {
                 render_inspector_classification(h, colors, entity).into_any_element()
@@ -1050,25 +1066,19 @@ fn render_inspector(
         },
     };
 
-    div()
+    Panel::new("인스펙터")
         .size_full()
         .min_h_0()
-        .overflow_hidden()
-        .bg(colors.surface)
-        .border_1()
-        .border_color(colors.border)
-        .rounded(px(10.0))
-        .p_3()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(header)
+        .action(seg)
+        .action(ask_btn)
+        .action(collapse_btn)
         .child(
             div()
                 .id("inspector-scroll")
-                .flex_1()
+                .size_full()
                 .min_h_0()
                 .overflow_y_scroll()
+                .p_3()
                 .child(body),
         )
 }
@@ -1076,7 +1086,6 @@ fn render_inspector(
 fn render_inspector_technicals(
     app: &PbaiApp,
     h: &HoldingMetric,
-    mono: &gpui::SharedString,
     colors: &Palette,
 ) -> impl IntoElement {
     let fmt_price = |d: Decimal| match h.currency {
@@ -1091,19 +1100,18 @@ fn render_inspector_technicals(
         .flex_row()
         .flex_wrap()
         .gap_2()
-        .child(stat_tile("현재가", fmt_price(h.last_price), colors.fg, mono, colors))
-        .child(stat_tile("평균매수가", fmt_price(h.avg_purchase_price), colors.fg, mono, colors))
-        .child(stat_tile("보유 수량", h.quantity.to_string(), colors.fg, mono, colors))
-        .child(stat_tile("평가금액", fmt_krw(h.evaluation_krw), colors.fg, mono, colors))
+        .child(stat_tile("현재가", fmt_price(h.last_price), colors.fg, colors))
+        .child(stat_tile("평균단가", fmt_price(h.avg_purchase_price), colors.fg, colors))
+        .child(stat_tile("보유 수량", format!("{}주", h.quantity), colors.fg, colors))
+        .child(stat_tile("평가금액", fmt_krw(h.evaluation_krw), colors.fg, colors))
         .child(stat_tile(
-            "평가손익",
+            "현재 수익",
             format!(
                 "{} ({})",
                 fmt_krw(h.profit_loss_krw),
                 fmt_signed_pct(h.profit_loss_rate_pct)
             ),
             pl_color,
-            mono,
             colors,
         ))
         .child(stat_tile(
@@ -1114,7 +1122,6 @@ fn render_inspector_technicals(
                 fmt_pct(h.track_weight_pct)
             ),
             colors.accent,
-            mono,
             colors,
         ));
 
@@ -1125,11 +1132,11 @@ fn render_inspector_technicals(
                 .rsi14
                 .map(|r| {
                     let zone = if r >= Decimal::from(70) {
-                        "과매수"
+                        "과열"
                     } else if r <= Decimal::from(30) {
-                        "과매도"
+                        "침체"
                     } else {
-                        "중립"
+                        "적정"
                     };
                     format!("{r:.1} ({zone})")
                 })
@@ -1162,7 +1169,7 @@ fn render_inspector_technicals(
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors.fg_muted)
-                                .child(format!("Rust 정량 기술지표 ({}일봉)", tech.bars_count)),
+                                .child(format!("주요 기술 지표 ({}거래일 기준)", tech.bars_count)),
                         )
                         .child(
                             Badge::new(format!(
@@ -1183,40 +1190,35 @@ fn render_inspector_technicals(
                             "최근 종가",
                             fmt_price(tech.last_close),
                             colors.fg,
-                            mono,
                             colors,
                         ))
                         .child(stat_tile(
-                            "MA20",
+                            "20일 평균",
                             tech.ma20
                                 .map(|v| format!("{} ({ma20_gap})", fmt_price(v)))
                                 .unwrap_or_else(|| "-".to_string()),
                             colors.chart[0],
-                            mono,
                             colors,
                         ))
                         .child(stat_tile(
-                            "MA60",
+                            "60일 평균",
                             tech.ma60.map(fmt_price).unwrap_or_else(|| "-".to_string()),
                             colors.chart[1],
-                            mono,
                             colors,
                         ))
-                        .child(stat_tile("RSI(14)", rsi_text, colors.fg, mono, colors))
+                        .child(stat_tile("과열도 (RSI)", rsi_text, colors.fg, colors))
                         .child(stat_tile(
-                            "20일 연환산 변동성",
+                            "연환산 변동성",
                             tech.volatility_20d_pct
                                 .map(fmt_pct)
                                 .unwrap_or_else(|| "-".to_string()),
                             colors.fg,
-                            mono,
                             colors,
                         ))
                         .child(stat_tile(
                             "고점 대비 낙폭",
                             fmt_signed_pct(tech.drawdown_from_high_pct),
                             dd_color,
-                            mono,
                             colors,
                         )),
                 )
@@ -1225,14 +1227,14 @@ fn render_inspector_technicals(
             div()
                 .text_xs()
                 .text_color(colors.fg_muted)
-                .child("일봉 2봉 미만으로 기술지표를 계산할 수 없습니다.")
+                .child("일봉 데이터가 부족해 지표를 계산할 수 없어요.")
                 .into_any_element()
         }
     } else {
         div()
             .text_xs()
             .text_color(colors.fg_muted)
-            .child("일봉 데이터를 불러오면 MA20/60, RSI(14), 20일 변동성, 고점 대비 낙폭이 표시됩니다.")
+            .child("일봉을 불러오면 평균단가, 과열도, 변동성이 자동으로 계산돼요.")
             .into_any_element()
     };
 
@@ -1248,7 +1250,7 @@ fn render_inspector_classification(
     let toggle_label = match h.fx_exposure {
         FxExposure::KrwUnhedgedGlobal => "환헤지(H)로 분류 전환",
         FxExposure::KrwHedgedGlobal => "환노출(UH)로 분류 전환",
-        FxExposure::KrwPure => "국내상장 해외ETF(UH)로 전환",
+        FxExposure::KrwPure => "해외지수(환노출)로 전환",
         FxExposure::UsdDirect => "미국주식 ↔ 미국ETF 전환",
     };
 
@@ -1286,7 +1288,7 @@ fn render_inspector_classification(
                         .text_xs()
                         .text_color(colors.fg_muted)
                         .child(format!(
-                            "자산군: {} · 환노출: {} · 실질 노출 판단에 반영됩니다.",
+                            "자산군: {} · 환율 구분: {} · 전체 환노출 분석에 반영됩니다.",
                             h.asset_class.label(),
                             h.fx_exposure.label()
                         )),
@@ -1295,7 +1297,7 @@ fn render_inspector_classification(
         .child(
             div().flex_none().child(
                 Button::new("inspector-toggle-fx", toggle_label)
-                    .variant(ButtonVariant::Secondary)
+                    .variant(ButtonVariant::Subtle)
                     .size(ControlSize::Sm)
                     .on_click(move |_, _, cx| {
                         entity.update(cx, |app, cx| {
@@ -1306,27 +1308,10 @@ fn render_inspector_classification(
         )
 }
 
-fn toggle_chip(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    Button::new(id, label)
-        .variant(if active {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Secondary
-        })
-        .size(ControlSize::Sm)
-        .on_click(move |_, window, cx| on_click(window, cx))
-}
-
 fn stat_tile(
     label: &'static str,
     val: String,
     val_color: gpui::Hsla,
-    mono: &gpui::SharedString,
     colors: &Palette,
 ) -> impl IntoElement {
     sub_panel(colors)
@@ -1341,13 +1326,12 @@ fn stat_tile(
                 .truncate()
                 .child(label),
         )
-        .child(
+        .child(tabular(
             div()
                 .text_xs()
-                .font_family(mono.clone())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(val_color)
                 .truncate()
                 .child(val),
-        )
+        ))
 }

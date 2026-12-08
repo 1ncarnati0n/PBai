@@ -1,7 +1,10 @@
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant, SegmentedControl},
+    chat::{StreamingMarkdown, ThinkingIndicator},
     data_display::{Badge, Tone},
+    documents::MarkdownRenderer,
     forms::Select,
+    layout::{Card, CardHeader, SimpleGrid},
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{
@@ -14,7 +17,7 @@ use crate::format::{
     action_status_label, fmt_krw, fmt_usd, horizon_tab_label, priority_label,
 };
 use crate::state::PbaiApp;
-use crate::views::{card, effort_choices, model_choices, parse_effort, sub_panel};
+use crate::views::{effort_choices, model_choices, parse_effort, sub_panel};
 
 fn horizon_key(h: StrategyHorizon) -> &'static str {
     match h {
@@ -87,39 +90,31 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
 
     let mut root = div()
         .w_full()
-        .max_w(px(1160.0))
         .flex()
         .flex_col()
         .gap_4()
         .child(
-            card(&colors)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .justify_between()
-                        .items_center()
-                        .gap_2()
-                        .child(tabs)
-                        .child(
-                            div().flex_none().child(
-                                Button::new(
-                                    "run-claude-analysis",
-                                    format!("{} 분석 실행", selected_h.label_ko()),
-                                )
-                                .primary()
-                                .size(ControlSize::Md)
-                                .loading(app.is_analyzing)
-                                .disabled(app.is_analyzing)
-                                .on_click(move |_, _, cx| {
-                                    run_entity.update(cx, |app, cx| {
-                                        app.run_strategy_analysis(selected_h, cx);
-                                    });
-                                }),
-                            ),
+            Card::new()
+                .header(
+                    CardHeader::new("투자 지평 · 모델 설정")
+                        .description(context_line)
+                        .action(
+                            Button::new(
+                                "run-claude-analysis",
+                                format!("{} 분석 실행", selected_h.label_ko()),
+                            )
+                            .primary()
+                            .size(ControlSize::Md)
+                            .loading(app.is_analyzing)
+                            .disabled(app.is_analyzing)
+                            .on_click(move |_, _, cx| {
+                                run_entity.update(cx, |app, cx| {
+                                    app.run_strategy_analysis(selected_h, cx);
+                                });
+                            }),
                         ),
                 )
+                .child(tabs)
                 .child(
                     div()
                         .flex()
@@ -202,12 +197,6 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                                 .tone(Tone::Accent),
                             ),
                         ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(colors.fg_muted)
-                        .child(context_line),
                 ),
         );
 
@@ -215,151 +204,113 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
         || (!app.streaming_text.is_empty()
             && app.reports_by_horizon.get(&selected_h).is_none())
     {
+        let stream_body = if app.streaming_text.is_empty() {
+            ThinkingIndicator::new("strategy-thinking")
+                .label("전략 리포트 생성 중...")
+                .into_any_element()
+        } else {
+            StreamingMarkdown::new("strategy-stream-md", app.streaming_text.clone(), true)
+                .into_any_element()
+        };
+
         root = root.child(
-            card(&colors)
-                .border_color(colors.info)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.info)
-                                .child("Claude 실시간 스트리밍 출력"),
-                        )
-                        .child(Badge::new("SSE Streaming").tone(Tone::Info).dot()),
+            Card::new()
+                .header(
+                    CardHeader::new("Claude 실시간 스트리밍 출력")
+                        .action(Badge::new("SSE Streaming").tone(Tone::Info).dot()),
                 )
                 .child(
                     div()
                         .id("strategy-stream-scroll")
-                        .max_h(px(260.0))
+                        .max_h(px(300.0))
                         .overflow_y_scroll()
-                        .text_xs()
-                        .text_color(colors.fg)
                         .p_3()
                         .rounded(px(6.0))
                         .bg(colors.sunken)
                         .border_1()
                         .border_color(colors.border)
-                        .child(if app.streaming_text.is_empty() {
-                            "응답 대기 중...".to_string()
-                        } else {
-                            app.streaming_text.clone()
-                        }),
+                        .child(stream_body),
                 ),
         );
     }
 
     if let Some(rep) = app.reports_by_horizon.get(&selected_h) {
-        root = root
-            .child(
-                card(&colors)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .justify_between()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_base()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(colors.fg)
-                                    .child(format!(
-                                        "{} 리포트 ({})",
-                                        rep.horizon.label_ko(),
-                                        rep.period_key
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .flex_row()
-                                    .gap_2()
-                                    .child(Badge::new(rep.model_used.clone()).tone(Tone::Neutral))
-                                    .child(
-                                        Badge::new(format!(
-                                            "tokens {}/{}",
-                                            rep.input_tokens, rep.output_tokens
-                                        ))
-                                        .tone(Tone::Info),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors.fg)
-                            .child(rep.summary.clone()),
-                    )
-                    .child(section_block(
-                        "통합 포트폴리오 & 리스크 분석",
-                        &rep.integrated_analysis,
-                        &colors,
+        let rep_id = format!("{}-{}", horizon_key(selected_h), rep.period_key);
+        root = root.child(
+            Card::new()
+                .header(
+                    CardHeader::new(format!(
+                        "{} 리포트 ({})",
+                        rep.horizon.label_ko(),
+                        rep.period_key
                     ))
-                    .child(
+                    .description(rep.summary.clone())
+                    .action(
                         div()
                             .flex()
                             .flex_row()
-                            .gap_3()
+                            .gap_2()
+                            .child(Badge::new(rep.model_used.clone()).tone(Tone::Neutral))
                             .child(
-                                div().flex_1().min_w_0().child(section_block(
-                                    "Track A (원화/국내상장 해외ETF)",
-                                    &rep.track_a_analysis,
-                                    &colors,
-                                )),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(section_block(
-                                    "Track B (미국달러 직접투자)",
-                                    &rep.track_b_analysis,
-                                    &colors,
-                                )),
+                                Badge::new(format!(
+                                    "tokens {}/{}",
+                                    rep.input_tokens, rep.output_tokens
+                                ))
+                                .tone(Tone::Info),
                             ),
-                    )
-                    .child(section_block(
-                        "환율 · 신규 자금 배분 가이드",
-                        &rep.fx_guidance,
-                        &colors,
-                    )),
-            );
+                    ),
+                )
+                .child(section_block(
+                    format!("{rep_id}-integrated"),
+                    "통합 포트폴리오 & 리스크 분석",
+                    &rep.integrated_analysis,
+                    &colors,
+                ))
+                .child(
+                    SimpleGrid::new("strategy-track-grid", px(420.0), px(12.0))
+                        .w_full()
+                        .child(section_block(
+                            format!("{rep_id}-track-a"),
+                            "Track A (원화/국내상장 해외ETF)",
+                            &rep.track_a_analysis,
+                            &colors,
+                        ))
+                        .child(section_block(
+                            format!("{rep_id}-track-b"),
+                            "Track B (미국달러 직접투자)",
+                            &rep.track_b_analysis,
+                            &colors,
+                        )),
+                )
+                .child(section_block(
+                    format!("{rep_id}-fx"),
+                    "환율 · 신규 자금 배분 가이드",
+                    &rep.fx_guidance,
+                    &colors,
+                )),
+        );
 
         if !rep.risk_alerts.is_empty() {
-            let mut alerts = card(&colors)
-                .border_color(colors.warning)
-                .bg(colors.warning_subtle)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.warning)
-                        .child("AI 리스크 경고"),
+            let mut alerts_card = Card::new()
+                .header(
+                    CardHeader::new("AI 리스크 경고")
+                        .action(Badge::new(format!("{}건", rep.risk_alerts.len())).tone(Tone::Warning)),
                 );
             for item in &rep.risk_alerts {
-                alerts =
-                    alerts.child(div().text_sm().text_color(colors.fg).child(format!("• {item}")));
+                alerts_card = alerts_card.child(
+                    div()
+                        .text_sm()
+                        .text_color(colors.fg)
+                        .child(format!("• {item}")),
+                );
             }
-            root = root.child(alerts);
+            root = root.child(alerts_card);
         }
     } else if !app.is_analyzing {
         root = root.child(
-            card(&colors).child(
-                div()
-                    .text_sm()
-                    .text_color(colors.fg_muted)
-                    .child(format!(
-                        "저장된 {} 리포트가 아직 없습니다. 상단 버튼을 눌러 분석을 생성하세요.",
-                        selected_h.label_ko()
-                    )),
+            Card::new().header(
+                CardHeader::new(format!("저장된 {} 리포트 없음", selected_h.label_ko()))
+                    .description("상단 [분석 실행] 버튼을 눌러 AI 전략 리포트를 생성하세요."),
             ),
         );
     }
@@ -371,25 +322,13 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
         .cloned()
         .collect();
 
-    let mut checklist = card(&colors).child(
-        div()
-            .flex()
-            .flex_row()
-            .justify_between()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors.fg)
-                    .child(format!(
-                        "{} 직접 매매 체크리스트 ({}건)",
-                        selected_h.label_ko(),
-                        horizon_actions.len()
-                    )),
-            )
-            .child(Badge::new("Read-Only 자문").tone(Tone::Neutral)),
+    let mut checklist = Card::new().header(
+        CardHeader::new(format!(
+            "{} 직접 매매 체크리스트 ({}건)",
+            selected_h.label_ko(),
+            horizon_actions.len()
+        ))
+        .action(Badge::new("Read-Only 자문").tone(Tone::Neutral)),
     );
 
     if horizon_actions.is_empty() {
@@ -506,13 +445,7 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
     root = root.child(checklist);
 
     if !app.report_history.is_empty() {
-        let mut hist_card = card(&colors).child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colors.fg)
-                .child("최근 전략 히스토리"),
-        );
+        let mut hist_card = Card::new().header(CardHeader::new("최근 전략 히스토리"));
         for item in app.report_history.iter().take(6) {
             hist_card = hist_card.child(
                 sub_panel(&colors)
@@ -551,10 +484,12 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
 }
 
 fn section_block(
+    id: String,
     title: &'static str,
     body: &str,
     colors: &ely_gpui_component::theme::Palette,
 ) -> impl IntoElement {
+    let md_source = if body.trim().is_empty() { "-" } else { body }.to_string();
     sub_panel(colors)
         .child(
             div()
@@ -563,10 +498,5 @@ fn section_block(
                 .text_color(colors.fg_muted)
                 .child(title),
         )
-        .child(
-            div()
-                .text_sm()
-                .text_color(colors.fg)
-                .child(if body.trim().is_empty() { "-" } else { body }.to_string()),
-        )
+        .child(MarkdownRenderer::new(id, md_source))
 }
