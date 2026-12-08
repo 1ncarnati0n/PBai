@@ -1,14 +1,14 @@
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
-    forms::Input,
+    forms::{Input, Select},
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pbai_core::AgentRole;
 
 use crate::state::PbaiApp;
-use crate::views::card;
+use crate::views::{card, model_choices};
 
 const PRESET_QUESTIONS: &[(&str, &str)] = &[
     (
@@ -121,6 +121,7 @@ pub fn render_advisor(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoElem
 
     let advisor_profile = app.agent_policy.profile_for(AgentRole::AdvisorChat);
     let send_entity = entity.clone();
+    let model_entity = entity.clone();
     div()
         .flex()
         .flex_col()
@@ -144,14 +145,30 @@ pub fn render_advisor(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoElem
                             div()
                                 .flex()
                                 .flex_row()
+                                .items_center()
                                 .gap_2()
                                 .child(
-                                    Badge::new(format!(
-                                        "{} ({})",
-                                        advisor_profile.model_id,
-                                        advisor_profile.effort.as_str()
-                                    ))
-                                    .tone(Tone::Info),
+                                    div().w(px(250.0)).child(
+                                        Select::new(
+                                            "advisor-model-select",
+                                            model_choices(
+                                                &app.available_models,
+                                                &advisor_profile.model_id,
+                                            ),
+                                        )
+                                        .selected(advisor_profile.model_id.clone())
+                                        .size(ControlSize::Sm)
+                                        .on_change(move |val, _, cx| {
+                                            let next = val.to_string();
+                                            model_entity.update(cx, |app, cx| {
+                                                app.set_agent_model(
+                                                    AgentRole::AdvisorChat,
+                                                    next.clone(),
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                    ),
                                 )
                                 .child(Badge::new("Read-Only 자문").tone(Tone::Neutral)),
                         ),

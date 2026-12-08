@@ -23,7 +23,8 @@ use tracing::warn;
 use uuid::Uuid;
 
 pub use dto::{
-    AccountInfo, ApiEnvelope, BuyingPowerDto, CandleDto, HoldingItemDto, HoldingsResponse,
+    AccountInfo, ApiEnvelope, BuyingPowerDto, CandleDto, CandlePageDto, CurrencySplitAmount,
+    ExchangeRateDto, HoldingItemDto, HoldingsResponse, ItemMarketValue, ItemProfitLoss,
     TokenResponse,
 };
 
@@ -309,7 +310,11 @@ impl TossDataProvider for LiveTossClient {
 
     async fn get_exchange_rate_usd_krw(&self) -> Result<Decimal, TossError> {
         match self
-            .get_json_with_retry("/api/v1/exchange-rate", None, &[])
+            .get_json_with_retry(
+                "/api/v1/exchange-rate",
+                None,
+                &[("baseCurrency", "USD"), ("quoteCurrency", "KRW")],
+            )
             .await
         {
             Ok(val) => {
@@ -334,25 +339,22 @@ impl TossDataProvider for LiveTossClient {
     }
 
     async fn get_candles(&self, symbol: &str, count: usize) -> Result<Vec<CandleDto>, TossError> {
-        let count_str = count.to_string();
+        let count_str = count.clamp(1, 200).to_string();
         let val = self
             .get_json_with_retry(
                 "/api/v1/candles",
                 None,
-                &[("symbol", symbol), ("count", &count_str)],
+                &[
+                    ("symbol", symbol),
+                    ("interval", "1d"),
+                    ("count", &count_str),
+                ],
             )
             .await?;
 
-        if let Ok(env) = serde_json::from_value::<ApiEnvelope<Vec<CandleDto>>>(val.clone()) {
-            return Ok(env.result);
-        }
-        #[derive(serde::Deserialize)]
-        struct ItemsWrap {
-            items: Vec<CandleDto>,
-        }
-        let env: ApiEnvelope<ItemsWrap> = serde_json::from_value(val)
+        let env: ApiEnvelope<CandlePageDto> = serde_json::from_value(val)
             .map_err(|e| TossError::Parse(format!("candles: {e}")))?;
-        Ok(env.result.items)
+        Ok(env.result.candles)
     }
 }
 
@@ -363,7 +365,10 @@ fn map_holding_dto(
     let currency = item.resolved_currency();
     let (track, asset_class, fx_exposure) =
         classify_holding(&item.symbol, &item.name, currency, overrides);
-    let purchase_amount = item.quantity * item.average_purchase_price;
+    let purchase_amount = item
+        .market_value
+        .purchase_amount
+        .unwrap_or_else(|| item.quantity * item.average_purchase_price);
 
     Holding {
         symbol: item.symbol,
@@ -375,10 +380,11 @@ fn map_holding_dto(
         quantity: item.quantity,
         avg_purchase_price: item.average_purchase_price,
         last_price: item.last_price,
-        evaluation_amount: item.evaluation_amount,
+        evaluation_amount: item.market_value.amount,
         purchase_amount,
-        profit_loss: item.profit_loss,
-        profit_loss_rate: item.profit_loss_rate,
+        profit_loss: item.profit_loss.amount,
+        // Toss Open API returns `rate` as a decimal fraction (e.g. 0.1077 -> 10.77%).
+        profit_loss_rate: item.profit_loss.rate * dec!(100),
     }
 }
 
@@ -424,103 +430,45 @@ impl TossDataProvider for MockTossClient {
         &self,
         overrides: &[AssetClassificationOverride],
     ) -> Result<PortfolioSnapshot, TossError> {
+        let mk = |symbol: &str,
+                  name: &str,
+                  country: &str,
+                  currency: &str,
+                  qty: Decimal,
+                  avg: Decimal,
+                  last: Decimal,
+                  eval: Decimal,
+                  pl: Decimal,
+                  rate_pct: Decimal| HoldingItemDto {
+            symbol: symbol.to_string(),
+            name: name.to_string(),
+            market_country: Some(country.to_string()),
+            currency: Some(currency.to_string()),
+            quantity: qty,
+            average_purchase_price: avg,
+            last_price: last,
+            market_value: ItemMarketValue {
+                purchase_amount: Some(qty * avg),
+                amount: eval,
+                amount_after_cost: None,
+            },
+            profit_loss: ItemProfitLoss {
+                amount: pl,
+                amount_after_cost: None,
+                rate: rate_pct / dec!(100),
+                rate_after_cost: None,
+            },
+        };
+
         let raw_items = vec![
-            HoldingItemDto {
-                symbol: "005930".to_string(),
-                name: "삼성전자".to_string(),
-                quantity: dec!(45),
-                average_purchase_price: dec!(68000),
-                last_price: dec!(73500),
-                evaluation_amount: dec!(3307500),
-                profit_loss: dec!(247500),
-                profit_loss_rate: dec!(8.09),
-                currency: Some("KRW".to_string()),
-                market: Some("KRX".to_string()),
-            },
-            HoldingItemDto {
-                symbol: "000660".to_string(),
-                name: "SK하이닉스".to_string(),
-                quantity: dec!(12),
-                average_purchase_price: dec!(175000),
-                last_price: dec!(198000),
-                evaluation_amount: dec!(2376000),
-                profit_loss: dec!(276000),
-                profit_loss_rate: dec!(13.14),
-                currency: Some("KRW".to_string()),
-                market: Some("KRX".to_string()),
-            },
-            HoldingItemDto {
-                symbol: "360750".to_string(),
-                name: "TIGER 미국S&P500".to_string(),
-                quantity: dec!(320),
-                average_purchase_price: dec!(18200),
-                last_price: dec!(20650),
-                evaluation_amount: dec!(6608000),
-                profit_loss: dec!(784000),
-                profit_loss_rate: dec!(13.46),
-                currency: Some("KRW".to_string()),
-                market: Some("KRX".to_string()),
-            },
-            HoldingItemDto {
-                symbol: "379810".to_string(),
-                name: "KODEX 미국나스닥100(H)".to_string(),
-                quantity: dec!(140),
-                average_purchase_price: dec!(14900),
-                last_price: dec!(16100),
-                evaluation_amount: dec!(2254000),
-                profit_loss: dec!(168000),
-                profit_loss_rate: dec!(8.05),
-                currency: Some("KRW".to_string()),
-                market: Some("KRX".to_string()),
-            },
-            HoldingItemDto {
-                symbol: "VOO".to_string(),
-                name: "Vanguard S&P 500 ETF".to_string(),
-                quantity: dec!(10),
-                average_purchase_price: dec!(480.00),
-                last_price: dec!(542.50),
-                evaluation_amount: dec!(5425.00),
-                profit_loss: dec!(625.00),
-                profit_loss_rate: dec!(13.02),
-                currency: Some("USD".to_string()),
-                market: Some("NYSE".to_string()),
-            },
-            HoldingItemDto {
-                symbol: "QQQM".to_string(),
-                name: "Invesco NASDAQ 100 ETF".to_string(),
-                quantity: dec!(14),
-                average_purchase_price: dec!(192.00),
-                last_price: dec!(214.00),
-                evaluation_amount: dec!(2996.00),
-                profit_loss: dec!(308.00),
-                profit_loss_rate: dec!(11.46),
-                currency: Some("USD".to_string()),
-                market: Some("NASDAQ".to_string()),
-            },
-            HoldingItemDto {
-                symbol: "NVDA".to_string(),
-                name: "NVIDIA Corporation".to_string(),
-                quantity: dec!(18),
-                average_purchase_price: dec!(118.00),
-                last_price: dec!(139.50),
-                evaluation_amount: dec!(2511.00),
-                profit_loss: dec!(387.00),
-                profit_loss_rate: dec!(18.22),
-                currency: Some("USD".to_string()),
-                market: Some("NASDAQ".to_string()),
-            },
-            HoldingItemDto {
-                symbol: "MSFT".to_string(),
-                name: "Microsoft Corporation".to_string(),
-                quantity: dec!(4),
-                average_purchase_price: dec!(410.00),
-                last_price: dec!(438.00),
-                evaluation_amount: dec!(1752.00),
-                profit_loss: dec!(112.00),
-                profit_loss_rate: dec!(6.83),
-                currency: Some("USD".to_string()),
-                market: Some("NASDAQ".to_string()),
-            },
+            mk("005930", "삼성전자", "KR", "KRW", dec!(45), dec!(68000), dec!(73500), dec!(3307500), dec!(247500), dec!(8.09)),
+            mk("000660", "SK하이닉스", "KR", "KRW", dec!(12), dec!(175000), dec!(198000), dec!(2376000), dec!(276000), dec!(13.14)),
+            mk("360750", "TIGER 미국S&P500", "KR", "KRW", dec!(320), dec!(18200), dec!(20650), dec!(6608000), dec!(784000), dec!(13.46)),
+            mk("379810", "KODEX 미국나스닥100(H)", "KR", "KRW", dec!(140), dec!(14900), dec!(16100), dec!(2254000), dec!(168000), dec!(8.05)),
+            mk("VOO", "Vanguard S&P 500 ETF", "US", "USD", dec!(10), dec!(480.00), dec!(542.50), dec!(5425.00), dec!(625.00), dec!(13.02)),
+            mk("QQQM", "Invesco NASDAQ 100 ETF", "US", "USD", dec!(14), dec!(192.00), dec!(214.00), dec!(2996.00), dec!(308.00), dec!(11.46)),
+            mk("NVDA", "NVIDIA Corporation", "US", "USD", dec!(18), dec!(118.00), dec!(139.50), dec!(2511.00), dec!(387.00), dec!(18.22)),
+            mk("MSFT", "Microsoft Corporation", "US", "USD", dec!(4), dec!(410.00), dec!(438.00), dec!(1752.00), dec!(112.00), dec!(6.83)),
         ];
 
         let holdings = raw_items
@@ -552,8 +500,59 @@ impl TossDataProvider for MockTossClient {
         Ok(self.fx_usd_krw)
     }
 
-    async fn get_candles(&self, _symbol: &str, _count: usize) -> Result<Vec<CandleDto>, TossError> {
-        Ok(vec![])
+    async fn get_candles(&self, symbol: &str, count: usize) -> Result<Vec<CandleDto>, TossError> {
+        let total = count.clamp(1, 180);
+        let seed: u64 = symbol
+            .bytes()
+            .fold(17_u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
+        let is_kr = symbol.len() == 6 && symbol.chars().all(|c| c.is_ascii_digit());
+        let base_price = if is_kr { 70_000.0 } else { 220.0 };
+        let currency = if is_kr { "KRW" } else { "USD" };
+
+        let mut price = base_price * (0.85 + ((seed % 30) as f64) / 100.0);
+        let mut oldest_first = Vec::with_capacity(total);
+        let start_day = Utc::now() - ChronoDuration::days(total as i64 + 5);
+
+        for i in 0..total {
+            let phase = ((i as f64) * 0.25 + (seed % 19) as f64).sin();
+            let drift = 0.0012 + phase * 0.018;
+            let open = price;
+            let close = (open * (1.0 + drift)).max(1.0);
+            let wick = open * (0.006 + (((i as u64 + seed) % 7) as f64) * 0.002);
+            let high = open.max(close) + wick;
+            let low = (open.min(close) - wick).max(0.5);
+            let vol = (120_000 + ((seed + i as u64 * 173) % 450_000)) as i64;
+
+            let dt = start_day + ChronoDuration::days(i as i64);
+            let round = |v: f64| -> Decimal {
+                let d = Decimal::from_f64_retain(v).unwrap_or(dec!(100));
+                if is_kr {
+                    d.round_dp(0)
+                } else {
+                    d.round_dp(2)
+                }
+            };
+
+            let o = round(open);
+            let c = round(close);
+            let h = round(high).max(o.max(c));
+            let l = round(low).min(o.min(c));
+
+            oldest_first.push(CandleDto {
+                timestamp: dt.format("%Y-%m-%dT00:00:00+09:00").to_string(),
+                open_price: o,
+                high_price: h,
+                low_price: l,
+                close_price: c,
+                volume: Some(Decimal::from(vol)),
+                currency: Some(currency.to_string()),
+            });
+            price = close;
+        }
+
+        // Toss Open API returns newest-first descending candles.
+        oldest_first.reverse();
+        Ok(oldest_first)
     }
 }
 
@@ -583,5 +582,12 @@ mod tests {
             .holdings
             .iter()
             .any(|h| h.track == Track::UsdDirectTrack && h.asset_class == AssetClass::UsEtf));
+
+        let candles = client.get_candles("005930", 60).await.expect("mock candles");
+        assert_eq!(candles.len(), 60);
+        for c in &candles {
+            assert!(c.high_price >= c.open_price.max(c.close_price));
+            assert!(c.low_price <= c.open_price.min(c.close_price));
+        }
     }
 }

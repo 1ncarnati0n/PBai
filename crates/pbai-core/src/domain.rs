@@ -967,6 +967,159 @@ impl AgentRoutingPolicy {
     }
 }
 
+/// Application light/dark/system theme preference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    #[default]
+    Light,
+    System,
+    Dark,
+}
+
+impl ThemePreference {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ThemePreference::Light => "light",
+            ThemePreference::System => "system",
+            ThemePreference::Dark => "dark",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "system" => ThemePreference::System,
+            "dark" => ThemePreference::Dark,
+            _ => ThemePreference::Light,
+        }
+    }
+
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            ThemePreference::Light => "라이트",
+            ThemePreference::System => "시스템",
+            ThemePreference::Dark => "다크",
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            ThemePreference::Light => ThemePreference::System,
+            ThemePreference::System => ThemePreference::Dark,
+            ThemePreference::Dark => ThemePreference::Light,
+        }
+    }
+}
+
+/// Up/down semantic colors across charts, KPIs, and position tables.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarketColorMode {
+    #[default]
+    Korea,
+    Global,
+}
+
+impl MarketColorMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MarketColorMode::Korea => "korea",
+            MarketColorMode::Global => "global",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "global" => MarketColorMode::Global,
+            _ => MarketColorMode::Korea,
+        }
+    }
+
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            MarketColorMode::Korea => "한국식 (상승 빨강 · 하락 파랑)",
+            MarketColorMode::Global => "글로벌 (상승 초록 · 하락 빨강)",
+        }
+    }
+
+    pub fn short_label_ko(&self) -> &'static str {
+        match self {
+            MarketColorMode::Korea => "한국식",
+            MarketColorMode::Global => "글로벌",
+        }
+    }
+
+    pub fn is_red_up(&self) -> bool {
+        matches!(self, MarketColorMode::Korea)
+    }
+}
+
+/// Workspace visual density for tables, charts, and controls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+impl UiDensity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            UiDensity::Compact => "compact",
+            UiDensity::Standard => "standard",
+            UiDensity::Comfortable => "comfortable",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "compact" => UiDensity::Compact,
+            "comfortable" => UiDensity::Comfortable,
+            _ => UiDensity::Standard,
+        }
+    }
+
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            UiDensity::Compact => "컴팩트",
+            UiDensity::Standard => "표준",
+            UiDensity::Comfortable => "여유",
+        }
+    }
+}
+
+/// Persisted UI/UX theme, market color, density, and shell layout preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiPreferences {
+    #[serde(default)]
+    pub theme: ThemePreference,
+    #[serde(default)]
+    pub market_color: MarketColorMode,
+    #[serde(default)]
+    pub density: UiDensity,
+    #[serde(default)]
+    pub high_contrast: bool,
+    #[serde(default)]
+    pub color_blind_safe: bool,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::Light,
+            market_color: MarketColorMode::Korea,
+            density: UiDensity::Standard,
+            high_contrast: false,
+            color_blind_safe: false,
+            sidebar_collapsed: false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1045,5 +1198,30 @@ mod tests {
         assert!(policy
             .try_set_profile_model(AgentRole::ClassifierSummarizer, "gpt-6-luna".to_string())
             .is_ok());
+    }
+
+    #[test]
+    fn ui_preferences_default_and_conversions() {
+        let def = UiPreferences::default();
+        assert_eq!(def.theme, ThemePreference::Light);
+        assert_eq!(def.market_color, MarketColorMode::Korea);
+        assert_eq!(def.density, UiDensity::Standard);
+        assert!(def.market_color.is_red_up());
+        assert!(!MarketColorMode::Global.is_red_up());
+
+        assert_eq!(ThemePreference::Light.next(), ThemePreference::System);
+        assert_eq!(ThemePreference::System.next(), ThemePreference::Dark);
+        assert_eq!(ThemePreference::Dark.next(), ThemePreference::Light);
+
+        assert_eq!(ThemePreference::from_str_lossy("system"), ThemePreference::System);
+        assert_eq!(ThemePreference::from_str_lossy("DARK"), ThemePreference::Dark);
+        assert_eq!(ThemePreference::from_str_lossy("unknown"), ThemePreference::Light);
+
+        assert_eq!(MarketColorMode::from_str_lossy("global"), MarketColorMode::Global);
+        assert_eq!(MarketColorMode::from_str_lossy("korea"), MarketColorMode::Korea);
+
+        assert_eq!(UiDensity::from_str_lossy("compact"), UiDensity::Compact);
+        assert_eq!(UiDensity::from_str_lossy("comfortable"), UiDensity::Comfortable);
+        assert_eq!(UiDensity::from_str_lossy("other"), UiDensity::Standard);
     }
 }

@@ -5,9 +5,9 @@ use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use pbai_claude::{AnalysisContext, ClaudeClient, OpenAiSubagentClient};
 use pbai_core::{
-    compute_analytics, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AppConfig,
-    EffortLevel, PipelineKind, PortfolioAnalytics, ProcessTracker, ProgressHook, ProgressSnapshot,
-    StrategyHorizon, StrategyReport,
+    compute_analytics, compute_technicals, ActionStatus, AgentPreset, AgentRole,
+    AgentRoutingPolicy, AppConfig, EffortLevel, OhlcBar, PipelineKind, PortfolioAnalytics,
+    ProcessTracker, ProgressHook, ProgressSnapshot, StrategyHorizon, StrategyReport,
 };
 use pbai_storage::Storage;
 use pbai_toss::{LiveTossClient, MockTossClient, TossDataProvider};
@@ -77,6 +77,14 @@ enum Commands {
     Agents {
         #[command(subcommand)]
         sub: AgentCommands,
+    },
+    /// 특정 종목의 일봉 캔들 및 Rust 정량 기술지표(MA20/60, RSI14, 변동성, MDD)를 조회합니다.
+    Candles {
+        symbol: String,
+        #[arg(long, default_value_t = 60)]
+        count: usize,
+        #[arg(long)]
+        mock: bool,
     },
 }
 
@@ -244,6 +252,11 @@ async fn main() -> Result<()> {
                 effort,
             } => cmd_agents_set(&cfg, role.into(), model_id, effort.map(Into::into))?,
         },
+        Commands::Candles {
+            symbol,
+            count,
+            mock,
+        } => cmd_candles(&cfg, &symbol, count, mock).await?,
     }
 
     Ok(())
@@ -738,6 +751,55 @@ fn cmd_agents_set(
         updated.model_id,
         updated.effort.as_str()
     );
+    Ok(())
+}
+
+async fn cmd_candles(cfg: &AppConfig, symbol: &str, count: usize, mock: bool) -> Result<()> {
+    let provider = make_provider(cfg, mock)?;
+    let mut dtos = provider.get_candles(symbol, count).await?;
+    dtos.reverse();
+    let bars: Vec<OhlcBar> = dtos
+        .iter()
+        .map(|d| OhlcBar {
+            timestamp: d.timestamp.clone(),
+            open: d.open_price,
+            high: d.high_price,
+            low: d.low_price,
+            close: d.close_price,
+            volume: d.volume.unwrap_or(Decimal::ZERO),
+        })
+        .collect();
+
+    println!(
+        "=== {} 일봉 캔들 ({}건, {}) ===",
+        symbol,
+        bars.len(),
+        if mock { "MOCK" } else { "LIVE" }
+    );
+    if let Some(tech) = compute_technicals(symbol, &bars) {
+        println!(
+            "- 최근 종가: {} | MA20: {} | MA60: {} | RSI(14): {} | 20일 변동성: {}% | 기간 고점 대비 낙폭: {}%",
+            tech.last_close,
+            tech.ma20.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+            tech.ma60.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+            tech.rsi14.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+            tech.volatility_20d_pct
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "-".into()),
+            tech.drawdown_from_high_pct
+        );
+    }
+    for bar in bars.iter().rev().take(5) {
+        println!(
+            "  {} | O={} H={} L={} C={} V={}",
+            &bar.timestamp[..10.min(bar.timestamp.len())],
+            bar.open,
+            bar.high,
+            bar.low,
+            bar.close,
+            bar.volume
+        );
+    }
     Ok(())
 }
 

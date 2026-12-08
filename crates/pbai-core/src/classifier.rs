@@ -38,12 +38,18 @@ const KR_GLOBAL_ETF_KEYWORDS: &[&str] = &[
     "SCHD",
     "MSCI",
     "금현물",
+    "금선물",
+    "은선물",
+    "구리선물",
     "원유",
+    "원자재",
 ];
 
 const US_ETF_TICKERS: &[&str] = &[
     "VOO", "SPY", "IVV", "QQQ", "QQQM", "SCHD", "VTI", "VT", "VXUS", "TLT", "SGOV", "BIL",
-    "SHY", "IEF", "JEPI", "JEPQ", "SOXX", "SMH", "XLK", "XLV", "XLF", "GLD", "IAU", "IBIT",
+    "SHY", "IEF", "JEPI", "JEPQ", "SOXX", "SMH", "XLK", "XLV", "XLF", "GLD", "IAU", "SLV",
+    "AGQ", "IBIT", "FBTC", "ETHA", "BITO", "BITX", "ETHU", "RGTU", "BMNU", "TQQQ", "SQQQ",
+    "SOXL", "SOXS", "TSLL", "NVDL", "MSTY", "CONY", "ULTY",
 ];
 
 /// Classifies a holding into Track A vs Track B, AssetClass, and effective FxExposure.
@@ -136,6 +142,14 @@ mod tests {
                 FxExposure::KrwHedgedGlobal
             )
         );
+        assert_eq!(
+            classify_holding("144600", "KODEX 은선물(H)", Currency::Krw, &[]),
+            (
+                Track::KrwTrack,
+                AssetClass::KrListedGlobalEtf,
+                FxExposure::KrwHedgedGlobal
+            )
+        );
     }
 
     #[test]
@@ -150,6 +164,22 @@ mod tests {
         );
         assert_eq!(
             classify_holding("VOO", "Vanguard S&P 500", Currency::Usd, &[]),
+            (
+                Track::UsdDirectTrack,
+                AssetClass::UsEtf,
+                FxExposure::UsdDirect
+            )
+        );
+        assert_eq!(
+            classify_holding("AGQ", "AGQ", Currency::Usd, &[]),
+            (
+                Track::UsdDirectTrack,
+                AssetClass::UsEtf,
+                FxExposure::UsdDirect
+            )
+        );
+        assert_eq!(
+            classify_holding("BITX", "BITX", Currency::Usd, &[]),
             (
                 Track::UsdDirectTrack,
                 AssetClass::UsEtf,

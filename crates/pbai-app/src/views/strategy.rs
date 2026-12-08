@@ -1,6 +1,7 @@
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
+    forms::Select,
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
@@ -10,7 +11,7 @@ use crate::format::{
     action_status_label, fmt_krw, fmt_usd, horizon_tab_label, priority_label,
 };
 use crate::state::PbaiApp;
-use crate::views::card;
+use crate::views::{card, effort_choices, model_choices, parse_effort};
 
 const HORIZONS: [StrategyHorizon; 4] = [
     StrategyHorizon::Daily,
@@ -64,7 +65,11 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
     let selected_h = app.selected_horizon;
     let active_role = AgentRole::from_horizon(selected_h);
     let active_profile = app.agent_policy.profile_for(active_role);
+    let subagent_profile = app.agent_policy.profile_for(AgentRole::ClassifierSummarizer);
     let run_entity = entity.clone();
+    let model_entity = entity.clone();
+    let effort_entity = entity.clone();
+    let refresh_models_entity = entity.clone();
 
     let mut root = div()
         .flex()
@@ -80,35 +85,94 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                         .items_center()
                         .child(tabs)
                         .child(
+                            Button::new(
+                                "run-claude-analysis",
+                                format!("{} 분석 실행", selected_h.label_ko()),
+                            )
+                            .primary()
+                            .size(ControlSize::Md)
+                            .loading(app.is_analyzing)
+                            .disabled(app.is_analyzing)
+                            .on_click(move |_, _, cx| {
+                                run_entity.update(cx, |app, cx| {
+                                    app.run_strategy_analysis(selected_h, cx);
+                                });
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .child(
                             div()
                                 .flex()
                                 .flex_row()
                                 .items_center()
                                 .gap_2()
                                 .child(
-                                    Badge::new(format!(
-                                        "{} · {} ({})",
-                                        active_role.label_ko(),
-                                        active_profile.model_id,
-                                        active_profile.effort.as_str()
-                                    ))
-                                    .tone(Tone::Info),
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(colors.fg_muted)
+                                        .child(format!("{} 모델:", active_role.label_ko())),
                                 )
                                 .child(
-                                    Button::new(
-                                        "run-claude-analysis",
-                                        format!("{} 분석 실행", selected_h.label_ko()),
-                                    )
-                                    .primary()
-                                    .size(ControlSize::Md)
-                                    .loading(app.is_analyzing)
-                                    .disabled(app.is_analyzing)
-                                    .on_click(move |_, _, cx| {
-                                        run_entity.update(cx, |app, cx| {
-                                            app.run_strategy_analysis(selected_h, cx);
-                                        });
-                                    }),
+                                    div().w(px(260.0)).child(
+                                        Select::new(
+                                            ("strategy-model-select", selected_h as usize),
+                                            model_choices(
+                                                &app.available_models,
+                                                &active_profile.model_id,
+                                            ),
+                                        )
+                                        .selected(active_profile.model_id.clone())
+                                        .size(ControlSize::Sm)
+                                        .on_change(move |val, _, cx| {
+                                            let next = val.to_string();
+                                            model_entity.update(cx, |app, cx| {
+                                                app.set_agent_model(active_role, next.clone(), cx);
+                                            });
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    div().w(px(145.0)).child(
+                                        Select::new(
+                                            ("strategy-effort-select", selected_h as usize),
+                                            effort_choices(),
+                                        )
+                                        .selected(active_profile.effort.as_str())
+                                        .size(ControlSize::Sm)
+                                        .on_change(move |val, _, cx| {
+                                            let next = parse_effort(val.as_ref());
+                                            effort_entity.update(cx, |app, cx| {
+                                                app.set_agent_effort(active_role, next, cx);
+                                            });
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    Button::new("strategy-sync-models", "모델 새로고침")
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ControlSize::Sm)
+                                        .loading(app.is_loading_models)
+                                        .on_click(move |_, _, cx| {
+                                            refresh_models_entity
+                                                .update(cx, |app, cx| app.fetch_claude_models(cx));
+                                        }),
                                 ),
+                        )
+                        .child(
+                            Badge::new(format!(
+                                "서브에이전트: {}",
+                                subagent_profile.model_id
+                            ))
+                            .tone(Tone::Accent),
                         ),
                 )
                 .child(

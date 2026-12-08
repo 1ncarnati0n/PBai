@@ -1,33 +1,157 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::Utc;
+use ely_gpui_component::finance::{Arrangement, ChartKind, ChartSync};
 use ely_gpui_component::forms::{InputEvent, TextInput};
-use ely_gpui_component::theme::{Mode, Theme};
+use ely_gpui_component::theme::{Density, Mode, Theme};
 use gpui::{AppContext, Context, Entity, FocusHandle, Subscription, Window};
 use pbai_claude::{AnalysisContext, ClaudeClient, OpenAiSubagentClient};
 use pbai_core::{
-    compute_analytics, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AppConfig,
-    AssetClass, AssetClassificationOverride, ClaudeModelInfo, FxExposure, IpsPolicy,
-    PipelineKind, PortfolioAnalytics, PortfolioSnapshot, ProcessTracker, ProgressHook,
-    ProgressSnapshot, StrategyAction, StrategyHorizon, StrategyReport, Track,
+    compute_analytics, compute_technicals, ActionStatus, AgentPreset, AgentRole,
+    AgentRoutingPolicy, AppConfig, AssetClass, AssetClassificationOverride, ClaudeModelInfo,
+    Currency, EffortLevel, FxExposure, IpsPolicy, MarketColorMode, PipelineKind,
+    PortfolioAnalytics, PortfolioSnapshot, ProcessTracker, ProgressHook, ProgressSnapshot,
+    StrategyAction, StrategyHorizon, StrategyReport, ThemePreference, Track, UiDensity,
+    UiPreferences,
 };
 use pbai_storage::{ReportSummary, Storage};
-use pbai_toss::{LiveTossClient, MockTossClient, TossDataProvider};
+use pbai_toss::{CandleDto, LiveTossClient, MockTossClient, TossDataProvider};
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::chart::convert_to_ely_candles;
+use crate::format::{fmt_krw, fmt_signed_pct, fmt_usd};
 use crate::runtime::TokioBridge;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivePage {
     Dashboard,
+    Charts,
     Portfolio,
     Strategy,
     Advisor,
     Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartRange {
+    M1,
+    M3,
+    M6,
+    All,
+}
+
+impl ChartRange {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ChartRange::M1 => "1M",
+            ChartRange::M3 => "3M",
+            ChartRange::M6 => "6M",
+            ChartRange::All => "ALL",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw {
+            "1M" => ChartRange::M1,
+            "6M" => ChartRange::M6,
+            "ALL" => ChartRange::All,
+            _ => ChartRange::M3,
+        }
+    }
+
+    pub fn bars_limit(&self) -> Option<usize> {
+        match self {
+            ChartRange::M1 => Some(22),
+            ChartRange::M3 => Some(65),
+            ChartRange::M6 => Some(130),
+            ChartRange::All => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectorTab {
+    Technicals,
+    Classification,
+}
+
+impl InspectorTab {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            InspectorTab::Technicals => "technicals",
+            InspectorTab::Classification => "classification",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DashboardMapMode {
+    Heatmap,
+    Treemap,
+}
+
+impl DashboardMapMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DashboardMapMode::Heatmap => "heatmap",
+            DashboardMapMode::Treemap => "treemap",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortfolioSortKey {
+    Evaluation,
+    ProfitLossRate,
+    ProfitLossKrw,
+    Weight,
+    Symbol,
+    Name,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FxFilter {
+    All,
+    KrwPure,
+    KrwHedged,
+    KrwUnhedged,
+    UsdDirect,
+}
+
+impl FxFilter {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FxFilter::All => "all",
+            FxFilter::KrwPure => "krw_pure",
+            FxFilter::KrwHedged => "krw_h",
+            FxFilter::KrwUnhedged => "krw_uh",
+            FxFilter::UsdDirect => "usd",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw {
+            "krw_pure" => FxFilter::KrwPure,
+            "krw_h" => FxFilter::KrwHedged,
+            "krw_uh" => FxFilter::KrwUnhedged,
+            "usd" => FxFilter::UsdDirect,
+            _ => FxFilter::All,
+        }
+    }
+
+    pub fn matches(&self, fx: FxExposure) -> bool {
+        match self {
+            FxFilter::All => true,
+            FxFilter::KrwPure => fx == FxExposure::KrwPure,
+            FxFilter::KrwHedged => fx == FxExposure::KrwHedgedGlobal,
+            FxFilter::KrwUnhedged => fx == FxExposure::KrwUnhedgedGlobal,
+            FxFilter::UsdDirect => fx == FxExposure::UsdDirect,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +187,7 @@ pub struct PbaiApp {
     pub is_loading_gpt_models: bool,
     pub overrides: Vec<AssetClassificationOverride>,
     pub latest_snapshot: Option<PortfolioSnapshot>,
+    pub snapshot_history: Vec<PortfolioSnapshot>,
     pub analytics: Option<PortfolioAnalytics>,
     pub reports_by_horizon: HashMap<StrategyHorizon, StrategyReport>,
     pub report_history: Vec<ReportSummary>,
@@ -70,8 +195,27 @@ pub struct PbaiApp {
     pub active_page: ActivePage,
     pub track_filter: TrackFilter,
     pub data_source: DataSource,
+    pub dashboard_map_mode: DashboardMapMode,
+    pub portfolio_sort_key: PortfolioSortKey,
+    pub portfolio_sort_desc: bool,
+    pub portfolio_fx_filter: FxFilter,
     pub selected_horizon: StrategyHorizon,
     pub selected_symbol: Option<String>,
+    pub candles_cache: HashMap<String, Vec<CandleDto>>,
+    pub loading_symbols: HashSet<String>,
+    pub is_loading_candles: bool,
+    pub chart_kind: ChartKind,
+    pub chart_range: ChartRange,
+    pub chart_arrangement: Arrangement,
+    pub chart_slots: [Option<String>; 4],
+    pub active_chart_slot: usize,
+    pub chart_sync: Entity<ChartSync>,
+    pub chart_show_ma: bool,
+    pub chart_show_bb: bool,
+    pub chart_show_volume: bool,
+    pub chart_show_rsi: bool,
+    pub chart_show_macd: bool,
+    pub inspector_tab: InspectorTab,
     pub streaming_text: String,
     pub is_analyzing: bool,
     pub is_fetching: bool,
@@ -83,7 +227,9 @@ pub struct PbaiApp {
     pub claude_key_input: Entity<TextInput>,
     pub openai_key_input: Entity<TextInput>,
     pub advisor_input: Entity<TextInput>,
-    pub dark_mode: bool,
+    pub watchlist_filter_input: Entity<TextInput>,
+    pub portfolio_filter_input: Entity<TextInput>,
+    pub ui_prefs: UiPreferences,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -144,6 +290,13 @@ impl PbaiApp {
             TextInput::new(window, cx)
                 .placeholder("현재 2-Track 포트폴리오 및 전략에 대해 질문하세요 (Enter 전송)")
         });
+        let watchlist_filter_input = cx.new(|cx| {
+            TextInput::new(window, cx).placeholder("종목 코드/이름 필터...")
+        });
+        let portfolio_filter_input = cx.new(|cx| {
+            TextInput::new(window, cx).placeholder("종목 코드/이름 검색...")
+        });
+        let chart_sync = cx.new(|_| ChartSync::default());
 
         let sub = cx.subscribe(&advisor_input, |this, input, event: &InputEvent, cx| {
             if *event == InputEvent::Submit {
@@ -152,6 +305,22 @@ impl PbaiApp {
                     input.update(cx, |state, cx| state.set_text("", cx));
                     this.send_advisor_question(text, cx);
                 }
+            }
+        });
+        let filter_sub = cx.subscribe(&watchlist_filter_input, |_this, _input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Changed) {
+                cx.notify();
+            }
+        });
+        let port_filter_sub = cx.subscribe(&portfolio_filter_input, |_this, _input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Changed) {
+                cx.notify();
+            }
+        });
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.ui_prefs.theme == ThemePreference::System {
+                Theme::set_mode(window.appearance().into(), cx);
+                cx.notify();
             }
         });
 
@@ -167,6 +336,7 @@ impl PbaiApp {
             is_loading_gpt_models: false,
             overrides: Vec::new(),
             latest_snapshot: None,
+            snapshot_history: Vec::new(),
             analytics: None,
             reports_by_horizon: HashMap::new(),
             report_history: Vec::new(),
@@ -174,8 +344,27 @@ impl PbaiApp {
             active_page: ActivePage::Dashboard,
             track_filter: TrackFilter::All,
             data_source,
+            dashboard_map_mode: DashboardMapMode::Heatmap,
+            portfolio_sort_key: PortfolioSortKey::Evaluation,
+            portfolio_sort_desc: true,
+            portfolio_fx_filter: FxFilter::All,
             selected_horizon: StrategyHorizon::Daily,
             selected_symbol: None,
+            candles_cache: HashMap::new(),
+            loading_symbols: HashSet::new(),
+            is_loading_candles: false,
+            chart_kind: ChartKind::Candles,
+            chart_range: ChartRange::M3,
+            chart_arrangement: Arrangement::One,
+            chart_slots: [None, None, None, None],
+            active_chart_slot: 0,
+            chart_sync,
+            chart_show_ma: true,
+            chart_show_bb: false,
+            chart_show_volume: true,
+            chart_show_rsi: true,
+            chart_show_macd: false,
+            inspector_tab: InspectorTab::Technicals,
             streaming_text: String::new(),
             is_analyzing: false,
             is_fetching: false,
@@ -187,14 +376,24 @@ impl PbaiApp {
             claude_key_input,
             openai_key_input,
             advisor_input,
-            dark_mode: true,
-            _subscriptions: vec![sub],
+            watchlist_filter_input,
+            portfolio_filter_input,
+            ui_prefs: UiPreferences::default(),
+            _subscriptions: vec![sub, filter_sub, port_filter_sub, appearance_sub],
         };
 
         app.load_from_storage();
+        app.apply_ui_preferences_now(window, cx);
+        app.seed_chart_slots_from_analytics();
 
         if app.latest_snapshot.is_none() && app.data_source == DataSource::Mock {
             app.refresh_portfolio(cx);
+        }
+        if app.config.claude.is_configured() {
+            app.fetch_claude_models(cx);
+        }
+        if app.config.openai.is_configured() {
+            app.fetch_gpt_models(cx);
         }
 
         app
@@ -210,6 +409,9 @@ impl PbaiApp {
                     self.config.apply_agent_env_overrides(&mut policy);
                     self.agent_policy = policy;
                 }
+                if let Ok(ui_prefs) = store.get_ui_preferences() {
+                    self.ui_prefs = ui_prefs;
+                }
                 if let Ok(ov) = store.list_asset_overrides() {
                     self.overrides = ov;
                 }
@@ -220,6 +422,9 @@ impl PbaiApp {
                             Some(compute_analytics(&snap, &self.ips, prior.as_ref()));
                         self.latest_snapshot = Some(snap);
                     }
+                }
+                if let Ok(snaps) = store.list_snapshots(60) {
+                    self.snapshot_history = snaps;
                 }
                 self.reports_by_horizon.clear();
                 for h in [
@@ -250,14 +455,128 @@ impl PbaiApp {
         cx.notify();
     }
 
-    pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
-        self.dark_mode = !self.dark_mode;
-        let mode = if self.dark_mode {
-            Mode::Dark
-        } else {
-            Mode::Light
-        };
+    pub fn resolve_mode(&self, window: &Window) -> Mode {
+        match self.ui_prefs.theme {
+            ThemePreference::Light => Mode::Light,
+            ThemePreference::Dark => Mode::Dark,
+            ThemePreference::System => window.appearance().into(),
+        }
+    }
+
+    fn to_ely_density(density: UiDensity) -> Density {
+        match density {
+            UiDensity::Compact => Density::Compact,
+            UiDensity::Standard => Density::Standard,
+            UiDensity::Comfortable => Density::Comfortable,
+        }
+    }
+
+    pub fn apply_ui_preferences_now(&self, window: &Window, cx: &mut Context<Self>) {
+        let mode = self.resolve_mode(window);
+        let density = Self::to_ely_density(self.ui_prefs.density);
+        let hc = self.ui_prefs.high_contrast;
+        let cb = self.ui_prefs.color_blind_safe;
+        Theme::update(cx, |theme| {
+            theme.density = density;
+        });
+        Theme::set_high_contrast(hc, cx);
+        Theme::set_color_blind_safe(cb, cx);
         Theme::set_mode_now(mode, cx);
+    }
+
+    pub fn save_ui_preferences(&self) {
+        if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+            let _ = store.save_ui_preferences(&self.ui_prefs);
+        }
+    }
+
+    pub fn set_theme_preference(
+        &mut self,
+        pref: ThemePreference,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ui_prefs.theme = pref;
+        let mode = self.resolve_mode(window);
+        Theme::set_mode(mode, cx);
+        self.save_ui_preferences();
+        self.set_status(
+            false,
+            format!("테마 모드 → {} (자동 저장됨)", pref.label_ko()),
+            cx,
+        );
+    }
+
+    pub fn cycle_theme_preference(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let next = self.ui_prefs.theme.next();
+        self.set_theme_preference(next, window, cx);
+    }
+
+    pub fn set_market_color_mode(&mut self, mode: MarketColorMode, cx: &mut Context<Self>) {
+        self.ui_prefs.market_color = mode;
+        self.save_ui_preferences();
+        self.set_status(
+            false,
+            format!("시세·손익 컬러 → {} (자동 저장됨)", mode.label_ko()),
+            cx,
+        );
+    }
+
+    pub fn toggle_portfolio_sort(&mut self, key: PortfolioSortKey, cx: &mut Context<Self>) {
+        if self.portfolio_sort_key == key {
+            self.portfolio_sort_desc = !self.portfolio_sort_desc;
+        } else {
+            self.portfolio_sort_key = key;
+            self.portfolio_sort_desc = !matches!(key, PortfolioSortKey::Symbol | PortfolioSortKey::Name);
+        }
+        cx.notify();
+    }
+
+    pub fn set_ui_density(&mut self, density: UiDensity, cx: &mut Context<Self>) {
+        self.ui_prefs.density = density;
+        let mapped = Self::to_ely_density(density);
+        Theme::update(cx, |theme| {
+            theme.density = mapped;
+        });
+        self.save_ui_preferences();
+        self.set_status(
+            false,
+            format!("화면 밀도 → {} (자동 저장됨)", density.label_ko()),
+            cx,
+        );
+    }
+
+    pub fn toggle_high_contrast(&mut self, cx: &mut Context<Self>) {
+        self.ui_prefs.high_contrast = !self.ui_prefs.high_contrast;
+        Theme::set_high_contrast(self.ui_prefs.high_contrast, cx);
+        self.save_ui_preferences();
+        self.set_status(
+            false,
+            format!(
+                "고대비 모드 → {}",
+                if self.ui_prefs.high_contrast { "켜짐" } else { "꺼짐" }
+            ),
+            cx,
+        );
+    }
+
+    pub fn toggle_color_blind_safe(&mut self, cx: &mut Context<Self>) {
+        self.ui_prefs.color_blind_safe = !self.ui_prefs.color_blind_safe;
+        Theme::set_color_blind_safe(self.ui_prefs.color_blind_safe, cx);
+        self.save_ui_preferences();
+        self.set_status(
+            false,
+            format!(
+                "색맹 친화 차트 팔레트 → {}",
+                if self.ui_prefs.color_blind_safe { "켜짐" } else { "꺼짐" }
+            ),
+            cx,
+        );
+    }
+
+    pub fn toggle_sidebar_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.ui_prefs.sidebar_collapsed = !self.ui_prefs.sidebar_collapsed;
+        self.save_ui_preferences();
         cx.notify();
     }
 
@@ -266,6 +585,9 @@ impl PbaiApp {
             DataSource::Live => DataSource::Mock,
             DataSource::Mock => DataSource::Live,
         };
+        self.candles_cache.clear();
+        self.loading_symbols.clear();
+        self.is_loading_candles = false;
         let label = match self.data_source {
             DataSource::Live => "실계좌(LIVE) 모드로 전환되었습니다.",
             DataSource::Mock => "시뮬레이션(MOCK) 모드로 전환되었습니다.",
@@ -465,8 +787,13 @@ impl PbaiApp {
                             app.is_fetching = false;
                             match res {
                                 Ok((snap, analytics)) => {
-                                    app.latest_snapshot = Some(snap);
+                                    app.latest_snapshot = Some(snap.clone());
+                                    app.snapshot_history.insert(0, snap);
+                                    if app.snapshot_history.len() > 60 {
+                                        app.snapshot_history.truncate(60);
+                                    }
                                     app.analytics = Some(analytics);
+                                    app.seed_chart_slots_from_analytics();
                                     app.status_message = Some((
                                         false,
                                         format!(
@@ -980,6 +1307,7 @@ impl PbaiApp {
         );
     }
 
+    #[allow(dead_code)]
     pub fn cycle_agent_model(&mut self, role: AgentRole, cx: &mut Context<Self>) {
         let pool = if role.is_subagent() {
             &self.available_gpt_models
@@ -1003,9 +1331,275 @@ impl PbaiApp {
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub fn cycle_agent_effort(&mut self, role: AgentRole, cx: &mut Context<Self>) {
         self.agent_policy.cycle_profile_effort(role);
         cx.notify();
+    }
+
+    pub fn set_agent_model(
+        &mut self,
+        role: AgentRole,
+        model_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = self.agent_policy.try_set_profile_model(role, model_id.clone()) {
+            self.set_status(true, err, cx);
+            return;
+        }
+        if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+            let _ = store.save_agent_routing_policy(&self.agent_policy);
+        }
+        self.set_status(
+            false,
+            format!("{} 모델 → {}", role.label_ko(), model_id),
+            cx,
+        );
+    }
+
+    pub fn set_agent_effort(
+        &mut self,
+        role: AgentRole,
+        effort: EffortLevel,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_policy.set_profile_effort(role, effort);
+        if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+            let _ = store.save_agent_routing_policy(&self.agent_policy);
+        }
+        self.set_status(
+            false,
+            format!("{} 추론 강도 → {}", role.label_ko(), effort.as_str()),
+            cx,
+        );
+    }
+
+    pub fn seed_chart_slots_from_analytics(&mut self) {
+        let Some(a) = &self.analytics else {
+            return;
+        };
+        let symbols: Vec<String> = a.holdings.iter().map(|h| h.symbol.clone()).collect();
+        if symbols.is_empty() {
+            return;
+        }
+        if self.selected_symbol.is_none() {
+            self.selected_symbol = Some(symbols[0].clone());
+        }
+        for (i, slot) in self.chart_slots.iter_mut().enumerate() {
+            if slot.is_none() {
+                if let Some(sym) = symbols.get(i % symbols.len()) {
+                    *slot = Some(sym.clone());
+                }
+            }
+        }
+    }
+
+    pub fn is_symbol_loading(&self, symbol: &str) -> bool {
+        self.loading_symbols.contains(symbol)
+    }
+
+    pub fn open_symbol_in_charts(&mut self, symbol: String, cx: &mut Context<Self>) {
+        self.active_page = ActivePage::Charts;
+        self.assign_symbol_to_active_slot(symbol, cx);
+    }
+
+    pub fn assign_symbol_to_active_slot(&mut self, symbol: String, cx: &mut Context<Self>) {
+        let slot_idx = self.active_chart_slot.min(3);
+        self.chart_slots[slot_idx] = Some(symbol.clone());
+        self.selected_symbol = Some(symbol.clone());
+        cx.notify();
+        if !self.candles_cache.contains_key(&symbol) {
+            self.fetch_candles_for_symbol(symbol, false, cx);
+        }
+    }
+
+    pub fn set_chart_arrangement(&mut self, arr: Arrangement, cx: &mut Context<Self>) {
+        self.chart_arrangement = arr;
+        let needed = arr.cells().min(4);
+        if self.active_chart_slot >= needed {
+            self.active_chart_slot = 0;
+        }
+        self.seed_chart_slots_from_analytics();
+        let to_fetch: Vec<String> = self.chart_slots[..needed]
+            .iter()
+            .flatten()
+            .filter(|sym| !self.candles_cache.contains_key(*sym) && !self.loading_symbols.contains(*sym))
+            .cloned()
+            .collect();
+        cx.notify();
+        for sym in to_fetch {
+            self.fetch_candles_for_symbol(sym, false, cx);
+        }
+    }
+
+    pub fn ask_advisor_about_symbol(&mut self, symbol: &str, cx: &mut Context<Self>) {
+        let mut prompt = format!("[{symbol} 종목 분석 질문]\n");
+        if let Some(a) = &self.analytics {
+            if let Some(h) = a.holdings.iter().find(|h| h.symbol.eq_ignore_ascii_case(symbol)) {
+                let price_str = match h.currency {
+                    Currency::Krw => fmt_krw(h.last_price),
+                    Currency::Usd => fmt_usd(h.last_price),
+                };
+                prompt.push_str(&format!(
+                    "- 현재 보유: {} ({}), 수량 {}, 현재가 {}, 평가손익 {}, 수익률 {}, 비중 {:.1}%\n",
+                    h.name,
+                    h.track.label(),
+                    h.quantity,
+                    price_str,
+                    fmt_krw(h.profit_loss_krw),
+                    fmt_signed_pct(h.profit_loss_rate_pct),
+                    h.portfolio_weight_pct
+                ));
+            }
+        }
+        if let Some(raw) = self.candles_cache.get(symbol) {
+            let (_, ohlc) = convert_to_ely_candles(raw);
+            if let Some(tech) = compute_technicals(symbol, &ohlc) {
+                prompt.push_str(&format!(
+                    "- 정량 지표({}봉): 종가 {}, MA20 {}, MA60 {}, RSI(14) {}, 20일 변동성 {}%, 고점 대비 낙폭 {}%\n",
+                    tech.bars_count,
+                    tech.last_close,
+                    tech.ma20.map_or_else(|| "-".into(), |v| v.to_string()),
+                    tech.ma60.map_or_else(|| "-".into(), |v| v.to_string()),
+                    tech.rsi14.map_or_else(|| "-".into(), |v| v.to_string()),
+                    tech.volatility_20d_pct.map_or_else(|| "-".into(), |v| v.to_string()),
+                    tech.drawdown_from_high_pct,
+                ));
+            }
+        }
+        prompt.push_str("위 정량 지표와 현재 2-Track IPS 관점에서 이 종목의 추세·리스크·적립/비중 조절 의견을 알려주세요.");
+        self.advisor_input
+            .update(cx, |input, cx| input.set_text(prompt, cx));
+        self.active_page = ActivePage::Advisor;
+        cx.notify();
+    }
+
+    pub fn select_holding(&mut self, symbol: String, cx: &mut Context<Self>) {
+        let already_cached = self.candles_cache.contains_key(&symbol);
+        self.selected_symbol = Some(symbol.clone());
+        let slot_idx = self.active_chart_slot.min(3);
+        self.chart_slots[slot_idx] = Some(symbol.clone());
+        cx.notify();
+        if !already_cached {
+            self.fetch_candles_for_symbol(symbol, false, cx);
+        }
+    }
+
+    pub fn fetch_candles_for_symbol(
+        &mut self,
+        symbol: String,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.loading_symbols.contains(&symbol) {
+            return;
+        }
+        if !force && self.candles_cache.contains_key(&symbol) {
+            return;
+        }
+        self.loading_symbols.insert(symbol.clone());
+        self.is_loading_candles = true;
+        cx.notify();
+
+        let source = self.data_source;
+        let toss_cfg = self.config.toss.clone();
+        let sym = symbol.clone();
+
+        enum CandleMsg {
+            Progress(ProgressSnapshot),
+            Done(Result<(String, Vec<CandleDto>), String>),
+        }
+
+        let (tx, rx) = async_channel::unbounded::<CandleMsg>();
+        let (tx_prog, rx_prog) = async_channel::unbounded::<ProgressSnapshot>();
+
+        let tx_fwd = tx.clone();
+        self.bridge.spawn(async move {
+            while let Ok(snap) = rx_prog.recv().await {
+                if tx_fwd.send(CandleMsg::Progress(snap)).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        self.bridge.spawn(async move {
+            let hook: Arc<dyn ProgressHook> = Arc::new(ChannelProgressHook(tx_prog));
+            let mut tracker = ProcessTracker::new(
+                PipelineKind::PortfolioSync,
+                format!("{} 일봉 캔들 조회", sym),
+                &[
+                    ("fetch", "토스증권 일봉 조회"),
+                    ("render", "차트·기술지표 계산"),
+                ],
+                hook,
+            );
+
+            tracker.start_stage(0, Some(sym.clone()));
+            let provider: Result<Arc<dyn TossDataProvider>, String> = match source {
+                DataSource::Mock => Ok(Arc::new(MockTossClient::new(toss_cfg.default_usd_krw_rate))),
+                DataSource::Live => LiveTossClient::new(toss_cfg)
+                    .map(|c| Arc::new(c) as Arc<dyn TossDataProvider>)
+                    .map_err(|e| e.to_string()),
+            };
+
+            let outcome = match provider {
+                Ok(p) => match p.get_candles(&sym, 180).await {
+                    Ok(candles) => {
+                        tracker.complete_stage(0, Some(format!("{}봉", candles.len())));
+                        tracker.start_stage(1, None);
+                        tracker.complete_stage(1, None);
+                        tracker.finish(Some(format!("{} 차트 준비 완료", sym)));
+                        Ok((sym, candles))
+                    }
+                    Err(e) => {
+                        tracker.fail_stage(0, e.to_string());
+                        Err(e.to_string())
+                    }
+                },
+                Err(e) => {
+                    tracker.fail_stage(0, e.clone());
+                    Err(e)
+                }
+            };
+            let _ = tx.send(CandleMsg::Done(outcome)).await;
+        });
+
+        let sym_for_cleanup = symbol;
+        cx.spawn(async move |this, cx| {
+            while let Ok(msg) = rx.recv().await {
+                match msg {
+                    CandleMsg::Progress(p) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.active_progress = Some(p);
+                            cx.notify();
+                        });
+                    }
+                    CandleMsg::Done(res) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.loading_symbols.remove(&sym_for_cleanup);
+                            app.is_loading_candles = !app.loading_symbols.is_empty();
+                            match res {
+                                Ok((sym, candles)) => {
+                                    let count = candles.len();
+                                    app.candles_cache.insert(sym.clone(), candles);
+                                    app.status_message = Some((
+                                        false,
+                                        format!("{} 일봉 {}개를 불러왔습니다.", sym, count),
+                                    ));
+                                }
+                                Err(err) => {
+                                    app.status_message =
+                                        Some((true, format!("차트 데이터 조회 실패: {err}")));
+                                }
+                            }
+                            cx.notify();
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn save_agent_policy(&mut self, cx: &mut Context<Self>) {

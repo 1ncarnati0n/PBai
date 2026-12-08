@@ -5108,6 +5108,7 @@ dependencies = [
  "ely-gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
+ "jiff",
  "pbai-claude",
  "pbai-core",
  "pbai-storage",

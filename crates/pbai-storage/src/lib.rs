@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use pbai_core::{
     ActionKind, ActionPriority, ActionStatus, AgentRoutingPolicy, AssetClass,
     AssetClassificationOverride, Currency, FxExposure, IpsPolicy, PortfolioSnapshot,
-    StrategyAction, StrategyHorizon, StrategyReport, Track,
+    StrategyAction, StrategyHorizon, StrategyReport, Track, UiPreferences,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use rust_decimal::Decimal;
@@ -91,6 +91,12 @@ impl Storage {
             );
 
             CREATE TABLE IF NOT EXISTS agent_routing_policies (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                updated_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ui_preferences (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 updated_at TEXT NOT NULL,
                 payload_json TEXT NOT NULL
@@ -282,6 +288,32 @@ impl Storage {
         let payload_json = serde_json::to_string(policy)?;
         self.conn.execute(
             "INSERT OR REPLACE INTO agent_routing_policies (id, updated_at, payload_json) VALUES (1, ?1, ?2)",
+            params![Utc::now().to_rfc3339(), payload_json],
+        )?;
+        Ok(())
+    }
+
+    /// Loads persisted UI/UX preferences, defaulting to Light + Korea market colors when unset.
+    pub fn get_ui_preferences(&self) -> Result<UiPreferences, StorageError> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM ui_preferences WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            Some(json) => Ok(serde_json::from_str(&json)?),
+            None => Ok(UiPreferences::default()),
+        }
+    }
+
+    /// Persists the singleton UI/UX preferences.
+    pub fn save_ui_preferences(&self, prefs: &UiPreferences) -> Result<(), StorageError> {
+        let payload_json = serde_json::to_string(prefs)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO ui_preferences (id, updated_at, payload_json) VALUES (1, ?1, ?2)",
             params![Utc::now().to_rfc3339(), payload_json],
         )?;
         Ok(())
@@ -756,5 +788,19 @@ mod tests {
                 .model_id,
             "claude-fable-5-2"
         );
+
+        // UiPreferences
+        let default_ui = store.get_ui_preferences().unwrap();
+        assert_eq!(default_ui, pbai_core::UiPreferences::default());
+        let custom_ui = pbai_core::UiPreferences {
+            theme: pbai_core::ThemePreference::System,
+            market_color: pbai_core::MarketColorMode::Global,
+            density: pbai_core::UiDensity::Compact,
+            high_contrast: true,
+            color_blind_safe: false,
+            sidebar_collapsed: true,
+        };
+        store.save_ui_preferences(&custom_ui).unwrap();
+        assert_eq!(store.get_ui_preferences().unwrap(), custom_ui);
     }
 }

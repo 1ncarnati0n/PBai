@@ -1,16 +1,18 @@
 use ely_gpui_component::{
-    buttons::{Button, ButtonVariant},
+    buttons::{Button, ButtonVariant, SegmentedControl},
     data_display::{Badge, Tone},
-    forms::Input,
+    forms::{Input, Select},
+    primitives::IconName,
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
 
-use pbai_core::{AgentPreset, AgentRole, LlmProvider};
+use pbai_core::{AgentPreset, AgentRole, LlmProvider, MarketColorMode, ThemePreference, UiDensity};
+use rust_decimal::dec;
 
 use crate::format::fmt_krw;
 use crate::state::PbaiApp;
-use crate::views::card;
+use crate::views::{card, effort_choices, market_pl_color, model_choices, parse_effort};
 
 pub fn render_settings(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoElement {
     let colors = cx.theme().colors.clone();
@@ -32,12 +34,22 @@ pub fn render_settings(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
     let e_fetch_models = entity.clone();
     let e_fetch_gpt = entity.clone();
     let e_save_agents = entity.clone();
+    let e_theme_seg = entity.clone();
+    let e_market_seg = entity.clone();
+    let e_density_seg = entity.clone();
+    let e_hc = entity.clone();
+    let e_cb = entity.clone();
 
     let mut agent_rows = div().flex().flex_col().gap_2();
     for (idx, role) in AgentRole::ALL.iter().copied().enumerate() {
         let profile = app.agent_policy.profile_for(role);
         let e_model = entity.clone();
         let e_effort = entity.clone();
+        let pool = if role.is_subagent() {
+            &app.available_gpt_models
+        } else {
+            &app.available_models
+        };
         let provider_tone = match profile.provider {
             LlmProvider::AnthropicClaude => Tone::Neutral,
             LlmProvider::OpenAiGpt => Tone::Accent,
@@ -71,8 +83,7 @@ pub fn render_settings(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                                         .text_color(colors.fg)
                                         .child(role.label_ko()),
                                 )
-                                .child(Badge::new(profile.provider.label_ko()).tone(provider_tone))
-                                .child(Badge::new(profile.model_id.clone()).tone(Tone::Info)),
+                                .child(Badge::new(profile.provider.label_ko()).tone(provider_tone)),
                         )
                         .child(
                             div()
@@ -85,25 +96,39 @@ pub fn render_settings(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                     div()
                         .flex()
                         .flex_row()
+                        .items_center()
                         .gap_2()
                         .child(
-                            Button::new(("agent-model-btn", idx), "모델 전환")
-                                .variant(ButtonVariant::Secondary)
+                            div().w(px(260.0)).child(
+                                Select::new(
+                                    ("settings-model-select", idx),
+                                    model_choices(pool, &profile.model_id),
+                                )
+                                .selected(profile.model_id.clone())
                                 .size(ControlSize::Sm)
-                                .on_click(move |_, _, cx| {
-                                    e_model.update(cx, |app, cx| app.cycle_agent_model(role, cx));
+                                .on_change(move |val, _, cx| {
+                                    let next = val.to_string();
+                                    e_model.update(cx, |app, cx| {
+                                        app.set_agent_model(role, next.clone(), cx);
+                                    });
                                 }),
+                            ),
                         )
                         .child(
-                            Button::new(
-                                ("agent-effort-btn", idx),
-                                format!("Effort: {}", profile.effort.as_str()),
-                            )
-                            .variant(ButtonVariant::Secondary)
-                            .size(ControlSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                e_effort.update(cx, |app, cx| app.cycle_agent_effort(role, cx));
-                            }),
+                            div().w(px(145.0)).child(
+                                Select::new(
+                                    ("settings-effort-select", idx),
+                                    effort_choices(),
+                                )
+                                .selected(profile.effort.as_str())
+                                .size(ControlSize::Sm)
+                                .on_change(move |val, _, cx| {
+                                    let next = parse_effort(val.as_ref());
+                                    e_effort.update(cx, |app, cx| {
+                                        app.set_agent_effort(role, next, cx);
+                                    });
+                                }),
+                            ),
                         ),
                 ),
         );
@@ -135,10 +160,240 @@ pub fn render_settings(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
         );
     }
 
+    let up_preview_color = market_pl_color(dec!(3.42), app.ui_prefs.market_color, &colors);
+    let down_preview_color = market_pl_color(dec!(-1.85), app.ui_prefs.market_color, &colors);
+    let appearance_card = card(&colors)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.fg)
+                                .child("화면 · 테마 · 시세 표시 설정"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(colors.fg_muted)
+                                .child("기본은 라이트 모드 + 한국식 시세 컬러이며, 변경 즉시 차트·표·KPI에 반영되고 SQLite에 자동 저장됩니다."),
+                        ),
+                )
+                .child(
+                    Badge::new(format!(
+                        "{} · {} · {}",
+                        app.ui_prefs.theme.label_ko(),
+                        app.ui_prefs.market_color.short_label_ko(),
+                        app.ui_prefs.density.label_ko()
+                    ))
+                    .tone(Tone::Info),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .p_3()
+                        .rounded(px(8.0))
+                        .bg(colors.sunken)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.fg_muted)
+                                .child("컬러 테마 (기본: 라이트 · OS 연동 지원)"),
+                        )
+                        .child(
+                            SegmentedControl::new("settings-theme-mode", app.ui_prefs.theme.as_str())
+                                .size(ControlSize::Sm)
+                                .segment(
+                                    ThemePreference::Light.as_str(),
+                                    "라이트 (기본)",
+                                    Some(IconName::Sun),
+                                )
+                                .segment(
+                                    ThemePreference::System.as_str(),
+                                    "시스템 따라가기",
+                                    Some(IconName::Monitor),
+                                )
+                                .segment(
+                                    ThemePreference::Dark.as_str(),
+                                    "다크",
+                                    Some(IconName::Moon),
+                                )
+                                .on_change(move |val, window, cx| {
+                                    let pref = ThemePreference::from_str_lossy(val.as_ref());
+                                    e_theme_seg.update(cx, |app, cx| {
+                                        app.set_theme_preference(pref, window, cx);
+                                    });
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .p_3()
+                        .rounded(px(8.0))
+                        .bg(colors.sunken)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(colors.fg_muted)
+                                        .child("시세 · 손익 컬러 규칙"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_2()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(div().text_color(up_preview_color).child("▲ +3.42% 상승"))
+                                        .child(div().text_color(down_preview_color).child("▼ -1.85% 하락")),
+                                ),
+                        )
+                        .child(
+                            SegmentedControl::new(
+                                "settings-market-color",
+                                app.ui_prefs.market_color.as_str(),
+                            )
+                            .size(ControlSize::Sm)
+                            .segment(
+                                MarketColorMode::Korea.as_str(),
+                                "한국식 (빨강↑ · 파랑↓)",
+                                None,
+                            )
+                            .segment(
+                                MarketColorMode::Global.as_str(),
+                                "글로벌 (초록↑ · 빨강↓)",
+                                None,
+                            )
+                            .on_change(move |val, _, cx| {
+                                let mode = MarketColorMode::from_str_lossy(val.as_ref());
+                                e_market_seg.update(cx, |app, cx| {
+                                    app.set_market_color_mode(mode, cx);
+                                });
+                            }),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .gap_3()
+                .p_3()
+                .rounded(px(8.0))
+                .bg(colors.sunken)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.fg_muted)
+                                .child("화면 밀도"),
+                        )
+                        .child(
+                            SegmentedControl::new(
+                                "settings-ui-density",
+                                app.ui_prefs.density.as_str(),
+                            )
+                            .size(ControlSize::Sm)
+                            .segment(UiDensity::Compact.as_str(), "컴팩트 (고밀도)", None)
+                            .segment(UiDensity::Standard.as_str(), "표준", None)
+                            .segment(UiDensity::Comfortable.as_str(), "여유", None)
+                            .on_change(move |val, _, cx| {
+                                let density = UiDensity::from_str_lossy(val.as_ref());
+                                e_density_seg.update(cx, |app, cx| {
+                                    app.set_ui_density(density, cx);
+                                });
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            Button::new(
+                                "toggle-high-contrast",
+                                if app.ui_prefs.high_contrast {
+                                    "고대비: 켜짐"
+                                } else {
+                                    "고대비: 꺼짐"
+                                },
+                            )
+                            .variant(if app.ui_prefs.high_contrast {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .size(ControlSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                e_hc.update(cx, |app, cx| app.toggle_high_contrast(cx));
+                            }),
+                        )
+                        .child(
+                            Button::new(
+                                "toggle-color-blind",
+                                if app.ui_prefs.color_blind_safe {
+                                    "색맹 친화 차트: 켜짐"
+                                } else {
+                                    "색맹 친화 차트: 꺼짐"
+                                },
+                            )
+                            .variant(if app.ui_prefs.color_blind_safe {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .size(ControlSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                e_cb.update(cx, |app, cx| app.toggle_color_blind_safe(cx));
+                            }),
+                        ),
+                ),
+        );
+
     div()
         .flex()
         .flex_col()
         .gap_4()
+        .child(appearance_card)
         // API & .env status
         .child(
             card(&colors)
