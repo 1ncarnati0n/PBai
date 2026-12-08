@@ -1,49 +1,63 @@
 use ely_gpui_component::{
-    buttons::{Button, ButtonVariant},
+    buttons::{Button, ButtonVariant, SegmentedControl},
     data_display::{Badge, Tone},
     forms::Select,
     theme::{ActiveTheme, ControlSize},
 };
-use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, px,
+};
 use pbai_core::{ActionPriority, ActionStatus, AgentRole, StrategyHorizon};
 
 use crate::format::{
     action_status_label, fmt_krw, fmt_usd, horizon_tab_label, priority_label,
 };
 use crate::state::PbaiApp;
-use crate::views::{card, effort_choices, model_choices, parse_effort};
+use crate::views::{card, effort_choices, model_choices, parse_effort, sub_panel};
 
-const HORIZONS: [StrategyHorizon; 4] = [
-    StrategyHorizon::Daily,
-    StrategyHorizon::Weekly,
-    StrategyHorizon::Monthly,
-    StrategyHorizon::Quarterly,
-];
+fn horizon_key(h: StrategyHorizon) -> &'static str {
+    match h {
+        StrategyHorizon::Daily => "daily",
+        StrategyHorizon::Weekly => "weekly",
+        StrategyHorizon::Monthly => "monthly",
+        StrategyHorizon::Quarterly => "quarterly",
+    }
+}
+
+fn parse_horizon(raw: &str) -> StrategyHorizon {
+    match raw {
+        "weekly" => StrategyHorizon::Weekly,
+        "monthly" => StrategyHorizon::Monthly,
+        "quarterly" => StrategyHorizon::Quarterly,
+        _ => StrategyHorizon::Daily,
+    }
+}
 
 pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoElement {
     let colors = cx.theme().colors.clone();
     let entity = cx.entity();
 
-    let mut tabs = div().flex().flex_row().gap_2();
-    for (idx, h) in HORIZONS.iter().copied().enumerate() {
-        let active = app.selected_horizon == h;
-        let e = entity.clone();
-        tabs = tabs.child(
-            Button::new(("horizon-tab", idx), horizon_tab_label(h))
-                .variant(if active {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
-                .size(ControlSize::Md)
-                .on_click(move |_, _, cx| {
-                    e.update(cx, |app, cx| {
-                        app.selected_horizon = h;
-                        cx.notify();
-                    });
-                }),
-        );
-    }
+    let e_horizon = entity.clone();
+    let tabs = div().flex_none().child(
+        SegmentedControl::new("strategy-horizon-seg", horizon_key(app.selected_horizon))
+            .size(ControlSize::Md)
+            .segment("daily", horizon_tab_label(StrategyHorizon::Daily), None)
+            .segment("weekly", horizon_tab_label(StrategyHorizon::Weekly), None)
+            .segment("monthly", horizon_tab_label(StrategyHorizon::Monthly), None)
+            .segment(
+                "quarterly",
+                horizon_tab_label(StrategyHorizon::Quarterly),
+                None,
+            )
+            .on_change(move |val, _, cx| {
+                let next = parse_horizon(val.as_ref());
+                e_horizon.update(cx, |app, cx| {
+                    app.selected_horizon = next;
+                    cx.notify();
+                });
+            }),
+    );
 
     let upper = app.selected_horizon.upper_horizons();
     let upper_labels: Vec<String> = upper
@@ -72,6 +86,8 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
     let refresh_models_entity = entity.clone();
 
     let mut root = div()
+        .w_full()
+        .max_w(px(1160.0))
         .flex()
         .flex_col()
         .gap_4()
@@ -81,23 +97,27 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .justify_between()
                         .items_center()
+                        .gap_2()
                         .child(tabs)
                         .child(
-                            Button::new(
-                                "run-claude-analysis",
-                                format!("{} 분석 실행", selected_h.label_ko()),
-                            )
-                            .primary()
-                            .size(ControlSize::Md)
-                            .loading(app.is_analyzing)
-                            .disabled(app.is_analyzing)
-                            .on_click(move |_, _, cx| {
-                                run_entity.update(cx, |app, cx| {
-                                    app.run_strategy_analysis(selected_h, cx);
-                                });
-                            }),
+                            div().flex_none().child(
+                                Button::new(
+                                    "run-claude-analysis",
+                                    format!("{} 분석 실행", selected_h.label_ko()),
+                                )
+                                .primary()
+                                .size(ControlSize::Md)
+                                .loading(app.is_analyzing)
+                                .disabled(app.is_analyzing)
+                                .on_click(move |_, _, cx| {
+                                    run_entity.update(cx, |app, cx| {
+                                        app.run_strategy_analysis(selected_h, cx);
+                                    });
+                                }),
+                            ),
                         ),
                 )
                 .child(
@@ -110,19 +130,23 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                         .gap_2()
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .flex_row()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .child(
                                     div()
+                                        .flex_none()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(colors.fg_muted)
                                         .child(format!("{} 모델:", active_role.label_ko())),
                                 )
                                 .child(
-                                    div().w(px(260.0)).child(
+                                    div().w(px(240.0)).flex_none().child(
                                         Select::new(
                                             ("strategy-model-select", selected_h as usize),
                                             model_choices(
@@ -141,7 +165,7 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                                     ),
                                 )
                                 .child(
-                                    div().w(px(145.0)).child(
+                                    div().w(px(136.0)).flex_none().child(
                                         Select::new(
                                             ("strategy-effort-select", selected_h as usize),
                                             effort_choices(),
@@ -157,22 +181,26 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                                     ),
                                 )
                                 .child(
-                                    Button::new("strategy-sync-models", "모델 새로고침")
-                                        .variant(ButtonVariant::Ghost)
-                                        .size(ControlSize::Sm)
-                                        .loading(app.is_loading_models)
-                                        .on_click(move |_, _, cx| {
-                                            refresh_models_entity
-                                                .update(cx, |app, cx| app.fetch_claude_models(cx));
-                                        }),
+                                    div().flex_none().child(
+                                        Button::new("strategy-sync-models", "모델 새로고침")
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ControlSize::Sm)
+                                            .loading(app.is_loading_models)
+                                            .on_click(move |_, _, cx| {
+                                                refresh_models_entity
+                                                    .update(cx, |app, cx| app.fetch_claude_models(cx));
+                                            }),
+                                    ),
                                 ),
                         )
                         .child(
-                            Badge::new(format!(
-                                "서브에이전트: {}",
-                                subagent_profile.model_id
-                            ))
-                            .tone(Tone::Accent),
+                            div().flex_none().child(
+                                Badge::new(format!(
+                                    "서브에이전트: {}",
+                                    subagent_profile.model_id
+                                ))
+                                .tone(Tone::Accent),
+                            ),
                         ),
                 )
                 .child(
@@ -183,7 +211,10 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                 ),
         );
 
-    if app.is_analyzing || !app.streaming_text.is_empty() && app.reports_by_horizon.get(&selected_h).is_none() {
+    if app.is_analyzing
+        || (!app.streaming_text.is_empty()
+            && app.reports_by_horizon.get(&selected_h).is_none())
+    {
         root = root.child(
             card(&colors)
                 .border_color(colors.info)
@@ -204,11 +235,16 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                 )
                 .child(
                     div()
+                        .id("strategy-stream-scroll")
+                        .max_h(px(260.0))
+                        .overflow_y_scroll()
                         .text_xs()
                         .text_color(colors.fg)
                         .p_3()
                         .rounded(px(6.0))
                         .bg(colors.sunken)
+                        .border_1()
+                        .border_color(colors.border)
                         .child(if app.streaming_text.is_empty() {
                             "응답 대기 중...".to_string()
                         } else {
@@ -226,17 +262,25 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                         div()
                             .flex()
                             .flex_row()
+                            .flex_wrap()
                             .justify_between()
                             .items_center()
+                            .gap_2()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_base()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(colors.fg)
-                                    .child(format!("{} 리포트 ({})", rep.horizon.label_ko(), rep.period_key)),
+                                    .child(format!(
+                                        "{} 리포트 ({})",
+                                        rep.horizon.label_ko(),
+                                        rep.period_key
+                                    )),
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .flex()
                                     .flex_row()
                                     .gap_2()
@@ -257,24 +301,36 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                             .text_color(colors.fg)
                             .child(rep.summary.clone()),
                     )
-                    .child(section_block("통합 포트폴리오 & 리스크 분석", &rep.integrated_analysis, &colors))
+                    .child(section_block(
+                        "통합 포트폴리오 & 리스크 분석",
+                        &rep.integrated_analysis,
+                        &colors,
+                    ))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .gap_3()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .child(section_block("Track A (원화/국내상장 해외ETF)", &rep.track_a_analysis, &colors)),
+                                div().flex_1().min_w_0().child(section_block(
+                                    "Track A (원화/국내상장 해외ETF)",
+                                    &rep.track_a_analysis,
+                                    &colors,
+                                )),
                             )
                             .child(
-                                div()
-                                    .flex_1()
-                                    .child(section_block("Track B (미국달러 직접투자)", &rep.track_b_analysis, &colors)),
+                                div().flex_1().min_w_0().child(section_block(
+                                    "Track B (미국달러 직접투자)",
+                                    &rep.track_b_analysis,
+                                    &colors,
+                                )),
                             ),
                     )
-                    .child(section_block("환율 · 신규 자금 배분 가이드", &rep.fx_guidance, &colors)),
+                    .child(section_block(
+                        "환율 · 신규 자금 배분 가이드",
+                        &rep.fx_guidance,
+                        &colors,
+                    )),
             );
 
         if !rep.risk_alerts.is_empty() {
@@ -289,7 +345,8 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                         .child("AI 리스크 경고"),
                 );
             for item in &rep.risk_alerts {
-                alerts = alerts.child(div().text_sm().text_color(colors.fg).child(format!("• {item}")));
+                alerts =
+                    alerts.child(div().text_sm().text_color(colors.fg).child(format!("• {item}")));
             }
             root = root.child(alerts);
         }
@@ -307,7 +364,6 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
         );
     }
 
-    // Action checklist (for manual execution by the user on Toss)
     let horizon_actions: Vec<_> = app
         .actions
         .iter()
@@ -321,6 +377,7 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
             .flex_row()
             .justify_between()
             .items_center()
+            .gap_2()
             .child(
                 div()
                     .text_base()
@@ -364,18 +421,15 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
             };
 
             checklist = checklist.child(
-                div()
-                    .flex()
+                sub_panel(&colors)
                     .flex_row()
                     .justify_between()
                     .items_center()
                     .gap_3()
-                    .p_3()
-                    .rounded(px(8.0))
-                    .bg(colors.sunken)
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -383,6 +437,7 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                                 div()
                                     .flex()
                                     .flex_row()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap_2()
                                     .child(Badge::new(act.action_kind.as_str()).tone(Tone::Accent))
@@ -409,6 +464,7 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
                     )
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .flex_row()
                             .gap_2()
@@ -449,7 +505,6 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
 
     root = root.child(checklist);
 
-    // Recent timeline history
     if !app.report_history.is_empty() {
         let mut hist_card = card(&colors).child(
             div()
@@ -460,22 +515,30 @@ pub fn render_strategy(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEle
         );
         for item in app.report_history.iter().take(6) {
             hist_card = hist_card.child(
-                div()
-                    .flex()
+                sub_panel(&colors)
                     .flex_row()
                     .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_1p5()
                     .text_xs()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(6.0))
-                    .bg(colors.sunken)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_color(colors.fg)
-                            .child(format!("[{} · {}] {}", item.horizon.label_ko(), item.period_key, item.summary)),
+                            .child(format!(
+                                "[{} · {}] {}",
+                                item.horizon.label_ko(),
+                                item.period_key,
+                                item.summary
+                            )),
                     )
                     .child(
                         div()
+                            .flex_none()
                             .text_color(colors.fg_subtle)
                             .child(item.created_at.format("%m-%d %H:%M").to_string()),
                     ),
@@ -492,13 +555,7 @@ fn section_block(
     body: &str,
     colors: &ely_gpui_component::theme::Palette,
 ) -> impl IntoElement {
-    div()
-        .p_3()
-        .rounded(px(8.0))
-        .bg(colors.sunken)
-        .flex()
-        .flex_col()
-        .gap_1()
+    sub_panel(colors)
         .child(
             div()
                 .text_xs()

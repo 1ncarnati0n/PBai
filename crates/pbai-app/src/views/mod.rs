@@ -14,9 +14,10 @@ use gpui::{App, Div, Hsla, IntoElement, ParentElement, Styled, div, px};
 use pbai_core::{ClaudeModelInfo, EffortLevel, MarketColorMode};
 use rust_decimal::Decimal;
 
-/// Creates a standard card surface container with hairline border and rounded corners.
+/// Creates a standard elevated card surface container with hairline border, `min_w_0()`, and rounded corners.
 pub fn card(colors: &Palette) -> Div {
     div()
+        .min_w_0()
         .bg(colors.surface)
         .border_1()
         .border_color(colors.border)
@@ -25,6 +26,20 @@ pub fn card(colors: &Palette) -> Div {
         .flex()
         .flex_col()
         .gap_3()
+}
+
+/// Creates a recessed inset sub-panel inside cards with a subtle hairline border for crisp Light-mode separation.
+pub fn sub_panel(colors: &Palette) -> Div {
+    div()
+        .min_w_0()
+        .bg(colors.sunken)
+        .border_1()
+        .border_color(colors.border)
+        .rounded(px(8.0))
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
 }
 
 /// Renders a horizontal progress/ratio bar comparing an actual percentage against 100%.

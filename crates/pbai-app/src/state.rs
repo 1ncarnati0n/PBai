@@ -104,6 +104,60 @@ impl DashboardMapMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DashboardTab {
+    Overview,
+    Allocation,
+    Performance,
+}
+
+impl DashboardTab {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DashboardTab::Overview => "overview",
+            DashboardTab::Allocation => "allocation",
+            DashboardTab::Performance => "performance",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw {
+            "allocation" => DashboardTab::Allocation,
+            "performance" => DashboardTab::Performance,
+            _ => DashboardTab::Overview,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    Appearance,
+    ApiKeys,
+    IpsPolicy,
+    Agents,
+}
+
+impl SettingsTab {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "appearance",
+            SettingsTab::ApiKeys => "api",
+            SettingsTab::IpsPolicy => "ips",
+            SettingsTab::Agents => "agents",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw {
+            "api" => SettingsTab::ApiKeys,
+            "ips" => SettingsTab::IpsPolicy,
+            "agents" => SettingsTab::Agents,
+            _ => SettingsTab::Appearance,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum PortfolioSortKey {
     Evaluation,
     ProfitLossRate,
@@ -196,6 +250,9 @@ pub struct PbaiApp {
     pub track_filter: TrackFilter,
     pub data_source: DataSource,
     pub dashboard_map_mode: DashboardMapMode,
+    pub dashboard_tab: DashboardTab,
+    pub settings_tab: SettingsTab,
+    pub inspector_collapsed: bool,
     pub portfolio_sort_key: PortfolioSortKey,
     pub portfolio_sort_desc: bool,
     pub portfolio_fx_filter: FxFilter,
@@ -345,6 +402,9 @@ impl PbaiApp {
             track_filter: TrackFilter::All,
             data_source,
             dashboard_map_mode: DashboardMapMode::Heatmap,
+            dashboard_tab: DashboardTab::Overview,
+            settings_tab: SettingsTab::Appearance,
+            inspector_collapsed: false,
             portfolio_sort_key: PortfolioSortKey::Evaluation,
             portfolio_sort_desc: true,
             portfolio_fx_filter: FxFilter::All,
@@ -529,6 +589,22 @@ impl PbaiApp {
             self.portfolio_sort_key = key;
             self.portfolio_sort_desc = !matches!(key, PortfolioSortKey::Symbol | PortfolioSortKey::Name);
         }
+        cx.notify();
+    }
+
+    pub fn dismiss_status(&mut self, cx: &mut Context<Self>) {
+        self.status_message = None;
+        cx.notify();
+    }
+
+    pub fn clear_advisor_messages(&mut self, cx: &mut Context<Self>) {
+        self.advisor_messages.clear();
+        self.advisor_streaming.clear();
+        cx.notify();
+    }
+
+    pub fn toggle_inspector_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.inspector_collapsed = !self.inspector_collapsed;
         cx.notify();
     }
 
