@@ -1,16 +1,22 @@
 //! Core domain types, `.env` configuration, 2-Track asset classification,
-//! and deterministic portfolio quantitative analytics for PBai.
+//! and deterministic portfolio quantitative, rebalancing, and backtest engines for PBai.
 
 pub mod analytics;
+pub mod backtest;
 pub mod classifier;
 pub mod config;
 pub mod domain;
 pub mod progress;
+pub mod quant;
+pub mod rebalance;
 pub mod technicals;
 
 pub use analytics::{
     compute_analytics, AssetClassMetric, ContributionGuidance, CurrencyExposureBreakdown,
     GeographyExposureBreakdown, HoldingMetric, PeriodChange, PortfolioAnalytics, TrackAnalytics,
+};
+pub use backtest::{
+    run_backtest, BacktestConfig, BacktestResult, EquityPoint, RebalanceSchedule,
 };
 pub use classifier::classify_holding;
 pub use config::{
@@ -21,10 +27,17 @@ pub use domain::{
     AgentProfile, AgentRole, AgentRoutingPolicy, AssetClass, AssetClassificationOverride,
     CashBalance, ClaudeModelInfo, Currency, EffortLevel, FxExposure, Holding, IpsPolicy,
     LlmProvider, MarketColorMode, PortfolioSnapshot, StrategyAction, StrategyHorizon,
-    StrategyReport, ThemePreference, Track, UiDensity, UiPreferences,
+    StrategyReport, ThemePreference, Track, UiDensity, UiPreferences, WatchlistItem,
 };
 pub use progress::{
     FnProgressHook, NoopProgressHook, PipelineKind, PipelineStage, ProcessTracker, ProgressHook,
     ProgressSnapshot, StageStatus,
+};
+pub use quant::{
+    compute_portfolio_quant, AssetRiskMetric, CorrelationMatrix, PortfolioQuantReport,
+};
+pub use rebalance::{
+    simulate_rebalance, RebalanceMode, RebalanceOrderSuggestion, RebalancePlan, RebalanceRequest,
+    RebalanceSide,
 };
 pub use technicals::{compute_technicals, OhlcBar, TechnicalSummary};

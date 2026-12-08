@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -5,13 +6,15 @@ use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use pbai_claude::{AnalysisContext, ClaudeClient, OpenAiSubagentClient};
 use pbai_core::{
-    compute_analytics, compute_technicals, ActionStatus, AgentPreset, AgentRole,
-    AgentRoutingPolicy, AppConfig, EffortLevel, OhlcBar, PipelineKind, PortfolioAnalytics,
-    ProcessTracker, ProgressHook, ProgressSnapshot, StrategyHorizon, StrategyReport,
+    compute_analytics, compute_portfolio_quant, compute_technicals, run_backtest,
+    simulate_rebalance, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AppConfig,
+    BacktestConfig, EffortLevel, OhlcBar, PipelineKind, PortfolioAnalytics, ProcessTracker,
+    ProgressHook, ProgressSnapshot, RebalanceMode, RebalanceRequest, RebalanceSchedule,
+    StrategyHorizon, StrategyReport,
 };
 use pbai_storage::Storage;
 use pbai_toss::{LiveTossClient, MockTossClient, TossDataProvider};
-use rust_decimal::Decimal;
+use rust_decimal::{dec, Decimal};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -86,6 +89,61 @@ enum Commands {
         #[arg(long)]
         mock: bool,
     },
+    /// 보유 종목 일봉 기반 포트폴리오 리스크(Sharpe, Sortino, MDD, 95% VaR/CVaR, 상관계수 행렬)를 계산합니다.
+    Quant {
+        #[arg(long, default_value_t = 90)]
+        count: usize,
+        #[arg(long, default_value_t = 3.5)]
+        rf: f64,
+        #[arg(long)]
+        mock: bool,
+    },
+    /// 2-Track 현금 우선(Cash-First) 리밸런싱 시뮬레이션을 실행합니다.
+    Rebalance {
+        /// 신규 투입 예산(원). 미지정 시 IPS 월 적립금을 사용합니다.
+        #[arg(long)]
+        budget: Option<i64>,
+        /// 최소 현금 비중을 초과한 보유 현금도 배분에 함께 활용합니다.
+        #[arg(long)]
+        excess_cash: bool,
+        /// 단일 종목 비중 상한 초과분을 일부 축소(Trim)하고 재투자합니다.
+        #[arg(long)]
+        trim: bool,
+        /// 시뮬레이션 결과를 SQLite에 저장합니다.
+        #[arg(long)]
+        save: bool,
+        #[arg(long)]
+        mock: bool,
+    },
+    /// 보유 종목 일봉 데이터로 멀티자산 백테스트(선택 전략 vs Buy & Hold)를 실행합니다.
+    Backtest {
+        #[arg(long, value_enum, default_value_t = ScheduleArg::Monthly)]
+        schedule: ScheduleArg,
+        /// Threshold 전략일 때 괴리율 임계치 (%p)
+        #[arg(long, default_value_t = 5.0)]
+        threshold: f64,
+        /// 초기 투자 원금 (원)
+        #[arg(long, default_value_t = 10_000_000)]
+        capital: i64,
+        /// 21거래일마다 추가 적립할 월 적립금 (원)
+        #[arg(long, default_value_t = 0)]
+        dca: i64,
+        #[arg(long, default_value_t = 120)]
+        count: usize,
+        /// 백테스트 결과를 SQLite에 저장합니다.
+        #[arg(long)]
+        save: bool,
+        #[arg(long)]
+        mock: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ScheduleArg {
+    BuyAndHold,
+    Monthly,
+    Quarterly,
+    Threshold,
 }
 
 #[derive(Subcommand)]
@@ -257,6 +315,23 @@ async fn main() -> Result<()> {
             count,
             mock,
         } => cmd_candles(&cfg, &symbol, count, mock).await?,
+        Commands::Quant { count, rf, mock } => cmd_quant(&cfg, count, rf, mock).await?,
+        Commands::Rebalance {
+            budget,
+            excess_cash,
+            trim,
+            save,
+            mock,
+        } => cmd_rebalance(&cfg, budget, excess_cash, trim, save, mock).await?,
+        Commands::Backtest {
+            schedule,
+            threshold,
+            capital,
+            dca,
+            count,
+            save,
+            mock,
+        } => cmd_backtest(&cfg, schedule, threshold, capital, dca, count, save, mock).await?,
     }
 
     Ok(())
@@ -754,21 +829,29 @@ fn cmd_agents_set(
     Ok(())
 }
 
-async fn cmd_candles(cfg: &AppConfig, symbol: &str, count: usize, mock: bool) -> Result<()> {
-    let provider = make_provider(cfg, mock)?;
+async fn fetch_symbol_bars(
+    provider: &Arc<dyn TossDataProvider>,
+    symbol: &str,
+    count: usize,
+) -> Result<Vec<OhlcBar>> {
     let mut dtos = provider.get_candles(symbol, count).await?;
     dtos.reverse();
-    let bars: Vec<OhlcBar> = dtos
-        .iter()
+    Ok(dtos
+        .into_iter()
         .map(|d| OhlcBar {
-            timestamp: d.timestamp.clone(),
+            timestamp: d.timestamp,
             open: d.open_price,
             high: d.high_price,
             low: d.low_price,
             close: d.close_price,
             volume: d.volume.unwrap_or(Decimal::ZERO),
         })
-        .collect();
+        .collect())
+}
+
+async fn cmd_candles(cfg: &AppConfig, symbol: &str, count: usize, mock: bool) -> Result<()> {
+    let provider = make_provider(cfg, mock)?;
+    let bars = fetch_symbol_bars(&provider, symbol, count).await?;
 
     println!(
         "=== {} 일봉 캔들 ({}건, {}) ===",
@@ -799,6 +882,281 @@ async fn cmd_candles(cfg: &AppConfig, symbol: &str, count: usize, mock: bool) ->
             bar.close,
             bar.volume
         );
+    }
+    Ok(())
+}
+
+async fn cmd_quant(cfg: &AppConfig, count: usize, rf: f64, mock: bool) -> Result<()> {
+    let store = Storage::open(&cfg.storage.db_path)?;
+    let overrides = store.list_asset_overrides()?;
+    let ips = store.get_ips_policy()?;
+    let provider = make_provider(cfg, mock)?;
+    let snapshot = provider.fetch_portfolio_snapshot(&overrides).await?;
+    let analytics = compute_analytics(&snapshot, &ips, None);
+
+    let mut candles_map: BTreeMap<String, Vec<OhlcBar>> = BTreeMap::new();
+    for h in &analytics.holdings {
+        if let Ok(bars) = fetch_symbol_bars(&provider, &h.symbol, count).await {
+            candles_map.insert(h.symbol.clone(), bars);
+        }
+    }
+
+    let rf_dec = Decimal::from_f64_retain(rf).unwrap_or(dec!(3.5)).round_dp(2);
+    let report = compute_portfolio_quant(&analytics, &candles_map, rf_dec);
+
+    println!(
+        "=== PBai 포트폴리오 정량 리스크 Tear Sheet ({}, {}거래일) ===",
+        if mock { "MOCK" } else { "LIVE" },
+        report.aligned_days
+    );
+    println!(
+        "- 연율화 수익률: {}% | 연율화 변동성: {}% | Sharpe: {} | Sortino: {} | Calmar: {}",
+        report.annualized_return_pct,
+        report.annualized_volatility_pct,
+        report.sharpe_ratio,
+        report.sortino_ratio,
+        report.calmar_ratio
+    );
+    println!(
+        "- MDD: {}% | 1일 95% VaR: {}% ({}원) | CVaR: {}% ({}원)",
+        report.max_drawdown_pct,
+        report.var_95_daily_pct,
+        fmt_num(report.var_95_daily_krw),
+        report.cvar_95_daily_pct,
+        fmt_num(report.cvar_95_daily_krw)
+    );
+    println!(
+        "- 분산비율(DR): {} | 집중도 HHI: {} | 유효 분산 종목 수: {}",
+        report.diversification_ratio, report.herfindahl_hhi, report.effective_num_positions
+    );
+
+    println!("\n[종목별 리스크 지표]");
+    for a in &report.assets {
+        println!(
+            "  {:<8} 비중 {:>5}% | 수익 {:>6}% | 변동 {:>6}% | Sharpe {:>5} | MDD {:>6}% | VaR95 {:>5}% ({}봉)",
+            a.symbol,
+            a.weight_pct,
+            a.annualized_return_pct,
+            a.annualized_volatility_pct,
+            a.sharpe_ratio,
+            a.max_drawdown_pct,
+            a.var_95_daily_pct,
+            a.bars_used
+        );
+    }
+
+    if !report.correlation.symbols.is_empty() {
+        println!(
+            "\n[상관관계 행렬 (평균 쌍별 상관계수: {})]",
+            report.correlation.avg_pairwise_correlation
+        );
+        print!("  {:>8}", "");
+        for sym in &report.correlation.symbols {
+            print!(" {:>7}", sym);
+        }
+        println!();
+        for (i, sym) in report.correlation.symbols.iter().enumerate() {
+            print!("  {:<8}", sym);
+            for val in &report.correlation.matrix[i] {
+                print!(" {:>7}", val);
+            }
+            println!();
+        }
+    }
+
+    if !report.warnings.is_empty() {
+        println!("\n[리스크 경고]");
+        for w in &report.warnings {
+            println!("  ! {w}");
+        }
+    }
+    Ok(())
+}
+
+async fn cmd_rebalance(
+    cfg: &AppConfig,
+    budget: Option<i64>,
+    excess_cash: bool,
+    trim: bool,
+    save: bool,
+    mock: bool,
+) -> Result<()> {
+    let store = Storage::open(&cfg.storage.db_path)?;
+    let overrides = store.list_asset_overrides()?;
+    let ips = store.get_ips_policy()?;
+    let provider = make_provider(cfg, mock)?;
+    let snapshot = provider.fetch_portfolio_snapshot(&overrides).await?;
+    let analytics = compute_analytics(&snapshot, &ips, None);
+
+    let new_cash_krw = budget
+        .map(Decimal::from)
+        .unwrap_or(ips.monthly_contribution_krw);
+    let mode = if trim {
+        RebalanceMode::CashFirstWithTrim
+    } else {
+        RebalanceMode::CashOnly
+    };
+    let req = RebalanceRequest {
+        new_cash_krw,
+        use_excess_cash: excess_cash,
+        mode,
+        ..Default::default()
+    };
+
+    let plan = simulate_rebalance(&analytics, &ips, &req);
+
+    println!(
+        "=== PBai 2-Track 리밸런싱 시뮬레이션 ({}) ===",
+        if mock { "MOCK" } else { "LIVE" }
+    );
+    println!("- 방식: {}", plan.mode.label_ko());
+    println!(
+        "- 신규 예산: {}원 | 초과현금 활용: {}원 | 축소 매도: {}원 | 총 배분 가능: {}원",
+        fmt_num(plan.new_cash_krw),
+        fmt_num(plan.excess_cash_deployed_krw),
+        fmt_num(plan.total_trim_krw),
+        fmt_num(plan.total_deployable_krw)
+    );
+    println!(
+        "- Track A: {}% -> {}% (목표 {}%) | Track B: {}% -> {}% (목표 {}%) | 현금: {}% -> {}%",
+        plan.before_track_a_pct,
+        plan.after_track_a_pct,
+        ips.target_track_a_pct,
+        plan.before_track_b_pct,
+        plan.after_track_b_pct,
+        ips.target_track_b_pct,
+        plan.before_cash_pct,
+        plan.after_cash_pct
+    );
+    println!(
+        "- L1 목표 괴리 합계: {}%p -> {}%p | 예상 총 수수료/환전비용: {}원 | 미배분 잔여: {}원",
+        plan.drift_l1_before_pct,
+        plan.drift_l1_after_pct,
+        fmt_num(plan.estimated_total_fee_krw),
+        fmt_num(plan.unallocated_cash_krw)
+    );
+
+    println!("\n[종목별 시뮬레이션 주문 제안 ({}건)]", plan.suggestions.len());
+    for s in &plan.suggestions {
+        println!(
+            "  [{:<4}] {:<8} {:<22} | {:>7}주 | {}원 (수수료 {}원) | 비중 {}% -> {}% | {}",
+            s.side.label_ko(),
+            s.symbol,
+            s.name,
+            s.estimated_shares,
+            fmt_num(s.suggested_krw),
+            fmt_num(s.estimated_fee_krw),
+            s.before_weight_pct,
+            s.after_weight_pct,
+            s.rationale
+        );
+    }
+    if !plan.notes.is_empty() {
+        println!("\n[참고 사항]");
+        for n in &plan.notes {
+            println!("  - {n}");
+        }
+    }
+
+    if save {
+        let id = store.save_rebalance_plan(&plan)?;
+        println!("\n저장 완료: rebalance_plans id={}", &id.to_string()[..8]);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cmd_backtest(
+    cfg: &AppConfig,
+    schedule_arg: ScheduleArg,
+    threshold: f64,
+    capital: i64,
+    dca: i64,
+    count: usize,
+    save: bool,
+    mock: bool,
+) -> Result<()> {
+    let store = Storage::open(&cfg.storage.db_path)?;
+    let overrides = store.list_asset_overrides()?;
+    let ips = store.get_ips_policy()?;
+    let provider = make_provider(cfg, mock)?;
+    let snapshot = provider.fetch_portfolio_snapshot(&overrides).await?;
+    let analytics = compute_analytics(&snapshot, &ips, None);
+
+    let mut candles_map: BTreeMap<String, Vec<OhlcBar>> = BTreeMap::new();
+    let mut weights: BTreeMap<String, Decimal> = BTreeMap::new();
+    for h in &analytics.holdings {
+        if h.portfolio_weight_pct > Decimal::ZERO {
+            if let Ok(bars) = fetch_symbol_bars(&provider, &h.symbol, count).await {
+                if bars.len() >= 2 {
+                    candles_map.insert(h.symbol.clone(), bars);
+                    weights.insert(h.symbol.clone(), h.portfolio_weight_pct);
+                }
+            }
+        }
+    }
+
+    let schedule = match schedule_arg {
+        ScheduleArg::BuyAndHold => RebalanceSchedule::BuyAndHold,
+        ScheduleArg::Monthly => RebalanceSchedule::Monthly,
+        ScheduleArg::Quarterly => RebalanceSchedule::Quarterly,
+        ScheduleArg::Threshold => RebalanceSchedule::ThresholdPct(
+            Decimal::from_f64_retain(threshold)
+                .unwrap_or(dec!(5.0))
+                .round_dp(1),
+        ),
+    };
+
+    let base_cfg = BacktestConfig {
+        initial_capital_krw: Decimal::from(capital.max(100_000)),
+        monthly_contribution_krw: Decimal::from(dca.max(0)),
+        target_weights_pct: weights,
+        schedule,
+        fee_bps: dec!(10),
+        risk_free_rate_pct: dec!(3.5),
+    };
+
+    let selected = run_backtest(&base_cfg, &candles_map)
+        .ok_or_else(|| anyhow!("공통 거래일이 부족하여 백테스트를 실행할 수 없습니다"))?;
+    let baseline = run_backtest(
+        &BacktestConfig {
+            schedule: RebalanceSchedule::BuyAndHold,
+            ..base_cfg
+        },
+        &candles_map,
+    );
+
+    println!(
+        "=== PBai 멀티자산 백테스트 Tear Sheet ({}, {} ~ {}, {}거래일) ===",
+        if mock { "MOCK" } else { "LIVE" },
+        selected.start_date,
+        selected.end_date,
+        selected.trading_days
+    );
+    let print_row = |label: &str, r: &pbai_core::BacktestResult| {
+        println!(
+            "  {:<26} | 최종 {}원 | 총수익 {:>6}% | CAGR {:>6}% | 변동성 {:>5}% | Sharpe {:>5} | MDD {:>6}% | 리밸 {}회 (수수료 {}원)",
+            label,
+            fmt_num(r.final_equity_krw),
+            r.total_return_pct,
+            r.cagr_pct,
+            r.annualized_volatility_pct,
+            r.sharpe_ratio,
+            r.max_drawdown_pct,
+            r.rebalance_count,
+            fmt_num(r.total_fees_krw)
+        );
+    };
+    print_row(&selected.schedule.label_ko(), &selected);
+    if let Some(bnh) = &baseline {
+        if selected.schedule != RebalanceSchedule::BuyAndHold {
+            print_row("비교: Buy & Hold", bnh);
+        }
+    }
+
+    if save {
+        let id = store.save_backtest_run(&selected)?;
+        println!("\n저장 완료: backtest_runs id={}", &id.to_string()[..8]);
     }
     Ok(())
 }

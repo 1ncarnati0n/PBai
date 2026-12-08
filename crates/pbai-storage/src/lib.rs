@@ -6,8 +6,9 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use pbai_core::{
     ActionKind, ActionPriority, ActionStatus, AgentRoutingPolicy, AssetClass,
-    AssetClassificationOverride, Currency, FxExposure, IpsPolicy, PortfolioSnapshot,
-    StrategyAction, StrategyHorizon, StrategyReport, Track, UiPreferences,
+    AssetClassificationOverride, BacktestResult, Currency, FxExposure, IpsPolicy,
+    PortfolioSnapshot, RebalancePlan, StrategyAction, StrategyHorizon, StrategyReport, Track,
+    UiPreferences, WatchlistItem,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use rust_decimal::Decimal;
@@ -143,6 +144,40 @@ impl Storage {
             );
             CREATE INDEX IF NOT EXISTS idx_actions_status_updated
                 ON strategy_actions(status, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS watchlist_items (
+                symbol TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                track TEXT NOT NULL,
+                note TEXT,
+                added_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS rebalance_plans (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                new_cash_krw TEXT NOT NULL,
+                drift_before_pct TEXT NOT NULL,
+                drift_after_pct TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_rebalance_created
+                ON rebalance_plans(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS backtest_runs (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                schedule_label TEXT NOT NULL,
+                start_date TEXT NOT NULL,
+                end_date TEXT NOT NULL,
+                cagr_pct TEXT NOT NULL,
+                sharpe_ratio TEXT NOT NULL,
+                max_drawdown_pct TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_backtest_created
+                ON backtest_runs(created_at DESC);
             ",
         )?;
         Ok(())
@@ -614,6 +649,180 @@ impl Storage {
 
         Ok(Uuid::parse_str(target_id_str).unwrap_or_else(|_| Uuid::nil()))
     }
+
+    /// Inserts or updates a tracked watchlist item.
+    pub fn upsert_watchlist_item(&self, item: &WatchlistItem) -> Result<(), StorageError> {
+        let track_json = serde_json::to_string(&item.track)?;
+        self.conn.execute(
+            "INSERT INTO watchlist_items (symbol, name, track, note, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(symbol) DO UPDATE SET
+                name = excluded.name,
+                track = excluded.track,
+                note = excluded.note,
+                added_at = excluded.added_at",
+            params![
+                item.symbol.trim().to_uppercase(),
+                item.name,
+                track_json,
+                item.note,
+                item.added_at.to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Removes a watchlist item by symbol. Returns `true` if a row was deleted.
+    pub fn remove_watchlist_item(&self, symbol: &str) -> Result<bool, StorageError> {
+        let deleted = self.conn.execute(
+            "DELETE FROM watchlist_items WHERE symbol = ?1",
+            params![symbol.trim().to_uppercase()],
+        )?;
+        Ok(deleted > 0)
+    }
+
+    /// Lists all watchlist items ordered by `added_at DESC`.
+    pub fn list_watchlist_items(&self) -> Result<Vec<WatchlistItem>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT symbol, name, track, note, added_at
+             FROM watchlist_items
+             ORDER BY added_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let symbol: String = r.get(0)?;
+            let name: String = r.get(1)?;
+            let track_s: String = r.get(2)?;
+            let note: Option<String> = r.get(3)?;
+            let added_s: String = r.get(4)?;
+            Ok((symbol, name, track_s, note, added_s))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (symbol, name, track_s, note, added_s) = row?;
+            let track: Track = serde_json::from_str(&track_s).unwrap_or(Track::KrwTrack);
+            let added_at = DateTime::parse_from_rfc3339(&added_s)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            out.push(WatchlistItem {
+                symbol,
+                name,
+                track,
+                note,
+                added_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Persists a simulated rebalancing plan and returns its generated UUID.
+    pub fn save_rebalance_plan(&self, plan: &RebalancePlan) -> Result<Uuid, StorageError> {
+        let id = Uuid::new_v4();
+        let now = Utc::now().to_rfc3339();
+        let mode_json = serde_json::to_string(&plan.mode)?;
+        let payload_json = serde_json::to_string(plan)?;
+        self.conn.execute(
+            "INSERT INTO rebalance_plans
+             (id, created_at, mode, new_cash_krw, drift_before_pct, drift_after_pct, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id.to_string(),
+                now,
+                mode_json,
+                plan.new_cash_krw.to_string(),
+                plan.drift_l1_before_pct.to_string(),
+                plan.drift_l1_after_pct.to_string(),
+                payload_json
+            ],
+        )?;
+        Ok(id)
+    }
+
+    /// Lists recent persisted rebalancing plans (`limit` newest first).
+    pub fn list_rebalance_plans(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(Uuid, DateTime<Utc>, RebalancePlan)>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, created_at, payload_json
+             FROM rebalance_plans
+             ORDER BY created_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            let id_s: String = r.get(0)?;
+            let created_s: String = r.get(1)?;
+            let payload_s: String = r.get(2)?;
+            Ok((id_s, created_s, payload_s))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (id_s, created_s, payload_s) = row?;
+            let id = Uuid::parse_str(&id_s).unwrap_or_else(|_| Uuid::nil());
+            let created_at = DateTime::parse_from_rfc3339(&created_s)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            let plan: RebalancePlan = serde_json::from_str(&payload_s)?;
+            out.push((id, created_at, plan));
+        }
+        Ok(out)
+    }
+
+    /// Persists a completed backtest run and returns its generated UUID.
+    pub fn save_backtest_run(&self, result: &BacktestResult) -> Result<Uuid, StorageError> {
+        let id = Uuid::new_v4();
+        let now = Utc::now().to_rfc3339();
+        let payload_json = serde_json::to_string(result)?;
+        self.conn.execute(
+            "INSERT INTO backtest_runs
+             (id, created_at, schedule_label, start_date, end_date, cagr_pct, sharpe_ratio, max_drawdown_pct, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id.to_string(),
+                now,
+                result.schedule.label_ko(),
+                result.start_date,
+                result.end_date,
+                result.cagr_pct.to_string(),
+                result.sharpe_ratio.to_string(),
+                result.max_drawdown_pct.to_string(),
+                payload_json
+            ],
+        )?;
+        Ok(id)
+    }
+
+    /// Lists recent persisted backtest runs (`limit` newest first).
+    pub fn list_backtest_runs(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(Uuid, DateTime<Utc>, BacktestResult)>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, created_at, payload_json
+             FROM backtest_runs
+             ORDER BY created_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            let id_s: String = r.get(0)?;
+            let created_s: String = r.get(1)?;
+            let payload_s: String = r.get(2)?;
+            Ok((id_s, created_s, payload_s))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (id_s, created_s, payload_s) = row?;
+            let id = Uuid::parse_str(&id_s).unwrap_or_else(|_| Uuid::nil());
+            let created_at = DateTime::parse_from_rfc3339(&created_s)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            let run: BacktestResult = serde_json::from_str(&payload_s)?;
+            out.push((id, created_at, run));
+        }
+        Ok(out)
+    }
 }
 
 fn parse_horizon(s: &str) -> Option<StrategyHorizon> {
@@ -802,5 +1011,63 @@ mod tests {
         };
         store.save_ui_preferences(&custom_ui).unwrap();
         assert_eq!(store.get_ui_preferences().unwrap(), custom_ui);
+
+        // Watchlist
+        store
+            .upsert_watchlist_item(&WatchlistItem {
+                symbol: "qqq".to_string(),
+                name: "Invesco QQQ".to_string(),
+                track: Track::UsdDirectTrack,
+                note: Some("Core tech".to_string()),
+                added_at: Utc::now(),
+            })
+            .unwrap();
+        let wl = store.list_watchlist_items().unwrap();
+        assert_eq!(wl.len(), 1);
+        assert_eq!(wl[0].symbol, "QQQ");
+        assert!(store.remove_watchlist_item("QQQ").unwrap());
+        assert!(store.list_watchlist_items().unwrap().is_empty());
+
+        // RebalancePlan + BacktestResult round-trip
+        let analytics = pbai_core::compute_analytics(&snap, &updated_ips, None);
+        let plan = pbai_core::simulate_rebalance(
+            &analytics,
+            &updated_ips,
+            &pbai_core::RebalanceRequest {
+                new_cash_krw: Decimal::from(1_000_000),
+                ..Default::default()
+            },
+        );
+        let plan_id = store.save_rebalance_plan(&plan).unwrap();
+        let plans = store.list_rebalance_plans(5).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].0, plan_id);
+        assert_eq!(plans[0].2.new_cash_krw, Decimal::from(1_000_000));
+
+        let bt = BacktestResult {
+            schedule: pbai_core::RebalanceSchedule::Monthly,
+            start_date: "2026-01-01".to_string(),
+            end_date: "2026-06-01".to_string(),
+            trading_days: 100,
+            initial_capital_krw: Decimal::from(10_000_000),
+            total_contributed_krw: Decimal::from(10_000_000),
+            final_equity_krw: Decimal::from(10_850_000),
+            total_return_pct: Decimal::from(85) / Decimal::from(10),
+            cagr_pct: Decimal::from(22),
+            annualized_volatility_pct: Decimal::from(14),
+            sharpe_ratio: Decimal::from(13) / Decimal::from(10),
+            sortino_ratio: Decimal::from(18) / Decimal::from(10),
+            calmar_ratio: Decimal::from(21) / Decimal::from(10),
+            max_drawdown_pct: Decimal::from(-7),
+            rebalance_count: 4,
+            total_fees_krw: Decimal::from(4500),
+            turnover_pct: Decimal::from(18),
+            equity_curve: Vec::new(),
+        };
+        let bt_id = store.save_backtest_run(&bt).unwrap();
+        let runs = store.list_backtest_runs(5).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].0, bt_id);
+        assert_eq!(runs[0].2.rebalance_count, 4);
     }
 }

@@ -1120,6 +1120,16 @@ impl Default for UiPreferences {
     }
 }
 
+/// User-tracked watchlist security stored locally in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchlistItem {
+    pub symbol: String,
+    pub name: String,
+    pub track: Track,
+    pub note: Option<String>,
+    pub added_at: DateTime<Utc>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
