@@ -440,7 +440,7 @@ impl AgentRole {
             AgentRole::WeeklyReviewer => "주간 리스크 매니저",
             AgentRole::DailyDesk => "일간 데스크",
             AgentRole::AdvisorChat => "대화형 어드바이저",
-            AgentRole::ClassifierSummarizer => "GPT 서브에이전트 (사전분석·분류)",
+            AgentRole::ClassifierSummarizer => "서브에이전트 (사전분석·분류)",
         }
     }
 
@@ -452,7 +452,7 @@ impl AgentRole {
             AgentRole::DailyDesk => "KR+US 장 통합 데일리 브리핑 및 오늘의 직접 매매 체크리스트",
             AgentRole::AdvisorChat => "현재 2-Track 포트폴리오·활성 전략 기반 실시간 Q&A",
             AgentRole::ClassifierSummarizer => {
-                "Claude 분석 전 사전 리스크·환노출 점검 및 분류/압축 (Claude·Gemini 제외, GPT 전용)"
+                "메인 전략 분석 전 사전 리스크·환노출 점검 및 분류/압축 (Claude · OpenAI GPT 모두 지원, Gemini 제외)"
             }
         }
     }
@@ -543,21 +543,31 @@ impl LlmProvider {
     pub fn label_ko(&self) -> &'static str {
         match self {
             LlmProvider::AnthropicClaude => "Anthropic Claude",
-            LlmProvider::OpenAiGpt => "OpenAI GPT (Non-Claude/Gemini)",
+            LlmProvider::OpenAiGpt => "OpenAI GPT",
         }
     }
 }
 
-/// Enforces that subagents never run on Claude or Gemini models.
+/// Infers the LLM provider from a model ID (`claude*` -> Anthropic Claude, otherwise OpenAI GPT).
+pub fn infer_provider_for_model(model_id: &str) -> LlmProvider {
+    if model_id.trim().to_lowercase().contains("claude") {
+        LlmProvider::AnthropicClaude
+    } else {
+        LlmProvider::OpenAiGpt
+    }
+}
+
+/// Validates subagent models: allows both Anthropic Claude and OpenAI GPT/reasoning models,
+/// while excluding Gemini and empty strings.
 pub fn is_allowed_subagent_model(model_id: &str) -> Result<(), String> {
     let trimmed = model_id.trim();
     if trimmed.is_empty() {
         return Err("서브에이전트 모델 ID는 비어 있을 수 없습니다.".to_string());
     }
     let lower = trimmed.to_lowercase();
-    if lower.contains("claude") || lower.contains("gemini") {
+    if lower.contains("gemini") {
         return Err(format!(
-            "서브에이전트는 Claude 및 Gemini 계열 모델을 사용할 수 없습니다 (입력됨: '{trimmed}'). OpenAI GPT 계열(예: gpt-6.1-terra, gpt-6-luna)을 지정하세요."
+            "서브에이전트는 Gemini 계열 모델을 사용할 수 없습니다 (입력됨: '{trimmed}'). Anthropic Claude 또는 OpenAI GPT 계열을 지정하세요."
         ));
     }
     Ok(())
@@ -676,7 +686,7 @@ impl AgentRoutingPolicy {
     }
 
     /// Builds a preset policy by resolving Claude tiers against `claude_catalog` and
-    /// subagent (`ClassifierSummarizer`) strictly against `gpt_catalog` (never Claude/Gemini).
+    /// subagent (`ClassifierSummarizer`) against `claude_catalog` / `gpt_catalog` (never Gemini).
     pub fn from_preset_with_catalogs(
         preset: AgentPreset,
         claude_catalog: &[ClaudeModelInfo],
@@ -694,21 +704,24 @@ impl AgentRoutingPolicy {
             fallback.to_string()
         };
 
-        let pick_gpt = |prefixes: &[&str], fallback: &str| -> String {
+        let pick_gpt = |prefixes: &[&str]| -> Option<String> {
             for prefix in prefixes {
                 if let Some(found) = gpt_catalog.iter().find(|m| {
-                    m.id.to_lowercase().contains(prefix) && is_allowed_subagent_model(&m.id).is_ok()
+                    let lower = m.id.to_lowercase();
+                    !lower.contains("claude")
+                        && lower.contains(prefix)
+                        && is_allowed_subagent_model(&m.id).is_ok()
                 }) {
-                    return found.id.clone();
+                    return Some(found.id.clone());
                 }
             }
-            if let Some(any_gpt) = gpt_catalog
+            gpt_catalog
                 .iter()
-                .find(|m| is_allowed_subagent_model(&m.id).is_ok())
-            {
-                return any_gpt.id.clone();
-            }
-            fallback.to_string()
+                .find(|m| {
+                    !m.id.to_lowercase().contains("claude")
+                        && is_allowed_subagent_model(&m.id).is_ok()
+                })
+                .map(|m| m.id.clone())
         };
 
         let fable = pick_tier(claude_catalog, &["claude-fable", "fable"], "claude-opus-5-5");
@@ -724,8 +737,7 @@ impl AgentRoutingPolicy {
             "claude-haiku-5-5",
         );
 
-        let gpt_fast = pick_gpt(&["gpt-6-luna", "gpt-5.4-nano", "nano", "mini"], "gpt-6-luna");
-        let gpt_smart = pick_gpt(&["gpt-6.1-terra", "gpt-6.2-sol", "gpt-5"], "gpt-6.1-terra");
+        let gpt_fast = pick_gpt(&["gpt-6-luna", "gpt-5.4-nano", "nano", "mini"]);
 
         let profiles = match preset {
             AgentPreset::Max => vec![
@@ -768,15 +780,15 @@ impl AgentRoutingPolicy {
                 AgentProfile {
                     role: AgentRole::AdvisorChat,
                     provider: LlmProvider::AnthropicClaude,
-                    model_id: sonnet,
+                    model_id: sonnet.clone(),
                     effort: EffortLevel::Low,
                     max_tokens: 2048,
                     custom_instruction: None,
                 },
                 AgentProfile {
                     role: AgentRole::ClassifierSummarizer,
-                    provider: LlmProvider::OpenAiGpt,
-                    model_id: gpt_smart,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: sonnet,
                     effort: EffortLevel::Medium,
                     max_tokens: 1536,
                     custom_instruction: None,
@@ -825,63 +837,69 @@ impl AgentRoutingPolicy {
                 },
                 AgentProfile {
                     role: AgentRole::ClassifierSummarizer,
-                    provider: LlmProvider::OpenAiGpt,
-                    model_id: gpt_smart,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: haiku,
                     effort: EffortLevel::Low,
                     max_tokens: 1200,
                     custom_instruction: None,
                 },
             ],
-            AgentPreset::Saver => vec![
-                AgentProfile {
-                    role: AgentRole::QuarterlyCio,
-                    provider: LlmProvider::AnthropicClaude,
-                    model_id: sonnet.clone(),
-                    effort: EffortLevel::Medium,
-                    max_tokens: 4096,
-                    custom_instruction: None,
-                },
-                AgentProfile {
-                    role: AgentRole::MonthlyAllocator,
-                    provider: LlmProvider::AnthropicClaude,
-                    model_id: sonnet,
-                    effort: EffortLevel::Medium,
-                    max_tokens: 4096,
-                    custom_instruction: None,
-                },
-                AgentProfile {
-                    role: AgentRole::WeeklyReviewer,
-                    provider: LlmProvider::AnthropicClaude,
-                    model_id: haiku.clone(),
-                    effort: EffortLevel::Low,
-                    max_tokens: 3072,
-                    custom_instruction: None,
-                },
-                AgentProfile {
-                    role: AgentRole::DailyDesk,
-                    provider: LlmProvider::AnthropicClaude,
-                    model_id: haiku.clone(),
-                    effort: EffortLevel::Low,
-                    max_tokens: 3072,
-                    custom_instruction: None,
-                },
-                AgentProfile {
-                    role: AgentRole::AdvisorChat,
-                    provider: LlmProvider::AnthropicClaude,
-                    model_id: haiku,
-                    effort: EffortLevel::Low,
-                    max_tokens: 2048,
-                    custom_instruction: None,
-                },
-                AgentProfile {
-                    role: AgentRole::ClassifierSummarizer,
-                    provider: LlmProvider::OpenAiGpt,
-                    model_id: gpt_fast,
-                    effort: EffortLevel::Low,
-                    max_tokens: 1024,
-                    custom_instruction: None,
-                },
-            ],
+            AgentPreset::Saver => {
+                let (sub_provider, sub_model) = match gpt_fast {
+                    Some(gpt_id) => (LlmProvider::OpenAiGpt, gpt_id),
+                    None => (LlmProvider::AnthropicClaude, haiku.clone()),
+                };
+                vec![
+                    AgentProfile {
+                        role: AgentRole::QuarterlyCio,
+                        provider: LlmProvider::AnthropicClaude,
+                        model_id: sonnet.clone(),
+                        effort: EffortLevel::Medium,
+                        max_tokens: 4096,
+                        custom_instruction: None,
+                    },
+                    AgentProfile {
+                        role: AgentRole::MonthlyAllocator,
+                        provider: LlmProvider::AnthropicClaude,
+                        model_id: sonnet,
+                        effort: EffortLevel::Medium,
+                        max_tokens: 4096,
+                        custom_instruction: None,
+                    },
+                    AgentProfile {
+                        role: AgentRole::WeeklyReviewer,
+                        provider: LlmProvider::AnthropicClaude,
+                        model_id: haiku.clone(),
+                        effort: EffortLevel::Low,
+                        max_tokens: 3072,
+                        custom_instruction: None,
+                    },
+                    AgentProfile {
+                        role: AgentRole::DailyDesk,
+                        provider: LlmProvider::AnthropicClaude,
+                        model_id: haiku.clone(),
+                        effort: EffortLevel::Low,
+                        max_tokens: 3072,
+                        custom_instruction: None,
+                    },
+                    AgentProfile {
+                        role: AgentRole::AdvisorChat,
+                        provider: LlmProvider::AnthropicClaude,
+                        model_id: haiku,
+                        effort: EffortLevel::Low,
+                        max_tokens: 2048,
+                        custom_instruction: None,
+                    },
+                    AgentProfile {
+                        role: AgentRole::ClassifierSummarizer,
+                        provider: sub_provider,
+                        model_id: sub_model,
+                        effort: EffortLevel::Low,
+                        max_tokens: 1024,
+                        custom_instruction: None,
+                    },
+                ]
+            }
         };
 
         Self {
@@ -904,14 +922,16 @@ impl AgentRoutingPolicy {
             })
     }
 
-    /// Migrates any older persisted subagent profile that still holds a Claude/Gemini ID
-    /// over to OpenAI GPT (`gpt-6.1-terra`).
+    /// Ensures persisted subagent profiles avoid disallowed models (Gemini/empty)
+    /// and keeps each role's `provider` synchronized with its `model_id`.
     pub fn sanitize_subagent_roles(&mut self) {
         for p in &mut self.profiles {
             if p.role.is_subagent() {
-                p.provider = LlmProvider::OpenAiGpt;
                 if is_allowed_subagent_model(&p.model_id).is_err() {
-                    p.model_id = "gpt-6.1-terra".to_string();
+                    p.model_id = "claude-haiku-5-5".to_string();
+                    p.provider = LlmProvider::AnthropicClaude;
+                } else {
+                    p.provider = infer_provider_for_model(&p.model_id);
                 }
             } else {
                 p.provider = LlmProvider::AnthropicClaude;
@@ -929,7 +949,7 @@ impl AgentRoutingPolicy {
         }
         self.active_preset = None;
         let provider = if role.is_subagent() {
-            LlmProvider::OpenAiGpt
+            infer_provider_for_model(&model_id)
         } else {
             LlmProvider::AnthropicClaude
         };
@@ -1175,22 +1195,24 @@ mod tests {
             max_policy
                 .profile_for(AgentRole::ClassifierSummarizer)
                 .provider,
-            LlmProvider::OpenAiGpt
+            LlmProvider::AnthropicClaude
         );
         assert_eq!(
             max_policy
                 .profile_for(AgentRole::ClassifierSummarizer)
                 .model_id,
-            "gpt-6.1-terra"
+            "claude-sonnet-4-6"
         );
     }
 
     #[test]
-    fn subagent_rejects_claude_and_gemini_models() {
+    fn subagent_allows_claude_and_gpt_and_rejects_gemini() {
         assert!(is_allowed_subagent_model("gpt-6.1-terra").is_ok());
         assert!(is_allowed_subagent_model("gpt-6-luna").is_ok());
-        assert!(is_allowed_subagent_model("claude-haiku-5-5").is_err());
+        assert!(is_allowed_subagent_model("claude-haiku-5-5").is_ok());
+        assert!(is_allowed_subagent_model("claude-sonnet-5-5").is_ok());
         assert!(is_allowed_subagent_model("gemini-2.5-flash").is_err());
+        assert!(is_allowed_subagent_model("   ").is_err());
 
         let mut policy = AgentRoutingPolicy::default();
         assert!(policy
@@ -1198,7 +1220,13 @@ mod tests {
                 AgentRole::ClassifierSummarizer,
                 "claude-sonnet-5-5".to_string()
             )
-            .is_err());
+            .is_ok());
+        assert_eq!(
+            policy
+                .profile_for(AgentRole::ClassifierSummarizer)
+                .provider,
+            LlmProvider::AnthropicClaude
+        );
         assert!(policy
             .try_set_profile_model(
                 AgentRole::ClassifierSummarizer,
@@ -1208,6 +1236,12 @@ mod tests {
         assert!(policy
             .try_set_profile_model(AgentRole::ClassifierSummarizer, "gpt-6-luna".to_string())
             .is_ok());
+        assert_eq!(
+            policy
+                .profile_for(AgentRole::ClassifierSummarizer)
+                .provider,
+            LlmProvider::OpenAiGpt
+        );
     }
 
     #[test]

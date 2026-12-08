@@ -1,13 +1,16 @@
 use std::time::Duration;
 
 use pbai_core::{
-    is_allowed_subagent_model, AgentProfile, ClaudeModelInfo, ConfigError, IpsPolicy,
-    OpenAiConfig, PortfolioAnalytics, StrategyHorizon,
+    infer_provider_for_model, is_allowed_subagent_model, AgentProfile, ClaudeConfig,
+    ClaudeModelInfo, ConfigError, IpsPolicy, LlmProvider, OpenAiConfig, PortfolioAnalytics,
+    PortfolioQuantReport, RebalancePlan, StrategyHorizon,
 };
 use reqwest::{Client, StatusCode};
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::ClaudeClient;
 
 #[derive(Debug, Error)]
 pub enum SubagentError {
@@ -23,7 +26,162 @@ pub enum SubagentError {
     Parse(String),
 }
 
-/// Non-Claude, non-Gemini OpenAI GPT client dedicated to subagent pre-analysis,
+/// Builds the shared system + user prompt pair used by both Claude and OpenAI GPT
+/// subagents for pre-analysis brief generation.
+pub fn build_preanalysis_prompts(
+    analytics: &PortfolioAnalytics,
+    ips: &IpsPolicy,
+    horizon: StrategyHorizon,
+    quant: Option<&PortfolioQuantReport>,
+    rebalance: Option<&RebalancePlan>,
+) -> (String, String) {
+    let analytics_json = serde_json::to_string_pretty(analytics).unwrap_or_default();
+    let ips_json = serde_json::to_string_pretty(ips).unwrap_or_default();
+
+    let system = "당신은 메인 전략가(Claude)를 보좌하는 정량 리스크 사전분석 서브에이전트입니다.\n\
+                  반드시 제공된 JSON 수치만 사용해 간결하고 구조화된 사전 점검 브리프(한국어 10~15줄 이내)를 작성하십시오.\n\
+                  포함 항목:\n\
+                  1) Track A vs Track B 비중 괴리, 고상관 종목 쌍(≥0.85), 1일 95% VaR 리스크 Top 3\n\
+                  2) 국내상장 해외ETF(UH/H)와 미국직접 ETF 간 실질 중복·환노출 체크포인트\n\
+                  3) Cash-First 리밸런싱 우선순위 및 메인 전략가가 짚어야 할 핵심 질문 3가지"
+        .to_string();
+
+    let mut user = format!(
+        "대상 전략 주기: {} ({})\n\n[IPS]\n{}\n\n[정량 스냅샷]\n{}",
+        horizon.label_ko(),
+        horizon.as_str(),
+        ips_json,
+        analytics_json
+    );
+    if let Some(q) = quant {
+        let q_json = serde_json::to_string_pretty(q).unwrap_or_default();
+        user.push_str(&format!("\n\n[정량 리스크·상관계수]\n{q_json}"));
+    }
+    if let Some(plan) = rebalance {
+        let p_json = serde_json::to_string_pretty(plan).unwrap_or_default();
+        user.push_str(&format!("\n\n[Cash-First 리밸런싱]\n{p_json}"));
+    }
+
+    (system, user)
+}
+
+/// Output metadata returned from unified dual-provider subagent execution.
+#[derive(Debug, Clone)]
+pub struct SubagentRunResult {
+    pub brief: String,
+    pub provider: LlmProvider,
+    pub model_id: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub used_fallback: bool,
+}
+
+/// Executes the pre-analysis subagent on the configured provider (Anthropic Claude or
+/// OpenAI GPT), automatically falling back to the other configured provider if the
+/// selected provider's API key is missing.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_subagent_preanalysis(
+    claude_cfg: &ClaudeConfig,
+    openai_cfg: &OpenAiConfig,
+    profile: &AgentProfile,
+    analytics: &PortfolioAnalytics,
+    ips: &IpsPolicy,
+    horizon: StrategyHorizon,
+    quant: Option<&PortfolioQuantReport>,
+    rebalance: Option<&RebalancePlan>,
+) -> Result<SubagentRunResult, String> {
+    is_allowed_subagent_model(&profile.model_id)?;
+    let target_provider = infer_provider_for_model(&profile.model_id);
+
+    match target_provider {
+        LlmProvider::AnthropicClaude => {
+            if claude_cfg.is_configured() {
+                let client =
+                    ClaudeClient::new(claude_cfg.clone()).map_err(|e| e.to_string())?;
+                let (brief, input_tokens, output_tokens) = client
+                    .run_preanalysis_brief(profile, analytics, ips, horizon, quant, rebalance)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(SubagentRunResult {
+                    brief,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: profile.model_id.clone(),
+                    input_tokens,
+                    output_tokens,
+                    used_fallback: false,
+                })
+            } else if openai_cfg.is_configured() {
+                let mut fb_profile = profile.clone();
+                fb_profile.provider = LlmProvider::OpenAiGpt;
+                fb_profile.model_id = openai_cfg.subagent_model.clone();
+                let client =
+                    OpenAiSubagentClient::new(openai_cfg.clone()).map_err(|e| e.to_string())?;
+                let (brief, input_tokens, output_tokens) = client
+                    .run_preanalysis_brief(&fb_profile, analytics, ips, horizon, quant, rebalance)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(SubagentRunResult {
+                    brief,
+                    provider: LlmProvider::OpenAiGpt,
+                    model_id: fb_profile.model_id,
+                    input_tokens,
+                    output_tokens,
+                    used_fallback: true,
+                })
+            } else {
+                Err("ANTHROPIC_API_KEY / OPENAI_API_KEY 모두 미설정".to_string())
+            }
+        }
+        LlmProvider::OpenAiGpt => {
+            if openai_cfg.is_configured() {
+                let client =
+                    OpenAiSubagentClient::new(openai_cfg.clone()).map_err(|e| e.to_string())?;
+                let (brief, input_tokens, output_tokens) = client
+                    .run_preanalysis_brief(profile, analytics, ips, horizon, quant, rebalance)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(SubagentRunResult {
+                    brief,
+                    provider: LlmProvider::OpenAiGpt,
+                    model_id: profile.model_id.clone(),
+                    input_tokens,
+                    output_tokens,
+                    used_fallback: false,
+                })
+            } else if claude_cfg.is_configured() {
+                let mut fb_profile = profile.clone();
+                fb_profile.provider = LlmProvider::AnthropicClaude;
+                let candidate = claude_cfg
+                    .model_classifier
+                    .as_deref()
+                    .filter(|m| {
+                        is_allowed_subagent_model(m).is_ok()
+                            && infer_provider_for_model(m) == LlmProvider::AnthropicClaude
+                    })
+                    .unwrap_or("claude-haiku-5-5");
+                fb_profile.model_id = candidate.to_string();
+                let client =
+                    ClaudeClient::new(claude_cfg.clone()).map_err(|e| e.to_string())?;
+                let (brief, input_tokens, output_tokens) = client
+                    .run_preanalysis_brief(&fb_profile, analytics, ips, horizon, quant, rebalance)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(SubagentRunResult {
+                    brief,
+                    provider: LlmProvider::AnthropicClaude,
+                    model_id: fb_profile.model_id,
+                    input_tokens,
+                    output_tokens,
+                    used_fallback: true,
+                })
+            } else {
+                Err("OPENAI_API_KEY / ANTHROPIC_API_KEY 모두 미설정".to_string())
+            }
+        }
+    }
+}
+
+/// OpenAI GPT client dedicated to OpenAI-backed subagent pre-analysis,
 /// classification, and portfolio brief generation.
 pub struct OpenAiSubagentClient {
     config: OpenAiConfig,
@@ -115,46 +273,47 @@ impl OpenAiSubagentClient {
         filter_gpt_models_response(&body)
     }
 
-    /// Runs a concise GPT pre-analysis brief over the Rust-computed 2-Track analytics
-    /// before the main Claude strategist produces the full strategy report.
+    /// Runs a concise GPT pre-analysis brief over the Rust-computed 2-Track analytics,
+    /// Quant Risk metrics, and Cash-First Rebalance simulation before Claude produces the strategy report.
     pub async fn run_preanalysis_brief(
         &self,
         profile: &AgentProfile,
         analytics: &PortfolioAnalytics,
         ips: &IpsPolicy,
         horizon: StrategyHorizon,
+        quant: Option<&PortfolioQuantReport>,
+        rebalance: Option<&RebalancePlan>,
     ) -> Result<(String, u64, u64), SubagentError> {
         is_allowed_subagent_model(&profile.model_id).map_err(SubagentError::DisallowedModel)?;
+        if infer_provider_for_model(&profile.model_id) != LlmProvider::OpenAiGpt {
+            return Err(SubagentError::DisallowedModel(format!(
+                "OpenAiSubagentClient 는 OpenAI 모델만 실행할 수 있습니다 (입력됨: '{}')",
+                profile.model_id
+            )));
+        }
         let api_key = self.config.require_api_key()?;
         let url = format!(
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
         );
 
-        let analytics_json = serde_json::to_string_pretty(analytics).unwrap_or_default();
-        let ips_json = serde_json::to_string_pretty(ips).unwrap_or_default();
-
-        let system = "당신은 메인 전략가(Claude)를 보좌하는 OpenAI GPT 정량 리스크 서브에이전트입니다.\n\
-                      반드시 제공된 JSON 수치만 사용해 간결하고 구조화된 사전 점검 브리프(한국어 10~15줄 이내)를 작성하십시오.\n\
-                      포함 항목:\n\
-                      1) Track A vs Track B 비중 괴리 및 핵심 집중 리스크 Top 3\n\
-                      2) 국내상장 해외ETF(UH/H)와 미국직접 ETF 간 실질 중복·환노출 체크포인트\n\
-                      3) 메인 전략가가 이번 주기 판단 시 반드시 짚어야 할 핵심 질문 3가지";
-
-        let user = format!(
-            "대상 전략 주기: {} ({})\n\n[IPS]\n{}\n\n[정량 스냅샷]\n{}",
-            horizon.label_ko(),
-            horizon.as_str(),
-            ips_json,
-            analytics_json
-        );
+        let (mut system, user) =
+            build_preanalysis_prompts(analytics, ips, horizon, quant, rebalance);
+        if let Some(extra) = profile
+            .custom_instruction
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            system.push_str("\n\n## 역할별 추가 지침\n");
+            system.push_str(extra.trim());
+        }
 
         let payload = ChatCompletionRequest {
             model: &profile.model_id,
             messages: vec![
                 ChatMessage {
                     role: "system",
-                    content: system.to_string(),
+                    content: system,
                 },
                 ChatMessage {
                     role: "user",
@@ -231,6 +390,9 @@ fn is_gpt_chat_model_id(id: &str) -> bool {
         return false;
     }
     let lower = id.to_lowercase();
+    if lower.contains("claude") {
+        return false;
+    }
     let is_chat_family = lower.starts_with("gpt-")
         || lower.starts_with("o1")
         || lower.starts_with("o3")
@@ -278,18 +440,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn subagent_rejects_claude_and_gemini_at_runtime() {
+    async fn openai_subagent_rejects_claude_and_gemini_and_claude_subagent_rejects_non_claude() {
         let client = OpenAiSubagentClient::new(OpenAiConfig {
             api_key: Some(secrecy::SecretString::from("sk-test-dummy".to_string())),
             base_url: "https://api.openai.com/v1".to_string(),
             subagent_model: "gpt-6.1-terra".to_string(),
+            subagent_model_override: None,
         })
         .unwrap();
 
-        let bad_profile = AgentProfile {
+        let bad_gemini_profile = AgentProfile {
             role: AgentRole::ClassifierSummarizer,
             provider: LlmProvider::OpenAiGpt,
             model_id: "gemini-2.5-flash".to_string(),
+            effort: EffortLevel::Low,
+            max_tokens: 1024,
+            custom_instruction: None,
+        };
+        let claude_profile = AgentProfile {
+            role: AgentRole::ClassifierSummarizer,
+            provider: LlmProvider::AnthropicClaude,
+            model_id: "claude-haiku-5-5".to_string(),
+            effort: EffortLevel::Low,
+            max_tokens: 1024,
+            custom_instruction: None,
+        };
+        let gpt_profile = AgentProfile {
+            role: AgentRole::ClassifierSummarizer,
+            provider: LlmProvider::OpenAiGpt,
+            model_id: "gpt-6.1-terra".to_string(),
             effort: EffortLevel::Low,
             max_tokens: 1024,
             custom_instruction: None,
@@ -308,9 +487,95 @@ mod tests {
         let analytics = pbai_core::compute_analytics(&snap, &dummy_ips, None);
 
         let err = client
-            .run_preanalysis_brief(&bad_profile, &analytics, &dummy_ips, StrategyHorizon::Daily)
+            .run_preanalysis_brief(
+                &bad_gemini_profile,
+                &analytics,
+                &dummy_ips,
+                StrategyHorizon::Daily,
+                None,
+                None,
+            )
             .await
             .expect_err("gemini should be rejected");
         assert!(matches!(err, SubagentError::DisallowedModel(_)));
+
+        let err_claude_on_oai = client
+            .run_preanalysis_brief(
+                &claude_profile,
+                &analytics,
+                &dummy_ips,
+                StrategyHorizon::Daily,
+                None,
+                None,
+            )
+            .await
+            .expect_err("claude id should be rejected by OpenAI endpoint");
+        assert!(matches!(err_claude_on_oai, SubagentError::DisallowedModel(_)));
+
+        let claude_client = ClaudeClient::new(ClaudeConfig {
+            api_key: Some(secrecy::SecretString::from("sk-ant-dummy".to_string())),
+            model_daily: "claude-sonnet-5-5".to_string(),
+            model_strategic: "claude-opus-5-5".to_string(),
+            model_quarterly: None,
+            model_monthly: None,
+            model_weekly: None,
+            model_advisor: None,
+            model_classifier: None,
+            base_url: "https://api.anthropic.com".to_string(),
+        })
+        .unwrap();
+        let err_gpt_on_claude = claude_client
+            .run_preanalysis_brief(
+                &gpt_profile,
+                &analytics,
+                &dummy_ips,
+                StrategyHorizon::Daily,
+                None,
+                None,
+            )
+            .await
+            .expect_err("gpt id should be rejected by Claude endpoint");
+        assert!(matches!(
+            err_gpt_on_claude,
+            crate::ClaudeError::DisallowedModel(_)
+        ));
+    }
+
+    #[test]
+    fn shared_preanalysis_prompts_include_analytics_ips_and_optional_quant_rebalance() {
+        let ips = IpsPolicy::default();
+        let snap = pbai_core::PortfolioSnapshot {
+            id: uuid::Uuid::new_v4(),
+            captured_at: chrono::Utc::now(),
+            account_seq: 1,
+            account_no_masked: "1234***5678".to_string(),
+            fx_usd_krw: rust_decimal::dec!(1400),
+            holdings: vec![],
+            cash: vec![],
+        };
+        let analytics = pbai_core::compute_analytics(&snap, &ips, None);
+        let quant = pbai_core::compute_portfolio_quant(
+            &analytics,
+            &std::collections::BTreeMap::new(),
+            rust_decimal::dec!(3.5),
+        );
+        let plan = pbai_core::simulate_rebalance(
+            &analytics,
+            &ips,
+            &pbai_core::RebalanceRequest::default(),
+        );
+
+        let (sys, usr) = build_preanalysis_prompts(
+            &analytics,
+            &ips,
+            StrategyHorizon::Daily,
+            Some(&quant),
+            Some(&plan),
+        );
+        assert!(sys.contains("정량 리스크 사전분석 서브에이전트"));
+        assert!(usr.contains("[IPS]"));
+        assert!(usr.contains("[정량 스냅샷]"));
+        assert!(usr.contains("[정량 리스크·상관계수]"));
+        assert!(usr.contains("[Cash-First 리밸런싱]"));
     }
 }

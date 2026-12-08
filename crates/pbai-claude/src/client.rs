@@ -3,7 +3,9 @@ use std::time::Duration;
 use chrono::Utc;
 use futures_util::StreamExt;
 use pbai_core::{
-    AgentProfile, ClaudeConfig, ClaudeModelInfo, ConfigError, EffortLevel, StrategyReport,
+    infer_provider_for_model, is_allowed_subagent_model, AgentProfile, ClaudeConfig,
+    ClaudeModelInfo, ConfigError, EffortLevel, IpsPolicy, LlmProvider, PortfolioAnalytics,
+    PortfolioQuantReport, RebalancePlan, StrategyHorizon, StrategyReport,
 };
 use reqwest::{Client, StatusCode};
 use secrecy::ExposeSecret;
@@ -21,6 +23,8 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 pub enum ClaudeError {
     #[error("설정 오류: {0}")]
     Config(#[from] ConfigError),
+    #[error("허용되지 않은 Claude 모델: {0}")]
+    DisallowedModel(String),
     #[error("HTTP 오류: {0}")]
     Http(#[from] reqwest::Error),
     #[error("Claude API 호출 실패 (status={status}): {body}")]
@@ -182,6 +186,46 @@ impl ClaudeClient {
 
         self.stream_messages(profile, system_full, messages, on_chunk)
             .await
+    }
+
+    /// Runs a concise Claude pre-analysis brief over 2-Track analytics, Quant Risk metrics,
+    /// and Cash-First Rebalance simulation before the main strategist produces the report.
+    pub async fn run_preanalysis_brief(
+        &self,
+        profile: &AgentProfile,
+        analytics: &PortfolioAnalytics,
+        ips: &IpsPolicy,
+        horizon: StrategyHorizon,
+        quant: Option<&PortfolioQuantReport>,
+        rebalance: Option<&RebalancePlan>,
+    ) -> Result<(String, u64, u64), ClaudeError> {
+        is_allowed_subagent_model(&profile.model_id).map_err(ClaudeError::DisallowedModel)?;
+        if infer_provider_for_model(&profile.model_id) != LlmProvider::AnthropicClaude {
+            return Err(ClaudeError::DisallowedModel(format!(
+                "ClaudeClient 는 Anthropic Claude 모델만 실행할 수 있습니다 (입력됨: '{}')",
+                profile.model_id
+            )));
+        }
+
+        let (mut system, user) =
+            crate::subagent::build_preanalysis_prompts(analytics, ips, horizon, quant, rebalance);
+        if let Some(extra) = profile
+            .custom_instruction
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            system.push_str("\n\n## 역할별 추가 지침\n");
+            system.push_str(extra.trim());
+        }
+
+        let messages = vec![MessageParam {
+            role: "user",
+            content: user,
+        }];
+        let (text, in_t, out_t) = self
+            .stream_messages(profile, system, messages, |_| {})
+            .await?;
+        Ok((text.trim().to_string(), in_t, out_t))
     }
 
     async fn stream_messages<F>(

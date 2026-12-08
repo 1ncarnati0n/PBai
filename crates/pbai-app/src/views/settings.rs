@@ -303,7 +303,7 @@ fn render_api_tab(
                         .flex_row()
                         .gap_3()
                         .child(status_pill(
-                            "OpenAI GPT (서브에이전트 전용)",
+                            "OpenAI GPT API (선택·서브에이전트)",
                             app.config.openai.is_configured(),
                             colors,
                         ))
@@ -372,7 +372,7 @@ fn render_api_tab(
                     div()
                         .text_xs()
                         .text_color(colors.fg_muted)
-                        .child("서브에이전트 전용 OpenAI GPT 키 (Claude·Gemini 제외, 사전 리스크 점검·분류용):"),
+                        .child("선택 · OpenAI GPT 서브에이전트 키 (미입력 시 Claude로 자동 동작):"),
                 )
                 .child(
                     div()
@@ -539,10 +539,14 @@ fn render_agents_tab(
         let profile = app.agent_policy.profile_for(role);
         let e_model = entity.clone();
         let e_effort = entity.clone();
-        let pool = if role.is_subagent() {
-            &app.available_gpt_models
+        let subagent_pool = if role.is_subagent() {
+            Some(app.subagent_model_pool())
         } else {
-            &app.available_models
+            None
+        };
+        let pool: &[pbai_core::ClaudeModelInfo] = match subagent_pool.as_deref() {
+            Some(combined) => combined,
+            None => &app.available_models,
         };
         let provider_tone = match profile.provider {
             LlmProvider::AnthropicClaude => Tone::Neutral,

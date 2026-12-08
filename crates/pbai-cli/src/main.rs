@@ -3,14 +3,18 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
+use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
-use pbai_claude::{AnalysisContext, ClaudeClient, OpenAiSubagentClient};
+use pbai_claude::{
+    build_advisor_system_prompt, build_user_prompt, run_subagent_preanalysis, AnalysisContext,
+    ClaudeClient, OpenAiSubagentClient,
+};
 use pbai_core::{
     compute_analytics, compute_portfolio_quant, compute_technicals, run_backtest,
     simulate_rebalance, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AppConfig,
     BacktestConfig, EffortLevel, OhlcBar, PipelineKind, PortfolioAnalytics, ProcessTracker,
     ProgressHook, ProgressSnapshot, RebalanceMode, RebalanceRequest, RebalanceSchedule,
-    StrategyHorizon, StrategyReport,
+    StrategyHorizon, StrategyReport, Track, WatchlistItem,
 };
 use pbai_storage::Storage;
 use pbai_toss::{LiveTossClient, MockTossClient, TossDataProvider};
@@ -53,6 +57,23 @@ enum Commands {
         /// 분석 시 Claude에 함께 전달할 추가 메모 또는 질문입니다.
         #[arg(long)]
         note: Option<String>,
+        /// LLM API를 호출하거나 DB에 저장하지 않고 생성될 프롬프트 컨텍스트만 검증합니다.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 2-Track·퀀트·리밸런싱 컨텍스트를 주입한 단발성 AI 어드바이저 질의를 실행합니다.
+    Ask {
+        question: String,
+        #[arg(long)]
+        mock: bool,
+        /// LLM API를 호출하지 않고 어드바이저 시스템 컨텍스트 구성만 점검합니다.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 관심종목(Watchlist)을 SQLite에 추가·조회·삭제합니다.
+    Watchlist {
+        #[command(subcommand)]
+        sub: WatchlistCommands,
     },
     /// 저장된 전략 리포트와 미완료 액션 체크리스트를 조회합니다.
     History {
@@ -144,6 +165,24 @@ enum ScheduleArg {
     Monthly,
     Quarterly,
     Threshold,
+}
+
+#[derive(Subcommand)]
+enum WatchlistCommands {
+    /// 저장된 관심종목 목록을 출력합니다.
+    List,
+    /// 관심종목을 추가 또는 갱신합니다.
+    Add {
+        symbol: String,
+        name: String,
+        /// 트랙 지정 (a = Track A 원화, b = Track B 미국달러)
+        #[arg(long, default_value = "a")]
+        track: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// 관심종목을 삭제합니다.
+    Remove { symbol: String },
 }
 
 #[derive(Subcommand)]
@@ -286,7 +325,23 @@ async fn main() -> Result<()> {
             horizon,
             mock,
             note,
-        } => cmd_analyze(&cfg, horizon.into(), mock, note).await?,
+            dry_run,
+        } => cmd_analyze(&cfg, horizon.into(), mock, note, dry_run).await?,
+        Commands::Ask {
+            question,
+            mock,
+            dry_run,
+        } => cmd_ask(&cfg, &question, mock, dry_run).await?,
+        Commands::Watchlist { sub } => match sub {
+            WatchlistCommands::List => cmd_watchlist_list(&cfg)?,
+            WatchlistCommands::Add {
+                symbol,
+                name,
+                track,
+                note,
+            } => cmd_watchlist_add(&cfg, &symbol, &name, &track, note.as_deref())?,
+            WatchlistCommands::Remove { symbol } => cmd_watchlist_remove(&cfg, &symbol)?,
+        },
         Commands::History { horizon, limit } => {
             cmd_history(&cfg, horizon.map(Into::into), limit)?
         }
@@ -364,7 +419,7 @@ async fn cmd_check(cfg: &AppConfig, live: bool) -> Result<()> {
         }
     );
     println!(
-        "- OpenAI GPT (서브에이전트) 키: {} (기본 모델: {})",
+        "- OpenAI GPT 키 (선택·서브에이전트): {} (기본 모델: {})",
         if cfg.openai.is_configured() {
             "설정됨"
         } else {
@@ -490,16 +545,17 @@ async fn cmd_analyze(
     horizon: StrategyHorizon,
     mock: bool,
     note: Option<String>,
+    dry_run: bool,
 ) -> Result<()> {
     let hook: Arc<dyn ProgressHook> = Arc::new(TerminalProgressHook);
     let mut tracker = ProcessTracker::new(
         PipelineKind::StrategyAnalysis,
         format!("{} 전략 파이프라인", horizon.label_ko()),
         &[
-            ("fetch", "계좌 스냅샷 조회"),
-            ("analytics", "2-Track 정량 계산"),
-            ("context", "상위 전략·IPS 로드"),
-            ("subagent", "GPT 서브에이전트 사전 점검"),
+            ("fetch", "계좌 스냅샷 · 일봉 조회"),
+            ("analytics", "2-Track · 퀀트 · 리밸런싱 계산"),
+            ("context", "상위 전략 · IPS 로드"),
+            ("subagent", "서브에이전트 사전 점검 (Claude/GPT)"),
             ("claude", "Claude 메인 전략 스트리밍"),
             ("save", "SQLite 리포트 저장"),
         ],
@@ -520,12 +576,35 @@ async fn cmd_analyze(
             return Err(e.into());
         }
     };
-    store.save_snapshot(&snapshot)?;
-    tracker.complete_stage(0, None);
+    if !dry_run {
+        store.save_snapshot(&snapshot)?;
+    }
+
+    let mut candles_map: BTreeMap<String, Vec<OhlcBar>> = BTreeMap::new();
+    for h in &snapshot.holdings {
+        if let Ok(bars) = fetch_symbol_bars(&provider, &h.symbol, 60).await {
+            if !bars.is_empty() {
+                candles_map.insert(h.symbol.clone(), bars);
+            }
+        }
+    }
+    tracker.complete_stage(
+        0,
+        Some(format!("{}종목 · 일봉 {}종", snapshot.holdings.len(), candles_map.len())),
+    );
 
     tracker.start_stage(1, None);
     let analytics = compute_analytics(&snapshot, &ips, prior.as_ref());
-    tracker.complete_stage(1, None);
+    let quant_report = compute_portfolio_quant(&analytics, &candles_map, dec!(3.5));
+    let rebalance_plan = simulate_rebalance(
+        &analytics,
+        &ips,
+        &RebalanceRequest {
+            new_cash_krw: ips.monthly_contribution_krw,
+            ..Default::default()
+        },
+    );
+    tracker.complete_stage(1, Some(format!("Sharpe {}", quant_report.sharpe_ratio)));
 
     tracker.start_stage(2, None);
     let mut upper_reports = Vec::new();
@@ -542,34 +621,95 @@ async fn cmd_analyze(
     let subagent_profile = policy.profile_for(AgentRole::ClassifierSummarizer);
     tracker.complete_stage(2, Some(format!("상위전략 {}건", upper_reports.len())));
 
-    let subagent_brief = if cfg.openai.is_configured() {
+    if dry_run {
+        tracker.skip_stage(3, "dry-run (서브에이전트 호출 생략)");
+        tracker.skip_stage(4, "dry-run (Claude 호출 생략)");
+        tracker.skip_stage(5, "dry-run (DB 저장 생략)");
+        let ctx = AnalysisContext {
+            horizon,
+            analytics: analytics.clone(),
+            ips,
+            upper_reports,
+            latest_same_horizon_report: latest_same,
+            quant_report: Some(quant_report.clone()),
+            rebalance_plan: Some(rebalance_plan.clone()),
+            subagent_brief: None,
+            user_note: note,
+        };
+        let prompt = build_user_prompt(&ctx);
+        tracker.finish(Some("Dry-Run 프롬프트 검증 완료".to_string()));
+        println!(
+            "=== PBai Strategy Dry-Run ({}, {}) ===",
+            horizon.label_ko(),
+            if mock { "MOCK" } else { "LIVE" }
+        );
+        println!(
+            "- 서브에이전트 라우팅: {} ({})",
+            subagent_profile.model_id,
+            subagent_profile.provider.label_ko()
+        );
+        println!(
+            "- 프롬프트 길이: {} chars (약 {} tokens 추정)",
+            prompt.chars().count(),
+            prompt.chars().count() / 4
+        );
+        println!(
+            "- 퀀트 주입: {}거래일, Sharpe {}, VaR(95%) {}%, DR {}, 경고 {}건",
+            quant_report.aligned_days,
+            quant_report.sharpe_ratio,
+            quant_report.var_95_daily_pct,
+            quant_report.diversification_ratio,
+            quant_report.warnings.len()
+        );
+        println!(
+            "- 리밸런싱 주입: 예산 {}원, L1 괴리 {}%p -> {}%p, 제안 {}건",
+            fmt_num(rebalance_plan.total_deployable_krw),
+            rebalance_plan.drift_l1_before_pct,
+            rebalance_plan.drift_l1_after_pct,
+            rebalance_plan.suggestions.len()
+        );
+        return Ok(());
+    }
+
+    let subagent_brief = if cfg.claude.is_configured() || cfg.openai.is_configured() {
         tracker.start_stage(
             3,
-            Some(format!("모델: {}", subagent_profile.model_id)),
+            Some(format!(
+                "{} ({})",
+                subagent_profile.model_id,
+                subagent_profile.provider.label_ko()
+            )),
         );
-        match OpenAiSubagentClient::new(cfg.openai.clone()) {
-            Ok(sub_client) => {
-                match sub_client
-                    .run_preanalysis_brief(&subagent_profile, &analytics, &ips, horizon)
-                    .await
-                {
-                    Ok((brief, in_t, out_t)) => {
-                        tracker.complete_stage(3, Some(format!("tokens {in_t}/{out_t}")));
-                        Some(brief)
-                    }
-                    Err(e) => {
-                        tracker.skip_stage(3, format!("서브에이전트 생략: {e}"));
-                        None
-                    }
-                }
+        match run_subagent_preanalysis(
+            &cfg.claude,
+            &cfg.openai,
+            &subagent_profile,
+            &analytics,
+            &ips,
+            horizon,
+            Some(&quant_report),
+            Some(&rebalance_plan),
+        )
+        .await
+        {
+            Ok(res) => {
+                let fb_tag = if res.used_fallback { " [폴백]" } else { "" };
+                tracker.complete_stage(
+                    3,
+                    Some(format!(
+                        "{} · tokens {}/{}{}",
+                        res.model_id, res.input_tokens, res.output_tokens, fb_tag
+                    )),
+                );
+                Some(res.brief)
             }
             Err(e) => {
-                tracker.skip_stage(3, format!("서브에이전트 초기화 실패: {e}"));
+                tracker.skip_stage(3, format!("서브에이전트 생략: {e}"));
                 None
             }
         }
     } else {
-        tracker.skip_stage(3, "OPENAI_API_KEY 미설정 (건너뜀)");
+        tracker.skip_stage(3, "ANTHROPIC_API_KEY / OPENAI_API_KEY 모두 미설정 (건너뜀)");
         None
     };
 
@@ -579,6 +719,8 @@ async fn cmd_analyze(
         ips,
         upper_reports,
         latest_same_horizon_report: latest_same,
+        quant_report: Some(quant_report),
+        rebalance_plan: Some(rebalance_plan),
         subagent_brief,
         user_note: note,
     };
@@ -734,14 +876,14 @@ async fn cmd_models(cfg: &AppConfig) -> Result<()> {
         let gpt = OpenAiSubagentClient::new(cfg.openai.clone())?;
         let gpt_models = gpt.list_gpt_models().await?;
         println!(
-            "\n=== 사용 가능한 OpenAI GPT 서브에이전트 모델 ({}건, Claude/Gemini 제외) ===",
+            "\n=== 사용 가능한 OpenAI GPT 서브에이전트 후보 모델 ({}건) ===",
             gpt_models.len()
         );
         for m in gpt_models {
             println!("- {:<34} | {}", m.id, m.display_name);
         }
     } else {
-        println!("\n(OPENAI_API_KEY 미설정 — 서브에이전트 기본 후보 GPT 모델 사용)");
+        println!("\n(OPENAI_API_KEY 미설정 — 서브에이전트는 Claude 모델 또는 기본 GPT 후보 사용 가능)");
     }
     Ok(())
 }
@@ -751,7 +893,7 @@ fn cmd_agents_show(cfg: &AppConfig) -> Result<()> {
     let mut policy = store.get_agent_routing_policy()?;
     cfg.apply_agent_env_overrides(&mut policy);
 
-    println!("=== 멀티 에이전트 라우팅 정책 (Claude 메인 + GPT 서브에이전트) ===");
+    println!("=== 멀티 에이전트 라우팅 정책 (Claude 메인 + Claude/GPT 서브에이전트) ===");
     println!(
         "- 활성 프리셋: {}",
         policy
@@ -1157,6 +1299,154 @@ async fn cmd_backtest(
     if save {
         let id = store.save_backtest_run(&selected)?;
         println!("\n저장 완료: backtest_runs id={}", &id.to_string()[..8]);
+    }
+    Ok(())
+}
+
+async fn cmd_ask(cfg: &AppConfig, question: &str, mock: bool, dry_run: bool) -> Result<()> {
+    let store = Storage::open(&cfg.storage.db_path)?;
+    let overrides = store.list_asset_overrides()?;
+    let ips = store.get_ips_policy()?;
+    let provider = make_provider(cfg, mock)?;
+    let snapshot = provider.fetch_portfolio_snapshot(&overrides).await?;
+    let prior = store.latest_snapshot()?;
+    let analytics = compute_analytics(&snapshot, &ips, prior.as_ref());
+
+    let mut candles_map: BTreeMap<String, Vec<OhlcBar>> = BTreeMap::new();
+    for h in &analytics.holdings {
+        if let Ok(bars) = fetch_symbol_bars(&provider, &h.symbol, 60).await {
+            if !bars.is_empty() {
+                candles_map.insert(h.symbol.clone(), bars);
+            }
+        }
+    }
+    let quant = compute_portfolio_quant(&analytics, &candles_map, dec!(3.5));
+    let rebalance = simulate_rebalance(
+        &analytics,
+        &ips,
+        &RebalanceRequest {
+            new_cash_krw: ips.monthly_contribution_krw,
+            ..Default::default()
+        },
+    );
+
+    let mut active_reports = Vec::new();
+    for h in [
+        StrategyHorizon::Quarterly,
+        StrategyHorizon::Monthly,
+        StrategyHorizon::Weekly,
+        StrategyHorizon::Daily,
+    ] {
+        if let Some(rep) = store.latest_report_for_horizon(h)? {
+            active_reports.push(rep);
+        }
+    }
+    let latest_bt = store.list_backtest_runs(1)?.into_iter().next().map(|(_, _, r)| r);
+
+    let system_prompt = build_advisor_system_prompt(
+        Some(&analytics),
+        &ips,
+        Some(&quant),
+        Some(&rebalance),
+        &active_reports,
+        latest_bt.as_ref(),
+    );
+
+    if dry_run {
+        println!(
+            "=== PBai AI 어드바이저 Dry-Run ({}) ===",
+            if mock { "MOCK" } else { "LIVE" }
+        );
+        println!("- 질의: {question}");
+        println!(
+            "- 시스템 컨텍스트 길이: {} chars (약 {} tokens 추정)",
+            system_prompt.chars().count(),
+            system_prompt.chars().count() / 4
+        );
+        println!(
+            "- 포함 데이터: 2-Track 스냅샷({}종목), 퀀트({}거래일, Sharpe {}), Cash-First 리밸런싱({}건), 활성 전략({}건), 백테스트({}건)",
+            analytics.holdings.len(),
+            quant.aligned_days,
+            quant.sharpe_ratio,
+            rebalance.suggestions.len(),
+            active_reports.len(),
+            usize::from(latest_bt.is_some())
+        );
+        return Ok(());
+    }
+
+    let mut policy = store.get_agent_routing_policy()?;
+    cfg.apply_agent_env_overrides(&mut policy);
+    let profile = policy.profile_for(AgentRole::AdvisorChat);
+    let claude = ClaudeClient::new(cfg.claude.clone())?;
+    let history = vec![("user".to_string(), question.to_string())];
+
+    println!("=== PBai AI 어드바이저 ({}) ===\n", profile.model_id);
+    let (_, in_t, out_t) = claude
+        .chat_streaming(&profile, &system_prompt, &history, |chunk| {
+            print!("{chunk}");
+            let _ = io::stdout().flush();
+        })
+        .await?;
+    println!("\n\n(tokens: in={in_t}, out={out_t})");
+    Ok(())
+}
+
+fn cmd_watchlist_list(cfg: &AppConfig) -> Result<()> {
+    let store = Storage::open(&cfg.storage.db_path)?;
+    let items = store.list_watchlist_items()?;
+    println!("=== 관심종목 (Watchlist, {}건) ===", items.len());
+    if items.is_empty() {
+        println!("등록된 관심종목이 없습니다.");
+        return Ok(());
+    }
+    for it in items {
+        println!(
+            "  {:<8} {:<24} | {:<18} | {}",
+            it.symbol,
+            it.name,
+            it.track.label(),
+            it.note.as_deref().unwrap_or("-")
+        );
+    }
+    Ok(())
+}
+
+fn cmd_watchlist_add(
+    cfg: &AppConfig,
+    symbol: &str,
+    name: &str,
+    track: &str,
+    note: Option<&str>,
+) -> Result<()> {
+    let store = Storage::open(&cfg.storage.db_path)?;
+    let resolved_track = match track.trim().to_ascii_lowercase().as_str() {
+        "b" | "usd" | "track_b" => Track::UsdDirectTrack,
+        _ => Track::KrwTrack,
+    };
+    let item = WatchlistItem {
+        symbol: symbol.trim().to_uppercase(),
+        name: name.to_string(),
+        track: resolved_track,
+        note: note.map(|s| s.to_string()),
+        added_at: Utc::now(),
+    };
+    store.upsert_watchlist_item(&item)?;
+    println!(
+        "관심종목 저장 완료: {} ({}) [{}]",
+        item.symbol,
+        item.name,
+        item.track.label()
+    );
+    Ok(())
+}
+
+fn cmd_watchlist_remove(cfg: &AppConfig, symbol: &str) -> Result<()> {
+    let store = Storage::open(&cfg.storage.db_path)?;
+    if store.remove_watchlist_item(symbol)? {
+        println!("관심종목 삭제 완료: {}", symbol.trim().to_uppercase());
+    } else {
+        println!("삭제할 관심종목을 찾지 못했습니다: {}", symbol.trim().to_uppercase());
     }
     Ok(())
 }

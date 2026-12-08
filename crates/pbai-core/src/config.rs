@@ -126,13 +126,13 @@ impl ClaudeConfig {
     }
 }
 
-/// OpenAI GPT configuration used exclusively for subagent pre-analysis/classification
-/// (never Claude or Gemini).
+/// OpenAI GPT configuration used as an optional OpenAI subagent provider.
 #[derive(Clone)]
 pub struct OpenAiConfig {
     pub api_key: Option<SecretString>,
     pub base_url: String,
     pub subagent_model: String,
+    pub subagent_model_override: Option<String>,
 }
 
 impl fmt::Debug for OpenAiConfig {
@@ -141,6 +141,7 @@ impl fmt::Debug for OpenAiConfig {
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("base_url", &self.base_url)
             .field("subagent_model", &self.subagent_model)
+            .field("subagent_model_override", &self.subagent_model_override)
             .finish()
     }
 }
@@ -175,15 +176,17 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    /// Applies `.env` overrides across Claude main agents and the OpenAI GPT subagent.
+    /// Applies explicit `.env` overrides across Claude main agents and optional subagent models.
     pub fn apply_agent_env_overrides(&self, policy: &mut AgentRoutingPolicy) {
-        self.claude.apply_env_overrides(policy);
-        if is_allowed_subagent_model(&self.openai.subagent_model).is_ok() {
-            let _ = policy.try_set_profile_model(
-                AgentRole::ClassifierSummarizer,
-                self.openai.subagent_model.clone(),
-            );
+        if let Some(ref m) = self.openai.subagent_model_override {
+            if is_allowed_subagent_model(m).is_ok() {
+                let _ = policy.try_set_profile_model(
+                    AgentRole::ClassifierSummarizer,
+                    m.clone(),
+                );
+            }
         }
+        self.claude.apply_env_overrides(policy);
     }
 }
 
@@ -230,7 +233,9 @@ impl AppConfig {
         let openai_api_key = non_empty_env("OPENAI_API_KEY").map(SecretString::from);
         let openai_base_url = non_empty_env("OPENAI_BASE_URL")
             .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
-        let openai_subagent_model = non_empty_env("OPENAI_SUBAGENT_MODEL")
+        let openai_subagent_override = non_empty_env("OPENAI_SUBAGENT_MODEL");
+        let openai_subagent_model = openai_subagent_override
+            .clone()
             .unwrap_or_else(|| "gpt-6.1-terra".to_string());
 
         let db_path = PathBuf::from(
@@ -261,6 +266,7 @@ impl AppConfig {
                 api_key: openai_api_key,
                 base_url: openai_base_url,
                 subagent_model: openai_subagent_model,
+                subagent_model_override: openai_subagent_override,
             },
             storage: StorageConfig { db_path },
         })

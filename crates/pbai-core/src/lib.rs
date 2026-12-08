@@ -23,11 +23,12 @@ pub use config::{
     AppConfig, ClaudeConfig, ConfigError, OpenAiConfig, StorageConfig, TossConfig,
 };
 pub use domain::{
-    is_allowed_subagent_model, ActionKind, ActionPriority, ActionStatus, AgentPreset,
-    AgentProfile, AgentRole, AgentRoutingPolicy, AssetClass, AssetClassificationOverride,
-    CashBalance, ClaudeModelInfo, Currency, EffortLevel, FxExposure, Holding, IpsPolicy,
-    LlmProvider, MarketColorMode, PortfolioSnapshot, StrategyAction, StrategyHorizon,
-    StrategyReport, ThemePreference, Track, UiDensity, UiPreferences, WatchlistItem,
+    infer_provider_for_model, is_allowed_subagent_model, ActionKind, ActionPriority,
+    ActionStatus, AgentPreset, AgentProfile, AgentRole, AgentRoutingPolicy, AssetClass,
+    AssetClassificationOverride, CashBalance, ClaudeModelInfo, Currency, EffortLevel, FxExposure,
+    Holding, IpsPolicy, LlmProvider, MarketColorMode, PortfolioSnapshot, StrategyAction,
+    StrategyHorizon, StrategyReport, ThemePreference, Track, UiDensity, UiPreferences,
+    WatchlistItem,
 };
 pub use progress::{
     FnProgressHook, NoopProgressHook, PipelineKind, PipelineStage, ProcessTracker, ProgressHook,

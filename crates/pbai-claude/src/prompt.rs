@@ -1,4 +1,7 @@
-use pbai_core::{IpsPolicy, PortfolioAnalytics, StrategyHorizon, StrategyReport};
+use pbai_core::{
+    BacktestResult, IpsPolicy, PortfolioAnalytics, PortfolioQuantReport, RebalancePlan,
+    StrategyHorizon, StrategyReport,
+};
 
 /// Context injected into Claude for hierarchical strategy generation.
 #[derive(Debug, Clone)]
@@ -8,6 +11,8 @@ pub struct AnalysisContext {
     pub ips: IpsPolicy,
     pub upper_reports: Vec<StrategyReport>,
     pub latest_same_horizon_report: Option<StrategyReport>,
+    pub quant_report: Option<PortfolioQuantReport>,
+    pub rebalance_plan: Option<RebalancePlan>,
     pub subagent_brief: Option<String>,
     pub user_note: Option<String>,
 }
@@ -21,9 +26,10 @@ pub fn build_system_prompt() -> String {
 
 엄격한 원칙:
 - 본 앱은 **완전 읽기 전용(Read-Only)** 자문 도구입니다. 주문 실행을 대행하지 않으며, 사용자가 토스증권 앱/WTS에서 직접 판단·매매할 수 있도록 명확한 근거와 참고 금액을 제시합니다.
-- 수치 환각 금지: 모든 평가금액, 수익률, 비중, 괴리율, 환노출 비율은 아래 제공된 Rust 정량 엔진 계산 결과만 인용하십시오.
+- 수치 환각 금지: 모든 평가금액, 수익률, 비중, 괴리율, 환노출 비율, Sharpe/Sortino/MDD/95% VaR/CVaR/상관계수, Cash-First 리밸런싱 제안 수량·금액·수수료는 아래 제공된 Rust 정량 엔진 계산 결과만 인용하십시오.
 - 상위 전략 일관성: 분기 -> 월간 -> 주간 -> 일간 순으로 상위 전략의 방향과 제약조건을 준수하십시오.
 - 국내 상장 해외ETF는 원화 자산으로 착각하지 말고 반드시 실질 기초자산(해외)과 환노출(UH/H) 관점에서 평가하십시오.
+- 리스크/배분 구체성: 제공된 상관관계 경고, HHI 집중도, 1일 95% VaR, Cash-First 리밸런싱 시뮬레이션 결과를 근거로 구체적인 실행 체크리스트를 제시하십시오.
 
 출력 형식 규칙 (매우 중요):
 반드시 응답의 맨 처음에 ```json ... ``` 코드 블록으로 아래 스키마에 맞춘 JSON을 출력하고, 그 뒤에 사람에게 읽기 좋은 한국어 마크다운 상세 브리핑을 작성하십시오.
@@ -117,7 +123,148 @@ pub fn build_user_prompt(ctx: &AnalysisContext) -> String {
         "## 정량 포트폴리오 분석 스냅샷 (Rust 정밀 계산)\n```json\n{analytics_json}\n```"
     ));
 
+    if let Some(q) = &ctx.quant_report {
+        let corr_high = q
+            .correlation
+            .highest_pair
+            .as_ref()
+            .map(|(a, b, v)| format!("{a}↔{b} ({v})"))
+            .unwrap_or_else(|| "-".to_string());
+        let corr_low = q
+            .correlation
+            .lowest_pair
+            .as_ref()
+            .map(|(a, b, v)| format!("{a}↔{b} ({v})"))
+            .unwrap_or_else(|| "-".to_string());
+        let quant_json = serde_json::to_string_pretty(q).unwrap_or_default();
+        sections.push(format!(
+            "## 정량 리스크 · 상관관계 분석 (Rust Quant Engine)\n\
+             - 정렬 거래일: {}일 | 연율화 수익률: {}% | 연율화 변동성: {}% | Sharpe: {} | Sortino: {} | Calmar: {}\n\
+             - MDD: {}% | 1일 95% VaR: {}% ({}원) | CVaR: {}% ({}원)\n\
+             - 분산비율(DR): {} | HHI: {} (유효 분산 종목 수: {}) | 상관계수 범위: 최고 {corr_high}, 최저 {corr_low}\n\
+             - 경고: {}\n\n```json\n{quant_json}\n```",
+            q.aligned_days,
+            q.annualized_return_pct,
+            q.annualized_volatility_pct,
+            q.sharpe_ratio,
+            q.sortino_ratio,
+            q.calmar_ratio,
+            q.max_drawdown_pct,
+            q.var_95_daily_pct,
+            q.var_95_daily_krw,
+            q.cvar_95_daily_pct,
+            q.cvar_95_daily_krw,
+            q.diversification_ratio,
+            q.herfindahl_hhi,
+            q.effective_num_positions,
+            if q.warnings.is_empty() {
+                "없음".to_string()
+            } else {
+                q.warnings.join(" / ")
+            }
+        ));
+    }
+
+    if let Some(plan) = &ctx.rebalance_plan {
+        let plan_json = serde_json::to_string_pretty(plan).unwrap_or_default();
+        sections.push(format!(
+            "## Cash-First 리밸런싱 시뮬레이션 (Rust Rebalance Engine)\n\
+             - 방식: {} | 배분 가능: {}원 (신규 {}원 + 초과현금 {}원 + 축소 {}원)\n\
+             - Track A: {}% -> {}% | Track B: {}% -> {}% | 현금: {}% -> {}%\n\
+             - L1 괴리 합계: {}%p -> {}%p | 예상 비용: {}원 | 제안 수: {}건\n\n```json\n{plan_json}\n```",
+            plan.mode.label_ko(),
+            plan.total_deployable_krw,
+            plan.new_cash_krw,
+            plan.excess_cash_deployed_krw,
+            plan.total_trim_krw,
+            plan.before_track_a_pct,
+            plan.after_track_a_pct,
+            plan.before_track_b_pct,
+            plan.after_track_b_pct,
+            plan.before_cash_pct,
+            plan.after_cash_pct,
+            plan.drift_l1_before_pct,
+            plan.drift_l1_after_pct,
+            plan.estimated_total_fee_krw,
+            plan.suggestions.len()
+        ));
+    }
+
     sections.join("\n\n")
+}
+
+/// Builds the grounded system prompt for conversational AI Advisor Q&A (`pbai-app` & `pbai-cli ask`),
+/// combining live 2-Track analytics, IPS guardrails, Rust Quant metrics, Cash-First rebalance plan,
+/// active multi-horizon reports, and latest backtest result.
+pub fn build_advisor_system_prompt(
+    analytics: Option<&PortfolioAnalytics>,
+    ips: &IpsPolicy,
+    quant: Option<&PortfolioQuantReport>,
+    rebalance: Option<&RebalancePlan>,
+    active_reports: &[StrategyReport],
+    latest_backtest: Option<&BacktestResult>,
+) -> String {
+    let mut s = String::from(
+        "당신은 한국 개인투자자의 2-Track 포트폴리오(Track A: 원화/국내상장 해외ETF, Track B: 미국 달러 직접투자)를 전담하는 PB 어드바이저입니다.\n\
+         반드시 완전 읽기 전용(Read-Only) 자문으로 답변하고, 아래 제공된 Rust 정량·리스크·리밸런싱·백테스트 수치와 활성 전략을 근거로 한국어로 명확하게 답변하십시오. 임의의 숫자를 지어내지 마십시오.\n",
+    );
+
+    if let Ok(ips_json) = serde_json::to_string_pretty(ips) {
+        s.push_str("\n\n[투자정책서 IPS]\n");
+        s.push_str(&ips_json);
+    }
+
+    if let Some(a) = analytics {
+        if let Ok(json) = serde_json::to_string_pretty(a) {
+            s.push_str("\n\n[최신 정량 포트폴리오 스냅샷]\n");
+            s.push_str(&json);
+        }
+    }
+
+    if let Some(q) = quant {
+        if let Ok(json) = serde_json::to_string_pretty(q) {
+            s.push_str("\n\n[포트폴리오 퀀트 리스크 · 상관관계 (Rust Quant Engine)]\n");
+            s.push_str(&json);
+        }
+    }
+
+    if let Some(plan) = rebalance {
+        if let Ok(json) = serde_json::to_string_pretty(plan) {
+            s.push_str("\n\n[Cash-First 리밸런싱 시뮬레이션 (Rust Rebalance Engine)]\n");
+            s.push_str(&json);
+        }
+    }
+
+    if let Some(bt) = latest_backtest {
+        s.push_str(&format!(
+            "\n\n[최근 저장된 백테스트 ({}, {} ~ {}, {}거래일)]\n\
+             최종자산: {}원 | 총수익: {}% | CAGR: {}% | 변동성: {}% | Sharpe: {} | MDD: {}% | 리밸런싱: {}회",
+            bt.schedule.label_ko(),
+            bt.start_date,
+            bt.end_date,
+            bt.trading_days,
+            bt.final_equity_krw,
+            bt.total_return_pct,
+            bt.cagr_pct,
+            bt.annualized_volatility_pct,
+            bt.sharpe_ratio,
+            bt.max_drawdown_pct,
+            bt.rebalance_count
+        ));
+    }
+
+    for rep in active_reports {
+        s.push_str(&format!(
+            "\n\n[활성 {} ({})] 요약: {}\n환율/배분 가이드: {}",
+            rep.horizon.label_ko(),
+            rep.period_key,
+            rep.summary,
+            rep.fx_guidance
+        ));
+    }
+
+    s.push_str(&format!("\n\n기준 시각: {}", chrono::Utc::now().to_rfc3339()));
+    s
 }
 
 fn horizon_instructions(horizon: StrategyHorizon) -> &'static str {
@@ -211,6 +358,8 @@ mod tests {
             ips,
             upper_reports: vec![quarterly],
             latest_same_horizon_report: None,
+            quant_report: None,
+            rebalance_plan: None,
             subagent_brief: Some("Track B 달러 집중 주의".to_string()),
             user_note: Some("장전 브리핑 요청".to_string()),
         };
@@ -221,5 +370,78 @@ mod tests {
         assert!(prompt.contains("TIGER 미국S&P500"));
         assert!(prompt.contains("Track B 달러 집중 주의"));
         assert!(prompt.contains("장전 브리핑 요청"));
+    }
+
+    #[test]
+    fn injects_quant_and_rebalance_into_prompts() {
+        let snap = PortfolioSnapshot {
+            id: Uuid::new_v4(),
+            captured_at: Utc::now(),
+            account_seq: 1,
+            account_no_masked: "1234***8901".to_string(),
+            fx_usd_krw: dec!(1400),
+            holdings: vec![Holding {
+                symbol: "360750".to_string(),
+                name: "TIGER 미국S&P500".to_string(),
+                currency: Currency::Krw,
+                track: Track::KrwTrack,
+                asset_class: AssetClass::KrListedGlobalEtf,
+                fx_exposure: FxExposure::KrwUnhedgedGlobal,
+                quantity: dec!(100),
+                avg_purchase_price: dec!(18000),
+                last_price: dec!(20000),
+                evaluation_amount: dec!(2000000),
+                purchase_amount: dec!(1800000),
+                profit_loss: dec!(200000),
+                profit_loss_rate: dec!(11.11),
+            }],
+            cash: vec![CashBalance {
+                currency: Currency::Krw,
+                buying_power: dec!(500000),
+            }],
+        };
+        let ips = IpsPolicy::default();
+        let analytics = compute_analytics(&snap, &ips, None);
+        let quant = pbai_core::compute_portfolio_quant(
+            &analytics,
+            &std::collections::BTreeMap::new(),
+            dec!(3.5),
+        );
+        let rebalance = pbai_core::simulate_rebalance(
+            &analytics,
+            &ips,
+            &pbai_core::RebalanceRequest {
+                new_cash_krw: dec!(1_000_000),
+                ..Default::default()
+            },
+        );
+
+        let ctx = AnalysisContext {
+            horizon: StrategyHorizon::Monthly,
+            analytics: analytics.clone(),
+            ips: ips.clone(),
+            upper_reports: Vec::new(),
+            latest_same_horizon_report: None,
+            quant_report: Some(quant.clone()),
+            rebalance_plan: Some(rebalance.clone()),
+            subagent_brief: None,
+            user_note: None,
+        };
+
+        let user_prompt = build_user_prompt(&ctx);
+        assert!(user_prompt.contains("Rust Quant Engine"));
+        assert!(user_prompt.contains("Rust Rebalance Engine"));
+        assert!(user_prompt.contains("Sharpe"));
+
+        let advisor_prompt = build_advisor_system_prompt(
+            Some(&analytics),
+            &ips,
+            Some(&quant),
+            Some(&rebalance),
+            &[],
+            None,
+        );
+        assert!(advisor_prompt.contains("Rust Quant Engine"));
+        assert!(advisor_prompt.contains("Rust Rebalance Engine"));
     }
 }

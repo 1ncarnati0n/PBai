@@ -28,15 +28,16 @@ use crate::format::{fmt_krw, fmt_usd};
 use crate::state::{ActivePage, DataSource, PbaiApp, SettingsTab, TrackFilter};
 use crate::views::{
     advisor::render_advisor, card, charts::render_charts, dashboard::render_dashboard,
-    drawer::render_holding_drawer, portfolio::render_portfolio, ratio_bar,
-    settings::render_settings, strategy::render_strategy,
+    drawer::render_holding_drawer, portfolio::render_portfolio, quant_lab::render_quant_lab,
+    ratio_bar, settings::render_settings, strategy::render_strategy,
 };
 
 actions!(pbai, [OpenCommandPalette]);
 
-const NAV_ITEMS: [(ActivePage, &str, IconName); 6] = [
+const NAV_ITEMS: [(ActivePage, &str, IconName); 7] = [
     (ActivePage::Dashboard, "개요", IconName::LayoutDashboard),
     (ActivePage::Portfolio, "보유 종목", IconName::Wallet),
+    (ActivePage::QuantLab, "퀀트 랩", IconName::TrendingUp),
     (ActivePage::Charts, "차트", IconName::ChartCandlestick),
     (ActivePage::Strategy, "투자 전략", IconName::Sparkles),
     (ActivePage::Advisor, "어드바이저", IconName::MessageSquare),
@@ -55,6 +56,7 @@ fn page_title(page: ActivePage) -> &'static str {
     match page {
         ActivePage::Dashboard => "포트폴리오 개요",
         ActivePage::Portfolio => "보유 종목",
+        ActivePage::QuantLab => "퀀트 랩 · 리밸런싱",
         ActivePage::Charts => "차트 터미널",
         ActivePage::Strategy => "AI 투자 전략",
         ActivePage::Advisor => "AI 어드바이저",
@@ -66,6 +68,7 @@ fn page_subtitle(page: ActivePage) -> &'static str {
     match page {
         ActivePage::Dashboard => "2-Track 자산 현황, 환노출 및 투자 원칙 점검",
         ActivePage::Portfolio => "종목별 평가액·손익·30일 추이 및 상세 드로어",
+        ActivePage::QuantLab => "정량 리스크 · N×N 상관계수 · Cash-First 리밸런싱 · 백테스트 · 관심종목",
         ActivePage::Charts => "실시간 캔들·기술지표 멀티뷰 워크벤치",
         ActivePage::Strategy => "분기→월간→주간→일간 계층형 전략 리포트",
         ActivePage::Advisor => "IPS·2-Track 컨텍스트 연동 투자 상담",
@@ -377,57 +380,13 @@ impl Render for PbaiApp {
             ActivePage::Dashboard => render_dashboard(self, cx).into_any_element(),
             ActivePage::Charts => render_charts(self, cx).into_any_element(),
             ActivePage::Portfolio => render_portfolio(self, cx).into_any_element(),
+            ActivePage::QuantLab => render_quant_lab(self, cx).into_any_element(),
             ActivePage::Strategy => render_strategy(self, cx).into_any_element(),
             ActivePage::Advisor => render_advisor(self, cx).into_any_element(),
             ActivePage::Settings => render_settings(self, cx).into_any_element(),
         };
 
-        let mut banner_col = div().flex_none().flex().flex_col().gap_2();
-        if self.active_progress.is_some() || self.status_message.is_some() {
-            banner_col = banner_col.px_6().pt_3();
-        }
-        if let Some(snap) = &self.active_progress {
-            banner_col = banner_col.child(render_progress_banner(snap, entity.clone(), cx));
-        }
-        if let Some((is_err, msg)) = &self.status_message {
-            let e_dismiss = entity.clone();
-            banner_col = banner_col.child(
-                div()
-                    .px_3()
-                    .py_1p5()
-                    .rounded(radius_md)
-                    .border_1()
-                    .border_color(if *is_err { colors.danger } else { colors.border })
-                    .bg(if *is_err {
-                        colors.danger_subtle
-                    } else {
-                        colors.surface
-                    })
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text_xs)
-                            .text_color(colors.fg)
-                            .child(msg.clone()),
-                    )
-                    .child(
-                        IconButton::new("dismiss-status-btn", IconName::X)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Sm)
-                            .tooltip("알림 닫기")
-                            .on_click(move |_, _, cx| {
-                                e_dismiss.update(cx, |app, cx| app.dismiss_status(cx));
-                            }),
-                    ),
-            );
-        }
+        let _ = radius_md;
 
         let fixed_viewport = matches!(self.active_page, ActivePage::Charts | ActivePage::Advisor);
         let body_area = if fixed_viewport {
@@ -544,12 +503,12 @@ impl Render for PbaiApp {
             .drawer_symbol
             .as_deref()
             .map(|sym| render_holding_drawer(self, sym, cx));
+        let floating_notifs = self.render_floating_notifications(entity.clone(), cx);
 
         let shell = AppShell::new()
             .title_bar(title_bar)
             .sidebar(sidebar)
             .status_bar(status_bar)
-            .child(banner_col)
             .child(body_area);
 
         FocusScope::new(&self.focus_handle)
@@ -567,6 +526,7 @@ impl Render for PbaiApp {
                         this.toggle_command_palette(cx);
                     }))
                     .child(shell)
+                    .when_some(floating_notifs, |root, stack| root.child(stack))
                     .when_some(drawer_overlay, |root, sheet| root.child(sheet))
                     .when_some(cmd_overlay, |root, palette| root.child(palette)),
             )
@@ -598,6 +558,7 @@ impl PbaiApp {
         let nav_cmds = [
             Command::new("nav:dashboard", "개요 · 포트폴리오 현황").icon(IconName::LayoutDashboard),
             Command::new("nav:portfolio", "보유 종목 · 전체 목록").icon(IconName::Wallet),
+            Command::new("nav:quant", "퀀트 랩 · 리스크·리밸런싱·백테스트").icon(IconName::TrendingUp),
             Command::new("nav:charts", "차트 터미널 · 실시간 지표").icon(IconName::ChartCandlestick),
             Command::new("nav:strategy", "AI 투자 전략 리포트").icon(IconName::Sparkles),
             Command::new("nav:advisor", "AI 어드바이저 상담").icon(IconName::MessageSquare),
@@ -631,6 +592,125 @@ impl PbaiApp {
         palette
             .group("화면 이동", nav_cmds)
             .group("빠른 실행", action_cmds)
+    }
+
+    fn render_floating_notifications(
+        &self,
+        entity: gpui::Entity<PbaiApp>,
+        cx: &App,
+    ) -> Option<gpui::AnyElement> {
+        if self.active_progress.is_none() && self.toasts.is_empty() {
+            return None;
+        }
+        let colors = &cx.theme().colors;
+        let radius_md = cx.theme().radius(Radius::Md);
+
+        let mut stack = div()
+            .absolute()
+            .top(px(56.0))
+            .right(px(16.0))
+            .w(px(360.0))
+            .flex()
+            .flex_col()
+            .gap_2();
+
+        if let Some(snap) = &self.active_progress {
+            stack = stack.child(
+                div()
+                    .occlude()
+                    .shadow_md()
+                    .child(render_progress_banner(snap, entity.clone(), cx)),
+            );
+        }
+
+        for toast in self.toasts.iter().rev() {
+            let toast_id = toast.id;
+            let e_dismiss = entity.clone();
+            let accent = if toast.is_error {
+                colors.danger
+            } else {
+                colors.info
+            };
+            let bg = if toast.is_error {
+                colors.danger_subtle
+            } else {
+                colors.surface
+            };
+            let label = if toast.is_error { "오류" } else { "알림" };
+            let badge_tone = if toast.is_error {
+                Tone::Danger
+            } else {
+                Tone::Info
+            };
+
+            stack = stack.child(
+                div()
+                    .id(gpui::SharedString::from(format!("pbai-toast-{toast_id}")))
+                    .occlude()
+                    .shadow_md()
+                    .rounded(radius_md)
+                    .border_1()
+                    .border_color(if toast.is_error {
+                        colors.danger
+                    } else {
+                        colors.border
+                    })
+                    .bg(bg)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .child(div().w(px(3.0)).flex_none().bg(accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .py_2()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(Badge::new(label).tone(badge_tone)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(colors.fg)
+                                            .child(toast.message.clone()),
+                                    ),
+                            )
+                            .child(
+                                IconButton::new(
+                                    gpui::SharedString::from(format!("dismiss-toast-{toast_id}")),
+                                    IconName::X,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm)
+                                .tooltip("알림 닫기")
+                                .on_click(move |_, _, cx| {
+                                    e_dismiss.update(cx, |app, cx| app.dismiss_toast(toast_id, cx));
+                                }),
+                            ),
+                    ),
+            );
+        }
+
+        Some(stack.into_any_element())
     }
 }
 
@@ -668,17 +748,22 @@ fn render_progress_banner(
     let mut header = div()
         .flex()
         .flex_row()
+        .flex_wrap()
         .justify_between()
         .items_center()
+        .gap_1p5()
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
-                .gap_2()
+                .gap_1p5()
                 .child(
                     div()
-                        .text_sm()
+                        .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.fg)
                         .child(format!("{} — {}", snap.title, snap.active_label)),

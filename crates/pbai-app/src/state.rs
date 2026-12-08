@@ -1,23 +1,29 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ely_gpui_component::finance::{Arrangement, ChartKind, ChartSync};
 use ely_gpui_component::forms::{InputEvent, TextInput};
 use ely_gpui_component::theme::{ActiveTheme, Density, Mode, Theme};
 use gpui::{AppContext, Context, Entity, FocusHandle, Subscription, Window};
-use pbai_claude::{AnalysisContext, ClaudeClient, OpenAiSubagentClient};
+use pbai_claude::{
+    build_advisor_system_prompt, run_subagent_preanalysis, AnalysisContext, ClaudeClient,
+    OpenAiSubagentClient,
+};
 use pbai_core::{
-    compute_analytics, compute_technicals, ActionStatus, AgentPreset, AgentRole,
-    AgentRoutingPolicy, AppConfig, AssetClass, AssetClassificationOverride, ClaudeModelInfo,
-    Currency, EffortLevel, FxExposure, IpsPolicy, MarketColorMode, PipelineKind,
-    PortfolioAnalytics, PortfolioSnapshot, ProcessTracker, ProgressHook, ProgressSnapshot,
+    compute_analytics, compute_portfolio_quant, compute_technicals, run_backtest,
+    simulate_rebalance, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AppConfig,
+    AssetClass, AssetClassificationOverride, BacktestConfig, BacktestResult, ClaudeModelInfo,
+    Currency, EffortLevel, FxExposure, IpsPolicy, MarketColorMode, OhlcBar, PipelineKind,
+    PortfolioAnalytics, PortfolioQuantReport, PortfolioSnapshot, ProcessTracker, ProgressHook,
+    ProgressSnapshot, RebalanceMode, RebalancePlan, RebalanceRequest, RebalanceSchedule,
     StrategyAction, StrategyHorizon, StrategyReport, ThemePreference, Track, UiDensity,
-    UiPreferences,
+    UiPreferences, WatchlistItem,
 };
 use pbai_storage::{ReportSummary, Storage};
 use pbai_toss::{CandleDto, LiveTossClient, MockTossClient, TossDataProvider};
-use rust_decimal::Decimal;
+use rust_decimal::{dec, Decimal};
 use secrecy::SecretString;
 use tracing::warn;
 use uuid::Uuid;
@@ -31,6 +37,7 @@ pub enum ActivePage {
     Dashboard,
     Charts,
     Portfolio,
+    QuantLab,
     Strategy,
     Advisor,
     Settings,
@@ -126,6 +133,41 @@ impl DashboardTab {
             _ => DashboardTab::Overview,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuantLabTab {
+    RiskMatrix,
+    Rebalance,
+    Backtest,
+    Watchlist,
+}
+
+impl QuantLabTab {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            QuantLabTab::RiskMatrix => "risk",
+            QuantLabTab::Rebalance => "rebalance",
+            QuantLabTab::Backtest => "backtest",
+            QuantLabTab::Watchlist => "watchlist",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw {
+            "rebalance" => QuantLabTab::Rebalance,
+            "backtest" => QuantLabTab::Backtest,
+            "watchlist" => QuantLabTab::Watchlist,
+            _ => QuantLabTab::RiskMatrix,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastNotice {
+    pub id: u64,
+    pub is_error: bool,
+    pub message: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +285,22 @@ pub struct PbaiApp {
     pub latest_snapshot: Option<PortfolioSnapshot>,
     pub snapshot_history: Vec<PortfolioSnapshot>,
     pub analytics: Option<PortfolioAnalytics>,
+    pub quant_report: Option<PortfolioQuantReport>,
+    pub rebalance_plan: Option<RebalancePlan>,
+    pub latest_backtest: Option<BacktestResult>,
+    pub watchlist: Vec<WatchlistItem>,
+    pub quant_lab_tab: QuantLabTab,
+    pub rebalance_new_cash_krw: Decimal,
+    pub rebalance_mode: RebalanceMode,
+    pub rebalance_use_excess_cash: bool,
+    pub rebalance_history: Vec<(Uuid, DateTime<Utc>, RebalancePlan)>,
+    pub backtest_schedule: RebalanceSchedule,
+    pub backtest_monthly_dca_krw: Decimal,
+    pub backtest_history: Vec<(Uuid, DateTime<Utc>, BacktestResult)>,
+    pub is_fetching_all_candles: bool,
+    pub watchlist_add_symbol_input: Entity<TextInput>,
+    pub watchlist_add_name_input: Entity<TextInput>,
+    pub watchlist_add_track: Track,
     pub reports_by_horizon: HashMap<StrategyHorizon, StrategyReport>,
     pub report_history: Vec<ReportSummary>,
     pub actions: Vec<StrategyAction>,
@@ -280,7 +338,8 @@ pub struct PbaiApp {
     pub is_analyzing: bool,
     pub is_fetching: bool,
     pub active_progress: Option<ProgressSnapshot>,
-    pub status_message: Option<(bool, String)>,
+    pub toasts: Vec<ToastNotice>,
+    next_toast_id: u64,
     pub advisor_messages: Vec<(String, String)>,
     pub advisor_streaming: String,
     pub is_chatting: bool,
@@ -323,6 +382,7 @@ impl PbaiApp {
                     api_key: None,
                     base_url: "https://api.openai.com/v1".to_string(),
                     subagent_model: "gpt-6.1-terra".to_string(),
+                    subagent_model_override: None,
                 },
                 storage: pbai_core::StorageConfig {
                     db_path: std::path::PathBuf::from("data/pbai.db"),
@@ -343,7 +403,7 @@ impl PbaiApp {
         });
         let openai_key_input = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("sk-... (서브에이전트 전용 OpenAI GPT API 키 입력)")
+                .placeholder("sk-... (선택: OpenAI GPT 서브에이전트용 API 키 입력)")
                 .masked()
         });
         let advisor_input = cx.new(|cx| {
@@ -355,6 +415,12 @@ impl PbaiApp {
         });
         let portfolio_filter_input = cx.new(|cx| {
             TextInput::new(window, cx).placeholder("종목 코드/이름 검색...")
+        });
+        let watchlist_add_symbol_input = cx.new(|cx| {
+            TextInput::new(window, cx).placeholder("티커 입력 (예: 005930, NVDA, QQQM)")
+        });
+        let watchlist_add_name_input = cx.new(|cx| {
+            TextInput::new(window, cx).placeholder("종목명 입력 (예: 삼성전자, NVIDIA)")
         });
         let chart_sync = cx.new(|_| ChartSync::default());
 
@@ -398,6 +464,22 @@ impl PbaiApp {
             latest_snapshot: None,
             snapshot_history: Vec::new(),
             analytics: None,
+            quant_report: None,
+            rebalance_plan: None,
+            latest_backtest: None,
+            watchlist: Vec::new(),
+            quant_lab_tab: QuantLabTab::RiskMatrix,
+            rebalance_new_cash_krw: dec!(1_000_000),
+            rebalance_mode: RebalanceMode::CashOnly,
+            rebalance_use_excess_cash: false,
+            rebalance_history: Vec::new(),
+            backtest_schedule: RebalanceSchedule::Quarterly,
+            backtest_monthly_dca_krw: dec!(1_000_000),
+            backtest_history: Vec::new(),
+            is_fetching_all_candles: false,
+            watchlist_add_symbol_input,
+            watchlist_add_name_input,
+            watchlist_add_track: Track::UsdDirectTrack,
             reports_by_horizon: HashMap::new(),
             report_history: Vec::new(),
             actions: Vec::new(),
@@ -435,7 +517,8 @@ impl PbaiApp {
             is_analyzing: false,
             is_fetching: false,
             active_progress: None,
-            status_message: None,
+            toasts: Vec::new(),
+            next_toast_id: 1,
             advisor_messages: Vec::new(),
             advisor_streaming: String::new(),
             is_chatting: false,
@@ -469,6 +552,8 @@ impl PbaiApp {
         match Storage::open(&self.config.storage.db_path) {
             Ok(store) => {
                 if let Ok(ips) = store.get_ips_policy() {
+                    self.rebalance_new_cash_krw = ips.monthly_contribution_krw;
+                    self.backtest_monthly_dca_krw = ips.monthly_contribution_krw;
                     self.ips = ips;
                 }
                 if let Ok(mut policy) = store.get_agent_routing_policy() {
@@ -509,16 +594,79 @@ impl PbaiApp {
                 if let Ok(acts) = store.list_actions(None, 40) {
                     self.actions = acts;
                 }
+                if let Ok(wl) = store.list_watchlist_items() {
+                    self.watchlist = wl;
+                }
+                if let Ok(plans) = store.list_rebalance_plans(10) {
+                    self.rebalance_history = plans;
+                }
+                if let Ok(runs) = store.list_backtest_runs(10) {
+                    self.latest_backtest = runs.first().map(|(_, _, r)| r.clone());
+                    self.backtest_history = runs;
+                }
+                self.recompute_core_engines();
             }
             Err(e) => {
-                self.status_message = Some((true, format!("SQLite 로드 실패: {e}")));
+                let id = self.next_toast_id;
+                self.next_toast_id += 1;
+                self.toasts.push(ToastNotice {
+                    id,
+                    is_error: true,
+                    message: format!("SQLite 로드 실패: {e}"),
+                });
             }
         }
     }
 
     pub fn set_status(&mut self, is_error: bool, msg: impl Into<String>, cx: &mut Context<Self>) {
-        self.status_message = Some((is_error, msg.into()));
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(ToastNotice {
+            id,
+            is_error,
+            message: msg.into(),
+        });
+        while self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+        let ttl = Duration::from_secs(if is_error { 8 } else { 4 });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ttl).await;
+            let _ = this.update(cx, |app, cx| app.dismiss_toast(id, cx));
+        })
+        .detach();
         cx.notify();
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        let prev_len = self.toasts.len();
+        self.toasts.retain(|t| t.id != id);
+        if self.toasts.len() != prev_len {
+            cx.notify();
+        }
+    }
+
+    pub fn set_progress(&mut self, snap: ProgressSnapshot, cx: &mut Context<Self>) {
+        let finished_ok = snap.is_finished && !snap.is_error;
+        let marker = snap.started_at;
+        self.active_progress = Some(snap);
+        cx.notify();
+        if finished_ok {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(3500))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(cur) = &app.active_progress {
+                        if cur.is_finished && !cur.is_error && cur.started_at == marker {
+                            app.active_progress = None;
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     pub fn resolve_mode(&self, window: &Window) -> Mode {
@@ -606,11 +754,6 @@ impl PbaiApp {
         cx.notify();
     }
 
-    pub fn dismiss_status(&mut self, cx: &mut Context<Self>) {
-        self.status_message = None;
-        cx.notify();
-    }
-
     pub fn clear_advisor_messages(&mut self, cx: &mut Context<Self>) {
         self.advisor_messages.clear();
         self.advisor_streaming.clear();
@@ -664,6 +807,10 @@ impl PbaiApp {
             }
             "nav:portfolio" => {
                 self.active_page = ActivePage::Portfolio;
+                cx.notify();
+            }
+            "nav:quant" => {
+                self.active_page = ActivePage::QuantLab;
                 cx.notify();
             }
             "nav:strategy" => {
@@ -867,8 +1014,7 @@ impl PbaiApp {
             return;
         }
         self.is_fetching = true;
-        self.status_message = Some((false, "계좌 스냅샷 조회 중...".to_string()));
-        cx.notify();
+        self.set_status(false, "계좌 스냅샷 조회 중...", cx);
 
         let source = self.data_source;
         let toss_cfg = self.config.toss.clone();
@@ -958,8 +1104,7 @@ impl PbaiApp {
                 match msg {
                     FetchMsg::Progress(p) => {
                         let _ = this.update(cx, |app, cx| {
-                            app.active_progress = Some(p);
-                            cx.notify();
+                            app.set_progress(p, cx);
                         });
                     }
                     FetchMsg::Done(res) => {
@@ -973,24 +1118,23 @@ impl PbaiApp {
                                         app.snapshot_history.truncate(60);
                                     }
                                     app.analytics = Some(analytics);
+                                    app.recompute_core_engines();
                                     app.seed_chart_slots_from_analytics();
-                                    app.status_message = Some((
+                                    let label = if app.data_source == DataSource::Live {
+                                        "실계좌"
+                                    } else {
+                                        "MOCK"
+                                    };
+                                    app.set_status(
                                         false,
-                                        format!(
-                                            "{} 계좌 스냅샷을 업데이트했습니다.",
-                                            if app.data_source == DataSource::Live {
-                                                "실계좌"
-                                            } else {
-                                                "MOCK"
-                                            }
-                                        ),
-                                    ));
+                                        format!("{label} 계좌 스냅샷을 업데이트했습니다."),
+                                        cx,
+                                    );
                                 }
                                 Err(err) => {
-                                    app.status_message = Some((true, format!("조회 실패: {err}")));
+                                    app.set_status(true, format!("조회 실패: {err}"), cx);
                                 }
                             }
-                            cx.notify();
                         });
                         break;
                     }
@@ -1032,18 +1176,20 @@ impl PbaiApp {
         let subagent_profile = self.agent_policy.profile_for(AgentRole::ClassifierSummarizer);
         let openai_cfg = self.config.openai.clone();
         let ips = self.ips.clone();
+        let quant_report = self.quant_report.clone();
+        let rebalance_plan = self.rebalance_plan.clone();
 
         self.selected_horizon = horizon;
         self.is_analyzing = true;
         self.streaming_text.clear();
-        self.status_message = Some((
+        self.set_status(
             false,
             format!(
                 "전략 파이프라인 실행 중 (메인: {} / 서브에이전트: {})...",
                 profile.model_id, subagent_profile.model_id
             ),
-        ));
-        cx.notify();
+            cx,
+        );
 
         enum StreamMsg {
             Progress(ProgressSnapshot),
@@ -1071,7 +1217,7 @@ impl PbaiApp {
                 format!("{} 전략 에이전트 파이프라인", horizon.label_ko()),
                 &[
                     ("context", "상위 전략·IPS 정리"),
-                    ("subagent", "GPT 서브에이전트 사전 점검"),
+                    ("subagent", "서브에이전트 사전 점검 (Claude/GPT)"),
                     ("claude", "Claude 메인 전략 스트리밍"),
                     ("save", "SQLite 리포트 저장"),
                 ],
@@ -1081,31 +1227,45 @@ impl PbaiApp {
             tracker.start_stage(0, Some(format!("상위전략 {}건", upper_reports.len())));
             tracker.complete_stage(0, None);
 
-            let subagent_brief = if openai_cfg.is_configured() {
-                tracker.start_stage(1, Some(format!("모델: {}", subagent_profile.model_id)));
-                match OpenAiSubagentClient::new(openai_cfg) {
-                    Ok(sub) => {
-                        match sub
-                            .run_preanalysis_brief(&subagent_profile, &analytics, &ips, horizon)
-                            .await
-                        {
-                            Ok((brief, in_t, out_t)) => {
-                                tracker.complete_stage(1, Some(format!("tokens {in_t}/{out_t}")));
-                                Some(brief)
-                            }
-                            Err(e) => {
-                                tracker.skip_stage(1, format!("서브에이전트 생략: {e}"));
-                                None
-                            }
-                        }
+            let subagent_brief = if claude_cfg.is_configured() || openai_cfg.is_configured() {
+                tracker.start_stage(
+                    1,
+                    Some(format!(
+                        "{} ({})",
+                        subagent_profile.model_id,
+                        subagent_profile.provider.label_ko()
+                    )),
+                );
+                match run_subagent_preanalysis(
+                    &claude_cfg,
+                    &openai_cfg,
+                    &subagent_profile,
+                    &analytics,
+                    &ips,
+                    horizon,
+                    quant_report.as_ref(),
+                    rebalance_plan.as_ref(),
+                )
+                .await
+                {
+                    Ok(res) => {
+                        let fb_tag = if res.used_fallback { " [폴백]" } else { "" };
+                        tracker.complete_stage(
+                            1,
+                            Some(format!(
+                                "{} · tokens {}/{}{}",
+                                res.model_id, res.input_tokens, res.output_tokens, fb_tag
+                            )),
+                        );
+                        Some(res.brief)
                     }
                     Err(e) => {
-                        tracker.skip_stage(1, format!("초기화 실패: {e}"));
+                        tracker.skip_stage(1, format!("서브에이전트 생략: {e}"));
                         None
                     }
                 }
             } else {
-                tracker.skip_stage(1, "OPENAI_API_KEY 미설정 (건너뜀)");
+                tracker.skip_stage(1, "ANTHROPIC_API_KEY / OPENAI_API_KEY 모두 미설정 (건너뜀)");
                 None
             };
 
@@ -1115,6 +1275,8 @@ impl PbaiApp {
                 ips,
                 upper_reports,
                 latest_same_horizon_report: latest_same,
+                quant_report,
+                rebalance_plan,
                 subagent_brief,
                 user_note: None,
             };
@@ -1188,8 +1350,7 @@ impl PbaiApp {
                 match msg {
                     StreamMsg::Progress(p) => {
                         let _ = this.update(cx, |app, cx| {
-                            app.active_progress = Some(p);
-                            cx.notify();
+                            app.set_progress(p, cx);
                         });
                     }
                     StreamMsg::Chunk(chunk) => {
@@ -1205,7 +1366,7 @@ impl PbaiApp {
                                 Ok(report) => {
                                     app.reports_by_horizon.insert(report.horizon, report.clone());
                                     app.load_from_storage();
-                                    app.status_message = Some((
+                                    app.set_status(
                                         false,
                                         format!(
                                             "{} 리포트 생성 완료 (액션 {}건, tokens {}/{})",
@@ -1214,13 +1375,13 @@ impl PbaiApp {
                                             report.input_tokens,
                                             report.output_tokens
                                         ),
-                                    ));
+                                        cx,
+                                    );
                                 }
                                 Err(err) => {
-                                    app.status_message = Some((true, err));
+                                    app.set_status(true, err, cx);
                                 }
                             }
-                            cx.notify();
                         });
                         break;
                     }
@@ -1308,6 +1469,7 @@ impl PbaiApp {
         }
 
         self.analytics = Some(compute_analytics(snap, &self.ips, None));
+        self.recompute_core_engines();
         self.set_status(
             false,
             format!("{} 분류를 '{}'(으)로 변경했습니다.", symbol, next_fx.label()),
@@ -1361,6 +1523,398 @@ impl PbaiApp {
         if let Some(snap) = &self.latest_snapshot {
             self.analytics = Some(compute_analytics(snap, &self.ips, None));
         }
+        self.recompute_core_engines();
+    }
+
+    pub fn recompute_core_engines(&mut self) {
+        let Some(a) = &self.analytics else {
+            self.quant_report = None;
+            self.rebalance_plan = None;
+            return;
+        };
+
+        let mut bars_map: BTreeMap<String, Vec<OhlcBar>> = BTreeMap::new();
+        for (sym, dtos) in &self.candles_cache {
+            let mut bars: Vec<OhlcBar> = dtos
+                .iter()
+                .rev()
+                .map(|d| OhlcBar {
+                    timestamp: d.timestamp.clone(),
+                    open: d.open_price,
+                    high: d.high_price,
+                    low: d.low_price,
+                    close: d.close_price,
+                    volume: d.volume.unwrap_or(Decimal::ZERO),
+                })
+                .collect();
+            if !bars.is_empty() {
+                bars_map.insert(sym.clone(), std::mem::take(&mut bars));
+            }
+        }
+
+        self.quant_report = Some(compute_portfolio_quant(a, &bars_map, dec!(3.5)));
+        self.rebalance_plan = Some(simulate_rebalance(
+            a,
+            &self.ips,
+            &RebalanceRequest {
+                new_cash_krw: self.rebalance_new_cash_krw,
+                use_excess_cash: self.rebalance_use_excess_cash,
+                mode: self.rebalance_mode,
+                ..Default::default()
+            },
+        ));
+    }
+
+    pub fn fetch_all_holding_candles(&mut self, count: usize, cx: &mut Context<Self>) {
+        if self.is_fetching_all_candles {
+            return;
+        }
+        let Some(a) = &self.analytics else {
+            self.set_status(true, "먼저 계좌 스냅샷을 조회하세요.", cx);
+            return;
+        };
+        let symbols: Vec<String> = a.holdings.iter().map(|h| h.symbol.clone()).collect();
+        if symbols.is_empty() {
+            self.set_status(true, "일봉을 조회할 보유 종목이 없습니다.", cx);
+            return;
+        }
+
+        self.is_fetching_all_candles = true;
+        self.set_status(
+            false,
+            format!("보유 {}종목 일봉({}봉) 일괄 동기화 중...", symbols.len(), count),
+            cx,
+        );
+
+        let source = self.data_source;
+        let toss_cfg = self.config.toss.clone();
+
+        enum BatchCandleMsg {
+            Progress(ProgressSnapshot),
+            Done(Result<Vec<(String, Vec<CandleDto>)>, String>),
+        }
+
+        let (tx, rx) = async_channel::unbounded::<BatchCandleMsg>();
+        let (tx_prog, rx_prog) = async_channel::unbounded::<ProgressSnapshot>();
+        let tx_fwd = tx.clone();
+        self.bridge.spawn(async move {
+            while let Ok(snap) = rx_prog.recv().await {
+                if tx_fwd.send(BatchCandleMsg::Progress(snap)).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        self.bridge.spawn(async move {
+            let hook: Arc<dyn ProgressHook> = Arc::new(ChannelProgressHook(tx_prog));
+            let mut tracker = ProcessTracker::new(
+                PipelineKind::PortfolioSync,
+                "전 종목 일봉 · 퀀트 데이터 동기화",
+                &[
+                    ("connect", "데이터 소스 준비"),
+                    ("candles", "보유 종목 일봉 수집"),
+                ],
+                hook,
+            );
+            tracker.start_stage(0, None);
+            let provider: Arc<dyn TossDataProvider> = match source {
+                DataSource::Mock => Arc::new(MockTossClient::new(toss_cfg.default_usd_krw_rate)),
+                DataSource::Live => match LiveTossClient::new(toss_cfg) {
+                    Ok(c) => Arc::new(c),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        tracker.fail_stage(0, msg.clone());
+                        let _ = tx.send(BatchCandleMsg::Done(Err(msg))).await;
+                        return;
+                    }
+                },
+            };
+            tracker.complete_stage(0, None);
+
+            let total = symbols.len();
+            tracker.start_stage(1, Some(format!("0/{total}종목")));
+            let mut results = Vec::with_capacity(total);
+            let mut failed = 0usize;
+            for (idx, sym) in symbols.iter().enumerate() {
+                match provider.get_candles(sym, count).await {
+                    Ok(bars) if !bars.is_empty() => results.push((sym.clone(), bars)),
+                    _ => failed += 1,
+                }
+                let ratio = ((idx + 1) as f32 / total.max(1) as f32).min(0.99);
+                tracker.update_stage_progress(1, ratio, Some(format!("{}/{total}", idx + 1)));
+            }
+            if results.is_empty() {
+                let err = "일봉 데이터를 가져온 종목이 없습니다.".to_string();
+                tracker.fail_stage(1, err.clone());
+                let _ = tx.send(BatchCandleMsg::Done(Err(err))).await;
+            } else {
+                tracker.complete_stage(
+                    1,
+                    Some(format!("수집 {}종 (실패 {}종)", results.len(), failed)),
+                );
+                tracker.finish(Some("전 종목 일봉 동기화 완료".to_string()));
+                let _ = tx.send(BatchCandleMsg::Done(Ok(results))).await;
+            }
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Ok(msg) = rx.recv().await {
+                match msg {
+                    BatchCandleMsg::Progress(p) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.set_progress(p, cx);
+                        });
+                    }
+                    BatchCandleMsg::Done(res) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.is_fetching_all_candles = false;
+                            match res {
+                                Ok(entries) => {
+                                    let count = entries.len();
+                                    for (sym, bars) in entries {
+                                        app.candles_cache.insert(sym, bars);
+                                    }
+                                    app.recompute_core_engines();
+                                    app.set_status(
+                                        false,
+                                        format!("{count}종목 일봉 동기화 및 퀀트 지표 재계산 완료"),
+                                        cx,
+                                    );
+                                }
+                                Err(err) => {
+                                    app.set_status(true, format!("일괄 일봉 동기화 실패: {err}"), cx);
+                                }
+                            }
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn adjust_rebalance_cash(&mut self, delta_krw: i64, cx: &mut Context<Self>) {
+        let next = (self.rebalance_new_cash_krw + Decimal::from(delta_krw)).max(Decimal::ZERO);
+        self.rebalance_new_cash_krw = next;
+        self.recompute_core_engines();
+        cx.notify();
+    }
+
+    pub fn reset_rebalance_cash_to_ips(&mut self, cx: &mut Context<Self>) {
+        self.rebalance_new_cash_krw = self.ips.monthly_contribution_krw;
+        self.recompute_core_engines();
+        cx.notify();
+    }
+
+    pub fn set_rebalance_mode(&mut self, mode: RebalanceMode, cx: &mut Context<Self>) {
+        self.rebalance_mode = mode;
+        self.recompute_core_engines();
+        cx.notify();
+    }
+
+    pub fn toggle_rebalance_excess_cash(&mut self, cx: &mut Context<Self>) {
+        self.rebalance_use_excess_cash = !self.rebalance_use_excess_cash;
+        self.recompute_core_engines();
+        cx.notify();
+    }
+
+    pub fn save_current_rebalance_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(plan) = &self.rebalance_plan else {
+            self.set_status(true, "저장할 리밸런싱 시뮬레이션 결과가 없습니다.", cx);
+            return;
+        };
+        match Storage::open(&self.config.storage.db_path) {
+            Ok(store) => match store.save_rebalance_plan(plan) {
+                Ok(_) => {
+                    if let Ok(plans) = store.list_rebalance_plans(10) {
+                        self.rebalance_history = plans;
+                    }
+                    self.set_status(false, "리밸런싱 플랜을 SQLite에 저장했습니다.", cx);
+                }
+                Err(e) => self.set_status(true, format!("리밸런싱 플랜 저장 실패: {e}"), cx),
+            },
+            Err(e) => self.set_status(true, format!("DB 오류: {e}"), cx),
+        }
+    }
+
+    pub fn set_backtest_schedule(&mut self, schedule: RebalanceSchedule, cx: &mut Context<Self>) {
+        self.backtest_schedule = schedule;
+        cx.notify();
+    }
+
+    pub fn adjust_backtest_dca(&mut self, delta_krw: i64, cx: &mut Context<Self>) {
+        self.backtest_monthly_dca_krw =
+            (self.backtest_monthly_dca_krw + Decimal::from(delta_krw)).max(Decimal::ZERO);
+        cx.notify();
+    }
+
+    pub fn reset_backtest_dca(&mut self, cx: &mut Context<Self>, zero: bool) {
+        self.backtest_monthly_dca_krw = if zero {
+            Decimal::ZERO
+        } else {
+            self.ips.monthly_contribution_krw
+        };
+        cx.notify();
+    }
+
+    pub fn run_portfolio_backtest(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.analytics else {
+            self.set_status(true, "먼저 계좌 스냅샷을 조회하세요.", cx);
+            return;
+        };
+
+        let mut bars_map: BTreeMap<String, Vec<OhlcBar>> = BTreeMap::new();
+        for (sym, dtos) in &self.candles_cache {
+            let bars: Vec<OhlcBar> = dtos
+                .iter()
+                .rev()
+                .map(|d| OhlcBar {
+                    timestamp: d.timestamp.clone(),
+                    open: d.open_price,
+                    high: d.high_price,
+                    low: d.low_price,
+                    close: d.close_price,
+                    volume: d.volume.unwrap_or(Decimal::ZERO),
+                })
+                .collect();
+            if bars.len() >= 2 {
+                bars_map.insert(sym.clone(), bars);
+            }
+        }
+
+        let mut raw_weights: BTreeMap<String, Decimal> = BTreeMap::new();
+        let mut weight_sum = Decimal::ZERO;
+        for h in &a.holdings {
+            if bars_map.contains_key(&h.symbol) && h.portfolio_weight_pct > Decimal::ZERO {
+                raw_weights.insert(h.symbol.clone(), h.portfolio_weight_pct);
+                weight_sum += h.portfolio_weight_pct;
+            }
+        }
+        if raw_weights.is_empty() || weight_sum <= Decimal::ZERO {
+            self.set_status(
+                true,
+                "백테스트용 일봉 데이터가 부족합니다. 상단 [전 종목 일봉 동기화]를 먼저 실행하세요.",
+                cx,
+            );
+            return;
+        }
+
+        let mut target_weights_pct = BTreeMap::new();
+        for (sym, w) in raw_weights {
+            let normalized = ((w * dec!(100)) / weight_sum).round_dp(4);
+            target_weights_pct.insert(sym, normalized);
+        }
+
+        let initial_cap = a.total_krw.max(dec!(10_000_000));
+        let cfg = BacktestConfig {
+            initial_capital_krw: initial_cap,
+            monthly_contribution_krw: self.backtest_monthly_dca_krw,
+            target_weights_pct,
+            schedule: self.backtest_schedule,
+            fee_bps: dec!(10),
+            risk_free_rate_pct: dec!(3.5),
+        };
+
+        let Some(result) = run_backtest(&cfg, &bars_map) else {
+            self.set_status(
+                true,
+                "종목 간 공통 거래일 일봉(2일 이상)이 부족합니다. [전 종목 일봉 동기화]를 눌러주세요.",
+                cx,
+            );
+            return;
+        };
+
+        let summary_msg = format!(
+            "백테스트 완료 ({}거래일 · CAGR {}% · Sharpe {} · MDD -{}%)",
+            result.trading_days, result.cagr_pct, result.sharpe_ratio, result.max_drawdown_pct
+        );
+        self.latest_backtest = Some(result.clone());
+        if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+            if store.save_backtest_run(&result).is_ok() {
+                if let Ok(runs) = store.list_backtest_runs(10) {
+                    self.backtest_history = runs;
+                }
+            }
+        }
+        self.set_status(false, summary_msg, cx);
+    }
+
+    pub fn select_backtest_history(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some((_, _, run)) = self.backtest_history.get(idx) {
+            self.latest_backtest = Some(run.clone());
+            cx.notify();
+        }
+    }
+
+    pub fn set_watchlist_add_track(&mut self, track: Track, cx: &mut Context<Self>) {
+        self.watchlist_add_track = track;
+        cx.notify();
+    }
+
+    pub fn add_watchlist_item(&mut self, cx: &mut Context<Self>) {
+        let symbol = self
+            .watchlist_add_symbol_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_uppercase();
+        if symbol.is_empty() {
+            self.set_status(true, "추가할 종목 티커를 입력하세요.", cx);
+            return;
+        }
+        let name_raw = self
+            .watchlist_add_name_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let name = if name_raw.is_empty() {
+            symbol.clone()
+        } else {
+            name_raw
+        };
+
+        let item = WatchlistItem {
+            symbol: symbol.clone(),
+            name,
+            track: self.watchlist_add_track,
+            note: None,
+            added_at: Utc::now(),
+        };
+
+        match Storage::open(&self.config.storage.db_path) {
+            Ok(store) => match store.upsert_watchlist_item(&item) {
+                Ok(()) => {
+                    if let Ok(wl) = store.list_watchlist_items() {
+                        self.watchlist = wl;
+                    }
+                    self.watchlist_add_symbol_input
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.watchlist_add_name_input
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.set_status(false, format!("관심 종목 '{symbol}' 을(를) 추가했습니다."), cx);
+                }
+                Err(e) => self.set_status(true, format!("관심 종목 추가 실패: {e}"), cx),
+            },
+            Err(e) => self.set_status(true, format!("DB 오류: {e}"), cx),
+        }
+    }
+
+    pub fn remove_watchlist_item(&mut self, symbol: String, cx: &mut Context<Self>) {
+        match Storage::open(&self.config.storage.db_path) {
+            Ok(store) => match store.remove_watchlist_item(&symbol) {
+                Ok(true) => {
+                    if let Ok(wl) = store.list_watchlist_items() {
+                        self.watchlist = wl;
+                    }
+                    self.set_status(false, format!("관심 종목 '{symbol}' 을(를) 삭제했습니다."), cx);
+                }
+                Ok(false) => self.set_status(true, format!("'{symbol}' 을(를) 찾을 수 없습니다."), cx),
+                Err(e) => self.set_status(true, format!("관심 종목 삭제 실패: {e}"), cx),
+            },
+            Err(e) => self.set_status(true, format!("DB 오류: {e}"), cx),
+        }
     }
 
     pub fn fetch_claude_models(&mut self, cx: &mut Context<Self>) {
@@ -1392,20 +1946,23 @@ impl PbaiApp {
                         Ok(models) if !models.is_empty() => {
                             let count = models.len();
                             app.available_models = models;
-                            app.status_message = Some((
+                            app.set_status(
                                 false,
                                 format!("최신 Claude 모델 {}건을 불러왔습니다.", count),
-                            ));
+                                cx,
+                            );
                         }
                         Ok(_) => {
-                            app.status_message =
-                                Some((true, "조회된 Claude 모델이 없어 기본 목록을 유지합니다.".to_string()));
+                            app.set_status(
+                                true,
+                                "조회된 Claude 모델이 없어 기본 목록을 유지합니다.",
+                                cx,
+                            );
                         }
                         Err(err) => {
-                            app.status_message = Some((true, format!("모델 목록 조회 실패: {err}")));
+                            app.set_status(true, format!("모델 목록 조회 실패: {err}"), cx);
                         }
                     }
-                    cx.notify();
                 });
             }
         })
@@ -1445,23 +2002,23 @@ impl PbaiApp {
                         Ok(models) if !models.is_empty() => {
                             let count = models.len();
                             app.available_gpt_models = models;
-                            app.status_message = Some((
+                            app.set_status(
                                 false,
                                 format!("최신 GPT 서브에이전트 모델 {}건을 불러왔습니다.", count),
-                            ));
+                                cx,
+                            );
                         }
                         Ok(_) => {
-                            app.status_message = Some((
+                            app.set_status(
                                 true,
-                                "조회된 GPT 모델이 없어 기본 목록을 유지합니다.".to_string(),
-                            ));
+                                "조회된 GPT 모델이 없어 기본 목록을 유지합니다.",
+                                cx,
+                            );
                         }
                         Err(err) => {
-                            app.status_message =
-                                Some((true, format!("GPT 모델 목록 조회 실패: {err}")));
+                            app.set_status(true, format!("GPT 모델 목록 조회 실패: {err}"), cx);
                         }
                     }
-                    cx.notify();
                 });
             }
         })
@@ -1487,12 +2044,31 @@ impl PbaiApp {
         );
     }
 
+    /// Combined deduplicated pool of Anthropic Claude + OpenAI GPT models selectable
+    /// for the pre-analysis subagent (`ClassifierSummarizer`).
+    pub fn subagent_model_pool(&self) -> Vec<ClaudeModelInfo> {
+        let mut seen = HashSet::new();
+        let mut combined = Vec::with_capacity(
+            self.available_models.len() + self.available_gpt_models.len(),
+        );
+        for m in self
+            .available_models
+            .iter()
+            .chain(self.available_gpt_models.iter())
+        {
+            if seen.insert(m.id.clone()) {
+                combined.push(m.clone());
+            }
+        }
+        combined
+    }
+
     #[allow(dead_code)]
     pub fn cycle_agent_model(&mut self, role: AgentRole, cx: &mut Context<Self>) {
-        let pool = if role.is_subagent() {
-            &self.available_gpt_models
+        let pool: Vec<ClaudeModelInfo> = if role.is_subagent() {
+            self.subagent_model_pool()
         } else {
-            &self.available_models
+            self.available_models.clone()
         };
         if pool.is_empty() {
             return;
@@ -1751,8 +2327,7 @@ impl PbaiApp {
                 match msg {
                     CandleMsg::Progress(p) => {
                         let _ = this.update(cx, |app, cx| {
-                            app.active_progress = Some(p);
-                            cx.notify();
+                            app.set_progress(p, cx);
                         });
                     }
                     CandleMsg::Done(res) => {
@@ -1763,17 +2338,21 @@ impl PbaiApp {
                                 Ok((sym, candles)) => {
                                     let count = candles.len();
                                     app.candles_cache.insert(sym.clone(), candles);
-                                    app.status_message = Some((
+                                    app.recompute_core_engines();
+                                    app.set_status(
                                         false,
                                         format!("{} 일봉 {}개를 불러왔습니다.", sym, count),
-                                    ));
+                                        cx,
+                                    );
                                 }
                                 Err(err) => {
-                                    app.status_message =
-                                        Some((true, format!("차트 데이터 조회 실패: {err}")));
+                                    app.set_status(
+                                        true,
+                                        format!("차트 데이터 조회 실패: {err}"),
+                                        cx,
+                                    );
                                 }
                             }
-                            cx.notify();
                         });
                         break;
                     }
@@ -1894,8 +2473,7 @@ impl PbaiApp {
                 match msg {
                     ChatMsg::Progress(p) => {
                         let _ = this.update(cx, |app, cx| {
-                            app.active_progress = Some(p);
-                            cx.notify();
+                            app.set_progress(p, cx);
                         });
                     }
                     ChatMsg::Chunk(c) => {
@@ -1911,18 +2489,17 @@ impl PbaiApp {
                                 Ok((reply, in_tok, out_tok)) => {
                                     app.advisor_streaming.clear();
                                     app.advisor_messages.push(("assistant".to_string(), reply));
-                                    app.status_message = Some((
+                                    app.set_status(
                                         false,
                                         format!("어드바이저 응답 완료 (tokens {in_tok}/{out_tok})"),
-                                    ));
+                                        cx,
+                                    );
                                 }
                                 Err(err) => {
                                     app.advisor_streaming.clear();
-                                    app.status_message =
-                                        Some((true, format!("어드바이저 오류: {err}")));
+                                    app.set_status(true, format!("어드바이저 오류: {err}"), cx);
                                 }
                             }
-                            cx.notify();
                         });
                         break;
                     }
@@ -1933,33 +2510,23 @@ impl PbaiApp {
     }
 
     fn build_advisor_system_context(&self) -> String {
-        let mut s = String::from(
-            "당신은 한국 개인투자자의 2-Track 포트폴리오(Track A: 원화/국내상장 해외ETF, Track B: 미국 달러 직접투자)를 전담하는 PB 어드바이저입니다.\n\
-             반드시 읽기 전용 자문으로 답변하고, 아래 제공된 최신 정량 데이터와 활성 전략을 근거로 한국어로 간결하고 명확하게 답변하십시오.\n",
-        );
-        if let Some(a) = &self.analytics {
-            if let Ok(json) = serde_json::to_string_pretty(a) {
-                s.push_str("\n[최신 정량 포트폴리오]\n");
-                s.push_str(&json);
-            }
-        }
-        for h in [
+        let active_reports: Vec<StrategyReport> = [
             StrategyHorizon::Quarterly,
             StrategyHorizon::Monthly,
             StrategyHorizon::Weekly,
             StrategyHorizon::Daily,
-        ] {
-            if let Some(rep) = self.reports_by_horizon.get(&h) {
-                s.push_str(&format!(
-                    "\n\n[활성 {} ({})] 요약: {}\n환율/배분 가이드: {}",
-                    h.label_ko(),
-                    rep.period_key,
-                    rep.summary,
-                    rep.fx_guidance
-                ));
-            }
-        }
-        s.push_str(&format!("\n\n기준 시각: {}", Utc::now().to_rfc3339()));
-        s
+        ]
+        .into_iter()
+        .filter_map(|h| self.reports_by_horizon.get(&h).cloned())
+        .collect();
+
+        build_advisor_system_prompt(
+            self.analytics.as_ref(),
+            &self.ips,
+            self.quant_report.as_ref(),
+            self.rebalance_plan.as_ref(),
+            &active_reports,
+            self.latest_backtest.as_ref(),
+        )
     }
 }
