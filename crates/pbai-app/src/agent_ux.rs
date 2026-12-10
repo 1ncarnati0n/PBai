@@ -1,40 +1,9 @@
 use std::collections::HashSet;
 
-use pbai_core::{
-    ActionKind, ActionPriority, ActionStatus, StrategyAction, StrategyHorizon, Track,
-};
+pub use pbai_core::{ChatMessage, InlineActionProposal, SidePanelMode};
+use pbai_core::{ActionKind, ActionPriority, ActionStatus, StrategyHorizon, Track};
 use rust_decimal::Decimal;
 use uuid::Uuid;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum SidePanelMode {
-    #[default]
-    Chat,
-    Task,
-}
-
-impl SidePanelMode {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            SidePanelMode::Chat => "chat",
-            SidePanelMode::Task => "task",
-        }
-    }
-
-    pub fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "task" => SidePanelMode::Task,
-            _ => SidePanelMode::Chat,
-        }
-    }
-
-    pub fn label_ko(&self) -> &'static str {
-        match self {
-            SidePanelMode::Chat => "Chat",
-            SidePanelMode::Task => "Task",
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ContextChip {
@@ -42,6 +11,7 @@ pub enum ContextChip {
     IpsPolicy,
     RebalancePlan,
     QuantRisk,
+    Memory,
     StrategyHorizon(StrategyHorizon),
 }
 
@@ -52,6 +22,7 @@ impl ContextChip {
             ContextChip::IpsPolicy => "IPS 정책".to_string(),
             ContextChip::RebalancePlan => "리밸런싱".to_string(),
             ContextChip::QuantRisk => "퀀트 리스크".to_string(),
+            ContextChip::Memory => "투자 메모리".to_string(),
             ContextChip::StrategyHorizon(h) => format!("{} 전략", h.label_ko()),
         }
     }
@@ -62,50 +33,10 @@ impl ContextChip {
             ContextChip::IpsPolicy => "ips".to_string(),
             ContextChip::RebalancePlan => "rebalance".to_string(),
             ContextChip::QuantRisk => "quant".to_string(),
+            ContextChip::Memory => "memory".to_string(),
             ContextChip::StrategyHorizon(h) => format!("strategy:{}", h.as_str()),
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct InlineActionProposal {
-    pub id: Uuid,
-    pub track: Option<Track>,
-    pub symbol: Option<String>,
-    pub action_kind: ActionKind,
-    pub suggested_amount_krw: Option<Decimal>,
-    pub suggested_amount_usd: Option<Decimal>,
-    pub rationale: String,
-    pub priority: ActionPriority,
-    pub status: ActionStatus,
-    pub saved_to_checklist: bool,
-}
-
-impl InlineActionProposal {
-    pub fn to_strategy_action(&self, horizon: StrategyHorizon) -> StrategyAction {
-        StrategyAction {
-            id: self.id,
-            horizon,
-            track: self.track,
-            symbol: self.symbol.clone(),
-            action_kind: self.action_kind,
-            suggested_amount_krw: self.suggested_amount_krw,
-            suggested_amount_usd: self.suggested_amount_usd,
-            rationale: self.rationale.clone(),
-            priority: self.priority,
-            status: self.status,
-            user_note: Some("AI Side Panel Task 제안".to_string()),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct ChatMessage {
-    pub role: String,
-    pub content: String,
-    pub mode: SidePanelMode,
-    pub context_labels: Vec<String>,
-    pub proposals: Vec<InlineActionProposal>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -262,6 +193,7 @@ pub fn extract_inline_mentions(input: &str, known_symbols: &[String]) -> Vec<Con
             "ips" => Some(ContextChip::IpsPolicy),
             "rebalance" | "리밸런싱" => Some(ContextChip::RebalancePlan),
             "quant" | "퀀트" | "리스크" => Some(ContextChip::QuantRisk),
+            "memory" | "메모리" | "투자메모리" => Some(ContextChip::Memory),
             "daily" | "일간" | "일간전략" => Some(ContextChip::StrategyHorizon(StrategyHorizon::Daily)),
             "weekly" | "주간" | "주간전략" => Some(ContextChip::StrategyHorizon(StrategyHorizon::Weekly)),
             "monthly" | "월간" | "월간전략" => Some(ContextChip::StrategyHorizon(StrategyHorizon::Monthly)),
@@ -465,7 +397,7 @@ mod tests {
 
         let known = vec!["NVDA".to_string(), "360750".to_string()];
         let chips = extract_inline_mentions(
-            "@nvda @IPS @리밸런싱 @월간전략 중복 확인해줘",
+            "@nvda @IPS @리밸런싱 @메모리 @월간전략 중복 확인해줘",
             &known,
         );
         assert_eq!(
@@ -474,6 +406,7 @@ mod tests {
                 ContextChip::Symbol("NVDA".to_string()),
                 ContextChip::IpsPolicy,
                 ContextChip::RebalancePlan,
+                ContextChip::Memory,
                 ContextChip::StrategyHorizon(StrategyHorizon::Monthly),
             ]
         );

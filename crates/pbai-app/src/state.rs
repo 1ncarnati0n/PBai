@@ -15,11 +15,12 @@ use pbai_core::{
     compute_analytics, compute_portfolio_quant, compute_technicals, run_backtest,
     simulate_rebalance, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AgentTaskRun,
     AppConfig, AssetClass, AssetClassificationOverride, BacktestConfig, BacktestResult,
-    ClaudeModelInfo, Currency, EffortLevel, FxExposure, IpsPolicy, MarketColorMode, OhlcBar,
-    PipelineKind, PortfolioAnalytics, PortfolioQuantReport, PortfolioSnapshot, ProcessTracker,
-    ProgressHook, ProgressSnapshot, RebalanceMode, RebalancePlan, RebalanceRequest,
-    RebalanceSchedule, SidePanelScope, StrategyAction, StrategyHorizon, StrategyReport,
-    ThemePreference, Track, UiDensity, UiPreferences, WatchlistItem,
+    ClaudeModelInfo, Currency, EffortLevel, FxExposure, InvestmentMemory, IpsPolicy,
+    MarketColorMode, MemoryCategory, OhlcBar, PipelineKind, PortfolioAnalytics,
+    PortfolioQuantReport, PortfolioSnapshot, ProcessTracker, ProgressHook, ProgressSnapshot,
+    RebalanceMode, RebalancePlan, RebalanceRequest, RebalanceSchedule, SidePanelScope,
+    StrategyAction, StrategyHorizon, StrategyReport, ThemePreference, Track, UiDensity,
+    UiPreferences, WatchlistItem,
 };
 use pbai_storage::{ReportSummary, Storage};
 use pbai_toss::{CandleDto, LiveTossClient, MockTossClient, TossDataProvider};
@@ -43,6 +44,7 @@ pub enum ActivePage {
     Portfolio,
     QuantLab,
     Strategy,
+    Memory,
     Settings,
 }
 
@@ -54,6 +56,7 @@ impl ActivePage {
             ActivePage::QuantLab => "퀀트 랩",
             ActivePage::Charts => "차트",
             ActivePage::Strategy => "투자 전략",
+            ActivePage::Memory => "투자 메모리",
             ActivePage::Settings => "설정",
         }
     }
@@ -63,6 +66,58 @@ impl ActivePage {
 pub enum ThreadKey {
     Shared,
     Page(ActivePage),
+}
+
+impl ThreadKey {
+    pub fn storage_key(&self) -> String {
+        match self {
+            ThreadKey::Shared => "shared".to_string(),
+            ThreadKey::Page(ActivePage::Dashboard) => "page:dashboard".to_string(),
+            ThreadKey::Page(ActivePage::Charts) => "page:charts".to_string(),
+            ThreadKey::Page(ActivePage::Portfolio) => "page:portfolio".to_string(),
+            ThreadKey::Page(ActivePage::QuantLab) => "page:quant_lab".to_string(),
+            ThreadKey::Page(ActivePage::Strategy) => "page:strategy".to_string(),
+            ThreadKey::Page(ActivePage::Memory) => "page:memory".to_string(),
+            ThreadKey::Page(ActivePage::Settings) => "page:settings".to_string(),
+        }
+    }
+
+    pub fn from_storage_key(raw: &str) -> Option<Self> {
+        match raw {
+            "shared" => Some(ThreadKey::Shared),
+            "page:dashboard" => Some(ThreadKey::Page(ActivePage::Dashboard)),
+            "page:charts" => Some(ThreadKey::Page(ActivePage::Charts)),
+            "page:portfolio" => Some(ThreadKey::Page(ActivePage::Portfolio)),
+            "page:quant_lab" => Some(ThreadKey::Page(ActivePage::QuantLab)),
+            "page:strategy" => Some(ThreadKey::Page(ActivePage::Strategy)),
+            "page:memory" => Some(ThreadKey::Page(ActivePage::Memory)),
+            "page:settings" => Some(ThreadKey::Page(ActivePage::Settings)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemoryViewMode {
+    #[default]
+    Preview,
+    Edit,
+}
+
+impl MemoryViewMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MemoryViewMode::Preview => "preview",
+            MemoryViewMode::Edit => "edit",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw {
+            "edit" => MemoryViewMode::Edit,
+            _ => MemoryViewMode::Preview,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,6 +436,13 @@ pub struct PbaiApp {
     pub advisor_input: Entity<TextInput>,
     pub watchlist_filter_input: Entity<TextInput>,
     pub portfolio_filter_input: Entity<TextInput>,
+    pub memories: Vec<InvestmentMemory>,
+    pub selected_memory_id: Option<Uuid>,
+    pub memory_view_mode: MemoryViewMode,
+    pub memory_append_input: Entity<TextInput>,
+    pub memory_new_title_input: Entity<TextInput>,
+    pub memory_new_symbol_input: Entity<TextInput>,
+    pub memory_new_category: MemoryCategory,
     pub ui_prefs: UiPreferences,
     _subscriptions: Vec<Subscription>,
 }
@@ -455,6 +517,15 @@ impl PbaiApp {
         let watchlist_add_name_input = cx.new(|cx| {
             TextInput::new(window, cx).placeholder("종목명 입력 (예: 삼성전자, NVIDIA)")
         });
+        let memory_append_input = cx.new(|cx| {
+            TextInput::new(window, cx).placeholder("새 투자 원칙/메모 항목 추가 (Enter로 저장)")
+        });
+        let memory_new_title_input = cx.new(|cx| {
+            TextInput::new(window, cx).placeholder("메모 제목 (예: NVDA 장기 논리)")
+        });
+        let memory_new_symbol_input = cx.new(|cx| {
+            TextInput::new(window, cx).placeholder("종목 티커 (선택: NVDA, 360750)")
+        });
         let chart_sync = cx.new(|_| ChartSync::default());
 
         let sub = cx.subscribe(&advisor_input, |this, input, event: &InputEvent, cx| {
@@ -495,6 +566,15 @@ impl PbaiApp {
             if this.ui_prefs.theme == ThemePreference::System {
                 Theme::set_mode(window.appearance().into(), cx);
                 cx.notify();
+            }
+        });
+        let mem_append_sub = cx.subscribe(&memory_append_input, |this, input, event: &InputEvent, cx| {
+            if *event == InputEvent::Submit {
+                let text = input.read(cx).text().trim().to_string();
+                if !text.is_empty() {
+                    input.update(cx, |s, cx| s.set_text("", cx));
+                    this.append_line_to_selected_memory(text, cx);
+                }
             }
         });
 
@@ -586,8 +666,21 @@ impl PbaiApp {
             advisor_input,
             watchlist_filter_input,
             portfolio_filter_input,
+            memories: Vec::new(),
+            selected_memory_id: None,
+            memory_view_mode: MemoryViewMode::Preview,
+            memory_append_input,
+            memory_new_title_input,
+            memory_new_symbol_input,
+            memory_new_category: MemoryCategory::Custom,
             ui_prefs: UiPreferences::default(),
-            _subscriptions: vec![sub, filter_sub, port_filter_sub, appearance_sub],
+            _subscriptions: vec![
+                sub,
+                filter_sub,
+                port_filter_sub,
+                appearance_sub,
+                mem_append_sub,
+            ],
         };
 
         app.load_from_storage();
@@ -668,6 +761,27 @@ impl PbaiApp {
                         self.selected_activity_task_id = tasks.first().map(|t| t.id);
                     }
                     self.agent_tasks = tasks;
+                }
+                let _ = store.seed_default_memories_if_empty();
+                if let Ok(mems) = store.list_investment_memories() {
+                    if self
+                        .selected_memory_id
+                        .is_none_or(|id| !mems.iter().any(|m| m.id == id))
+                    {
+                        self.selected_memory_id = mems.first().map(|m| m.id);
+                    }
+                    self.memories = mems;
+                    self.sync_memories_to_disk();
+                }
+                if !self.is_chatting {
+                    if let Ok(rows) = store.load_all_advisor_threads() {
+                        self.advisor_threads.clear();
+                        for (k_str, msgs) in rows {
+                            if let Some(k) = ThreadKey::from_storage_key(&k_str) {
+                                self.advisor_threads.insert(k, msgs);
+                            }
+                        }
+                    }
                 }
                 self.recompute_core_engines();
             }
@@ -1047,7 +1161,320 @@ impl PbaiApp {
         if self.active_chat_thread != Some(key) && !self.is_chatting {
             self.advisor_streaming.clear();
         }
+        self.persist_advisor_thread(key);
         cx.notify();
+    }
+
+    fn persist_advisor_thread(&self, key: ThreadKey) {
+        if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+            match self.advisor_threads.get(&key) {
+                Some(msgs) if !msgs.is_empty() => {
+                    let _ = store.save_advisor_thread(&key.storage_key(), msgs);
+                }
+                _ => {
+                    let _ = store.delete_advisor_thread(&key.storage_key());
+                }
+            }
+        }
+    }
+
+    pub fn memory_dir(&self) -> std::path::PathBuf {
+        self.config
+            .storage
+            .db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("data"))
+            .join("memory")
+    }
+
+    pub fn sync_memories_to_disk(&self) {
+        let dir = self.memory_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            warn!("메모리 디렉토리 생성 실패: {e}");
+            return;
+        }
+        for mem in &self.memories {
+            let path = dir.join(format!("{}.md", mem.slug));
+            if let Err(e) = std::fs::write(&path, &mem.content_md) {
+                warn!("메모리 파일 저장 실패 ({}): {e}", path.display());
+            }
+        }
+    }
+
+    pub fn reload_memories_from_disk(&mut self, cx: &mut Context<Self>) {
+        let dir = self.memory_dir();
+        let mut updated_count = 0usize;
+        if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+            for mem in &mut self.memories {
+                let path = dir.join(format!("{}.md", mem.slug));
+                if let Ok(disk_text) = std::fs::read_to_string(&path) {
+                    if disk_text != mem.content_md {
+                        mem.content_md = disk_text;
+                        mem.updated_at = Utc::now();
+                        let _ = store.upsert_investment_memory(mem);
+                        updated_count += 1;
+                    }
+                }
+            }
+        }
+        if updated_count > 0 {
+            self.set_status(
+                false,
+                format!("디스크 .md 파일에서 메모리 {updated_count}건을 불러왔습니다."),
+                cx,
+            );
+        } else {
+            self.set_status(false, "디스크 .md 파일과 이미 동기화되어 있습니다.", cx);
+        }
+    }
+
+    pub fn open_memory_note(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.selected_memory_id = Some(id);
+        self.navigate_to(ActivePage::Memory, cx);
+    }
+
+    pub fn select_memory(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.selected_memory_id = Some(id);
+        cx.notify();
+    }
+
+    pub fn set_memory_view_mode(&mut self, mode: MemoryViewMode, cx: &mut Context<Self>) {
+        if self.memory_view_mode != mode {
+            self.memory_view_mode = mode;
+            cx.notify();
+        }
+    }
+
+    pub fn set_memory_new_category(&mut self, cat: MemoryCategory, cx: &mut Context<Self>) {
+        if self.memory_new_category != cat {
+            self.memory_new_category = cat;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_memory_enabled(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(mem) = self.memories.iter_mut().find(|m| m.id == id) {
+            mem.enabled = !mem.enabled;
+            mem.updated_at = Utc::now();
+            let cloned = mem.clone();
+            if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+                let _ = store.upsert_investment_memory(&cloned);
+            }
+            self.set_status(
+                false,
+                format!(
+                    "'{}' AI 자동 참조 → {}",
+                    cloned.title,
+                    if cloned.enabled { "켜짐" } else { "꺼짐" }
+                ),
+                cx,
+            );
+        }
+    }
+
+    pub fn append_line_to_selected_memory(&mut self, line: String, cx: &mut Context<Self>) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some(sel_id) = self.selected_memory_id else {
+            self.set_status(true, "선택된 투자 메모리가 없습니다.", cx);
+            return;
+        };
+        let formatted = if trimmed.starts_with('#') || trimmed.starts_with('-') || trimmed.starts_with('*') {
+            trimmed.to_string()
+        } else {
+            format!("- {trimmed}")
+        };
+        if let Some(mem) = self.memories.iter_mut().find(|m| m.id == sel_id) {
+            if !mem.content_md.ends_with('\n') && !mem.content_md.is_empty() {
+                mem.content_md.push('\n');
+            }
+            mem.content_md.push_str(&formatted);
+            mem.updated_at = Utc::now();
+            let cloned = mem.clone();
+            if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+                let _ = store.upsert_investment_memory(&cloned);
+            }
+            self.sync_memories_to_disk();
+            self.set_status(false, format!("'{}'에 항목을 추가했습니다.", cloned.title), cx);
+        }
+    }
+
+    pub fn remove_line_from_selected_memory(&mut self, line_idx: usize, cx: &mut Context<Self>) {
+        let Some(sel_id) = self.selected_memory_id else {
+            return;
+        };
+        if let Some(mem) = self.memories.iter_mut().find(|m| m.id == sel_id) {
+            let mut lines: Vec<String> = mem.content_md.lines().map(str::to_string).collect();
+            if line_idx < lines.len() {
+                lines.remove(line_idx);
+                mem.content_md = lines.join("\n");
+                mem.updated_at = Utc::now();
+                let cloned = mem.clone();
+                if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+                    let _ = store.upsert_investment_memory(&cloned);
+                }
+                self.sync_memories_to_disk();
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn create_memory_note(&mut self, cx: &mut Context<Self>) {
+        let title = self.memory_new_title_input.read(cx).text().trim().to_string();
+        if title.is_empty() {
+            self.set_status(true, "새 메모 제목을 입력하세요.", cx);
+            return;
+        }
+        let symbol_raw = self
+            .memory_new_symbol_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_ascii_uppercase();
+        let symbol = if symbol_raw.is_empty() {
+            None
+        } else {
+            Some(symbol_raw)
+        };
+        let mut slug = InvestmentMemory::sanitize_slug(&title);
+        if self.memories.iter().any(|m| m.slug == slug) {
+            slug = format!("{slug}-{}", &Uuid::new_v4().to_string()[..4]);
+        }
+
+        let new_mem = InvestmentMemory {
+            id: Uuid::new_v4(),
+            slug,
+            title: title.clone(),
+            category: self.memory_new_category,
+            symbol: symbol.clone(),
+            content_md: format!("# {title}\n\n- 투자 판단 근거 및 관찰 사항을 기록하세요."),
+            enabled: true,
+            updated_at: Utc::now(),
+        };
+
+        match Storage::open(&self.config.storage.db_path) {
+            Ok(store) => match store.upsert_investment_memory(&new_mem) {
+                Ok(()) => {
+                    self.memory_new_title_input
+                        .update(cx, |s, cx| s.set_text("", cx));
+                    self.memory_new_symbol_input
+                        .update(cx, |s, cx| s.set_text("", cx));
+                    self.selected_memory_id = Some(new_mem.id);
+                    self.memories.insert(0, new_mem);
+                    self.sync_memories_to_disk();
+                    self.set_status(false, format!("투자 메모리 '{title}'을(를) 생성했습니다."), cx);
+                }
+                Err(e) => self.set_status(true, format!("메모 생성 실패: {e}"), cx),
+            },
+            Err(e) => self.set_status(true, format!("DB 오류: {e}"), cx),
+        }
+    }
+
+    pub fn delete_memory_note(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let slug_opt = self
+            .memories
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.slug.clone());
+        match Storage::open(&self.config.storage.db_path) {
+            Ok(store) => match store.delete_investment_memory(id) {
+                Ok(true) => {
+                    self.memories.retain(|m| m.id != id);
+                    if self.selected_memory_id == Some(id) {
+                        self.selected_memory_id = self.memories.first().map(|m| m.id);
+                    }
+                    if let Some(slug) = slug_opt {
+                        let _ = std::fs::remove_file(self.memory_dir().join(format!("{slug}.md")));
+                    }
+                    self.set_status(false, "투자 메모리를 삭제했습니다.", cx);
+                }
+                Ok(false) => self.set_status(true, "삭제할 메모리를 찾지 못했습니다.", cx),
+                Err(e) => self.set_status(true, format!("메모 삭제 실패: {e}"), cx),
+            },
+            Err(e) => self.set_status(true, format!("DB 오류: {e}"), cx),
+        }
+    }
+
+    pub fn save_chat_message_to_memory(
+        &mut self,
+        thread_key: ThreadKey,
+        msg_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let content_opt = self
+            .advisor_threads
+            .get(&thread_key)
+            .and_then(|msgs| msgs.get(msg_idx))
+            .map(|m| m.content.clone());
+        let Some(raw) = content_opt else {
+            return;
+        };
+
+        let snippet: String = raw
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(5)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(400)
+            .collect();
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M");
+        let entry = format!("\n## [{stamp}] AI 어드바이저 인사이트\n- {snippet}");
+
+        let target_idx = self
+            .memories
+            .iter()
+            .position(|m| m.slug == "journal")
+            .or_else(|| (!self.memories.is_empty()).then_some(0));
+
+        if let Some(idx) = target_idx {
+            let mem = &mut self.memories[idx];
+            mem.content_md.push_str(&entry);
+            mem.updated_at = Utc::now();
+            let cloned = mem.clone();
+            if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+                let _ = store.upsert_investment_memory(&cloned);
+            }
+            self.sync_memories_to_disk();
+            self.set_status(false, format!("'{}'에 인사이트를 저장했습니다.", cloned.title), cx);
+        } else {
+            self.set_status(true, "저장할 투자 메모리가 없습니다.", cx);
+        }
+    }
+
+    fn build_enabled_memories_prompt_block(&self) -> Option<String> {
+        let enabled: Vec<&InvestmentMemory> =
+            self.memories.iter().filter(|m| m.enabled).collect();
+        if enabled.is_empty() {
+            return None;
+        }
+        let mut out = String::from("## 사용자 투자 메모리 (Markdown — 반드시 참조)\n");
+        let mut total_chars = 0usize;
+        for mem in enabled {
+            let sym_tag = mem
+                .symbol
+                .as_deref()
+                .map(|s| format!(" [{s}]"))
+                .unwrap_or_default();
+            let section = format!(
+                "### {} ({}{})\n{}\n\n",
+                mem.title,
+                mem.category.label_ko(),
+                sym_tag,
+                mem.content_md.trim()
+            );
+            if total_chars + section.chars().count() > 4000 {
+                break;
+            }
+            total_chars += section.chars().count();
+            out.push_str(&section);
+        }
+        Some(out)
     }
 
     pub fn open_strategy_horizon(&mut self, horizon: StrategyHorizon, cx: &mut Context<Self>) {
@@ -1097,6 +1524,7 @@ impl PbaiApp {
             "nav:portfolio" => self.navigate_to(ActivePage::Portfolio, cx),
             "nav:quant" => self.navigate_to(ActivePage::QuantLab, cx),
             "nav:strategy" => self.navigate_to(ActivePage::Strategy, cx),
+            "nav:memory" => self.navigate_to(ActivePage::Memory, cx),
             "nav:advisor" | "act:side_panel" => {
                 self.ui_prefs.side_panel_open = true;
                 self.side_panel_expanded = true;
@@ -1459,6 +1887,7 @@ impl PbaiApp {
         let ips = self.ips.clone();
         let quant_report = self.quant_report.clone();
         let rebalance_plan = self.rebalance_plan.clone();
+        let memories_note = self.build_enabled_memories_prompt_block();
 
         self.selected_horizon = horizon;
         self.is_analyzing = true;
@@ -1586,7 +2015,7 @@ impl PbaiApp {
                 quant_report,
                 rebalance_plan,
                 subagent_brief,
-                user_note: None,
+                user_note: memories_note,
             };
 
             tracker.start_stage(2, Some(format!("{} ({})", profile.model_id, profile.effort.as_str())));
@@ -2767,6 +3196,7 @@ impl PbaiApp {
                         context_labels: Vec::new(),
                         proposals: Vec::new(),
                     });
+                    self.persist_advisor_thread(key);
                     self.run_strategy_analysis(horizon, cx);
                     return;
                 }
@@ -2853,10 +3283,11 @@ impl PbaiApp {
             if let Some(msg) = msgs.get_mut(msg_idx) {
                 if let Some(prop) = msg.proposals.iter_mut().find(|p| p.id == proposal_id) {
                     prop.status = status;
-                    cx.notify();
                 }
             }
         }
+        self.persist_advisor_thread(thread_key);
+        cx.notify();
     }
 
     pub fn save_inline_proposal_to_checklist(
@@ -2890,6 +3321,7 @@ impl PbaiApp {
                     if let Ok(acts) = store.list_actions(None, 40) {
                         self.actions = acts;
                     }
+                    self.persist_advisor_thread(thread_key);
                     self.set_status(false, "체크리스트에 액션을 저장했습니다.", cx);
                 }
                 Err(e) => self.set_status(true, format!("체크리스트 저장 실패: {e}"), cx),
@@ -2927,6 +3359,7 @@ impl PbaiApp {
                 proposals: Vec::new(),
             });
         self.advisor_drafts.remove(&target_key);
+        self.persist_advisor_thread(target_key);
         self.is_chatting = true;
         self.advisor_streaming.clear();
         cx.notify();
@@ -3097,6 +3530,7 @@ impl PbaiApp {
                                             context_labels: Vec::new(),
                                             proposals,
                                         });
+                                    app.persist_advisor_thread(target_key);
                                     app.set_status(
                                         false,
                                         format!("어드바이저 응답 완료 (tokens {in_tok}/{out_tok})"),
@@ -3213,11 +3647,18 @@ impl PbaiApp {
                     ContextChip::QuantRisk => {
                         ui_ctx.push_str("\n  * [퀀트 리스크] VaR, CVaR, HHI 집중도, 고상관 종목 쌍(>=0.85)을 집중 진단하십시오.");
                     }
+                    ContextChip::Memory => {
+                        ui_ctx.push_str("\n  * [투자 메모리] 사용자가 기록한 투자 원칙·종목 논리·매매 복기를 최우선 기준으로 준수하십시오.");
+                    }
                     ContextChip::StrategyHorizon(h) => {
                         ui_ctx.push_str(&format!("\n  * [{} 전략 리포트] 해당 주기 리포트와의 정합성을 우선 점검하십시오.", h.label_ko()));
                     }
                 }
             }
+        }
+
+        if let Some(mem_block) = self.build_enabled_memories_prompt_block() {
+            ui_ctx.push_str(&format!("\n\n{mem_block}"));
         }
 
         if self.side_panel_mode == SidePanelMode::Task {

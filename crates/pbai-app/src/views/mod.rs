@@ -2,6 +2,7 @@ pub mod activity;
 pub mod charts;
 pub mod dashboard;
 pub mod drawer;
+pub mod memory;
 pub mod portfolio;
 pub mod quant_lab;
 pub mod settings;

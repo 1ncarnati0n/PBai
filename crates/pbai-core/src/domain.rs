@@ -1192,6 +1192,201 @@ pub struct WatchlistItem {
     pub added_at: DateTime<Utc>,
 }
 
+/// Execution mode for the AI Side Panel (`Chat` vs `Task`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidePanelMode {
+    #[default]
+    Chat,
+    Task,
+}
+
+impl SidePanelMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SidePanelMode::Chat => "chat",
+            SidePanelMode::Task => "task",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "task" => SidePanelMode::Task,
+            _ => SidePanelMode::Chat,
+        }
+    }
+
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            SidePanelMode::Chat => "Chat",
+            SidePanelMode::Task => "Task",
+        }
+    }
+}
+
+/// Structured Read-Only action proposal parsed from a `Task` mode assistant reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineActionProposal {
+    pub id: Uuid,
+    pub track: Option<Track>,
+    pub symbol: Option<String>,
+    pub action_kind: ActionKind,
+    pub suggested_amount_krw: Option<Decimal>,
+    pub suggested_amount_usd: Option<Decimal>,
+    pub rationale: String,
+    pub priority: ActionPriority,
+    pub status: ActionStatus,
+    #[serde(default)]
+    pub saved_to_checklist: bool,
+}
+
+impl InlineActionProposal {
+    pub fn to_strategy_action(&self, horizon: StrategyHorizon) -> StrategyAction {
+        StrategyAction {
+            id: self.id,
+            horizon,
+            track: self.track,
+            symbol: self.symbol.clone(),
+            action_kind: self.action_kind,
+            suggested_amount_krw: self.suggested_amount_krw,
+            suggested_amount_usd: self.suggested_amount_usd,
+            rationale: self.rationale.clone(),
+            priority: self.priority,
+            status: self.status,
+            user_note: Some("AI Side Panel Task 제안".to_string()),
+        }
+    }
+}
+
+/// Persisted message inside a `Per-View` or `Shared` AI Side Panel thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+    #[serde(default)]
+    pub mode: SidePanelMode,
+    #[serde(default)]
+    pub context_labels: Vec<String>,
+    #[serde(default)]
+    pub proposals: Vec<InlineActionProposal>,
+}
+
+/// Category for user-editable Markdown `InvestmentMemory` notes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryCategory {
+    #[default]
+    Principles,
+    Thesis,
+    Journal,
+    Custom,
+}
+
+impl MemoryCategory {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MemoryCategory::Principles => "principles",
+            MemoryCategory::Thesis => "thesis",
+            MemoryCategory::Journal => "journal",
+            MemoryCategory::Custom => "custom",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "principles" => MemoryCategory::Principles,
+            "thesis" => MemoryCategory::Thesis,
+            "journal" => MemoryCategory::Journal,
+            "custom" => MemoryCategory::Custom,
+            _ => MemoryCategory::Custom,
+        }
+    }
+
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            MemoryCategory::Principles => "투자 원칙",
+            MemoryCategory::Thesis => "종목 논리",
+            MemoryCategory::Journal => "매매 복기",
+            MemoryCategory::Custom => "자유 메모",
+        }
+    }
+}
+
+/// Locally editable Markdown investment memory shared with PBai's AI agents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvestmentMemory {
+    pub id: Uuid,
+    pub slug: String,
+    pub title: String,
+    #[serde(default)]
+    pub category: MemoryCategory,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    pub content_md: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl InvestmentMemory {
+    pub fn sanitize_slug(raw: &str) -> String {
+        let mut out = String::new();
+        let mut last_dash = false;
+        for ch in raw.trim().chars() {
+            if ch.is_ascii_alphanumeric() {
+                out.push(ch.to_ascii_lowercase());
+                last_dash = false;
+            } else if matches!(ch, '-' | '_' | ' ') || !ch.is_ascii() {
+                if !out.is_empty() && !last_dash {
+                    out.push('-');
+                    last_dash = true;
+                }
+            }
+        }
+        let trimmed = out.trim_matches('-').to_string();
+        if trimmed.is_empty() {
+            format!("note-{}", &Uuid::new_v4().to_string()[..8])
+        } else {
+            trimmed
+        }
+    }
+
+    pub fn default_seed_notes(now: DateTime<Utc>) -> Vec<Self> {
+        vec![
+            Self {
+                id: Uuid::new_v4(),
+                slug: "principles".to_string(),
+                title: "투자 원칙 & 금기사항".to_string(),
+                category: MemoryCategory::Principles,
+                symbol: None,
+                content_md: "# 투자 원칙 & 금기사항\n\n- 신규 적립금은 가급적 Cash-First로 배분하고 불필요한 매도는 최소화합니다.\n- 국내 상장 해외ETF(Track A)와 미국 직접 ETF(Track B)의 실질 기초자산 중복을 항상 점검합니다.\n- 레버리지·인버스 단기 추격 매수는 원칙적으로 지양합니다.".to_string(),
+                enabled: true,
+                updated_at: now,
+            },
+            Self {
+                id: Uuid::new_v4(),
+                slug: "thesis".to_string(),
+                title: "종목별 투자 논리 (Thesis)".to_string(),
+                category: MemoryCategory::Thesis,
+                symbol: None,
+                content_md: "# 종목별 투자 논리 (Thesis)\n\n- 미국 지수 ETF (S&P500 / 나스닥100): 장기 코어 자산으로 유지합니다.\n- 환율(USD/KRW) 급등 시 Track A 원화 자산 및 환헤지(H) 비중 점검을 우선합니다.".to_string(),
+                enabled: true,
+                updated_at: now,
+            },
+            Self {
+                id: Uuid::new_v4(),
+                slug: "journal".to_string(),
+                title: "매매 복기 & AI 인사이트".to_string(),
+                category: MemoryCategory::Journal,
+                symbol: None,
+                content_md: "# 매매 복기 & AI 인사이트\n\n- Side Panel에서 [메모리에 저장]을 누르면 핵심 전략 인사이트가 이곳에 누적됩니다.".to_string(),
+                enabled: true,
+                updated_at: now,
+            },
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1315,5 +1510,23 @@ mod tests {
         assert_eq!(SidePanelScope::from_str_lossy("shared"), SidePanelScope::Shared);
         assert_eq!(SidePanelScope::from_str_lossy("per_view"), SidePanelScope::PerView);
         assert_eq!(SidePanelScope::from_str_lossy("invalid"), SidePanelScope::PerView);
+    }
+
+    #[test]
+    fn memory_seeds_and_slug_sanitization() {
+        let seeds = InvestmentMemory::default_seed_notes(Utc::now());
+        assert_eq!(seeds.len(), 3);
+        assert_eq!(seeds[0].slug, "principles");
+        assert_eq!(seeds[1].slug, "thesis");
+        assert_eq!(seeds[2].slug, "journal");
+        assert!(seeds.iter().all(|m| m.enabled));
+
+        assert_eq!(
+            InvestmentMemory::sanitize_slug("NVDA Core Thesis 2026!"),
+            "nvda-core-thesis-2026"
+        );
+        assert_eq!(MemoryCategory::from_str_lossy("thesis"), MemoryCategory::Thesis);
+        assert_eq!(MemoryCategory::from_str_lossy("other"), MemoryCategory::Custom);
+        assert_eq!(SidePanelMode::from_str_lossy("task"), SidePanelMode::Task);
     }
 }

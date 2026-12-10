@@ -25,8 +25,9 @@ pub use config::{
 pub use domain::{
     infer_provider_for_model, is_allowed_subagent_model, ActionKind, ActionPriority,
     ActionStatus, AgentPreset, AgentProfile, AgentRole, AgentRoutingPolicy, AssetClass,
-    AssetClassificationOverride, CashBalance, ClaudeModelInfo, Currency, EffortLevel, FxExposure,
-    Holding, IpsPolicy, LlmProvider, MarketColorMode, PortfolioSnapshot, SidePanelScope,
+    AssetClassificationOverride, CashBalance, ChatMessage, ClaudeModelInfo, Currency, EffortLevel,
+    FxExposure, Holding, InlineActionProposal, InvestmentMemory, IpsPolicy, LlmProvider,
+    MarketColorMode, MemoryCategory, PortfolioSnapshot, SidePanelMode, SidePanelScope,
     StrategyAction, StrategyHorizon, StrategyReport, ThemePreference, Track, UiDensity,
     UiPreferences, WatchlistItem,
 };

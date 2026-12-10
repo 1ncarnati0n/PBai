@@ -378,6 +378,26 @@ pub fn render_side_panel(
                     ));
                 }
 
+                let e_save_mem = entity.clone();
+                assistant_body = assistant_body.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .pt_0p5()
+                        .child(
+                            Button::new(("sp-save-mem", idx), "메모리에 저장")
+                                .icon(IconName::Sparkles)
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm)
+                                .on_click(move |_, _, cx| {
+                                    e_save_mem.update(cx, |app, cx| {
+                                        app.save_chat_message_to_memory(current_key, idx, cx);
+                                    });
+                                }),
+                        ),
+                );
+
                 thread_col = thread_col.child(
                     MessageBubble::new(Role::Assistant)
                         .avatar(MessageAvatar::new(("sp-a-av", idx), Role::Assistant, "PBai"))
@@ -682,6 +702,7 @@ fn render_composer_area(
             (ContextChip::IpsPolicy, "IPS 정책 (목표비중·환율 기준선)".to_string()),
             (ContextChip::RebalancePlan, "리밸런싱 시뮬레이션".to_string()),
             (ContextChip::QuantRisk, "퀀트 리스크·상관계수".to_string()),
+            (ContextChip::Memory, "투자 메모리 (원칙·종목 논리·복기)".to_string()),
             (ContextChip::StrategyHorizon(StrategyHorizon::Daily), "일간 전략 리포트".to_string()),
             (ContextChip::StrategyHorizon(StrategyHorizon::Weekly), "주간 전략 리포트".to_string()),
             (ContextChip::StrategyHorizon(StrategyHorizon::Monthly), "월간 전략 리포트".to_string()),
@@ -758,6 +779,7 @@ fn render_composer_area(
             ContextChip::IpsPolicy,
             ContextChip::RebalancePlan,
             ContextChip::QuantRisk,
+            ContextChip::Memory,
             ContextChip::StrategyHorizon(StrategyHorizon::Daily),
             ContextChip::StrategyHorizon(StrategyHorizon::Weekly),
             ContextChip::StrategyHorizon(StrategyHorizon::Monthly),

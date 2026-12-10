@@ -6,9 +6,9 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use pbai_core::{
     ActionKind, ActionPriority, ActionStatus, AgentRoutingPolicy, AgentTaskRun, AssetClass,
-    AssetClassificationOverride, BacktestResult, Currency, FxExposure, IpsPolicy,
-    PortfolioSnapshot, RebalancePlan, StrategyAction, StrategyHorizon, StrategyReport, Track,
-    UiPreferences, WatchlistItem,
+    AssetClassificationOverride, BacktestResult, ChatMessage, Currency, FxExposure,
+    InvestmentMemory, IpsPolicy, MemoryCategory, PortfolioSnapshot, RebalancePlan, StrategyAction,
+    StrategyHorizon, StrategyReport, Track, UiPreferences, WatchlistItem,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use rust_decimal::Decimal;
@@ -191,6 +191,27 @@ impl Storage {
             );
             CREATE INDEX IF NOT EXISTS idx_agent_tasks_started
                 ON agent_task_runs(started_at DESC);
+
+            CREATE TABLE IF NOT EXISTS investment_memories (
+                id TEXT PRIMARY KEY,
+                slug TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL,
+                symbol TEXT,
+                content_md TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_memories_updated
+                ON investment_memories(updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS advisor_threads (
+                thread_key TEXT PRIMARY KEY,
+                updated_at TEXT NOT NULL,
+                messages_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_advisor_threads_updated
+                ON advisor_threads(updated_at DESC);
             ",
         )?;
         Ok(())
@@ -932,6 +953,146 @@ impl Storage {
             .execute("DELETE FROM agent_task_runs WHERE is_finished = 1", [])?;
         Ok(count)
     }
+
+    /// Seeds default Markdown investment memories if `investment_memories` is empty.
+    pub fn seed_default_memories_if_empty(&self) -> Result<(), StorageError> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM investment_memories", [], |r| r.get(0))?;
+        if count == 0 {
+            for note in InvestmentMemory::default_seed_notes(Utc::now()) {
+                self.upsert_investment_memory(&note)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Lists all investment memories ordered by most recently updated first.
+    pub fn list_investment_memories(&self) -> Result<Vec<InvestmentMemory>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, slug, title, category, symbol, content_md, enabled, updated_at
+             FROM investment_memories
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, String>(7)?,
+            ))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (id_s, slug, title, cat_s, symbol, content_md, enabled_i, upd_s) = row?;
+            let id = Uuid::parse_str(&id_s).unwrap_or_else(|_| Uuid::new_v4());
+            let updated_at = DateTime::parse_from_rfc3339(&upd_s)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            out.push(InvestmentMemory {
+                id,
+                slug,
+                title,
+                category: MemoryCategory::from_str_lossy(&cat_s),
+                symbol,
+                content_md,
+                enabled: enabled_i != 0,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Inserts or updates an `InvestmentMemory` entry.
+    pub fn upsert_investment_memory(&self, mem: &InvestmentMemory) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT INTO investment_memories
+             (id, slug, title, category, symbol, content_md, enabled, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                 slug = excluded.slug,
+                 title = excluded.title,
+                 category = excluded.category,
+                 symbol = excluded.symbol,
+                 content_md = excluded.content_md,
+                 enabled = excluded.enabled,
+                 updated_at = excluded.updated_at",
+            params![
+                mem.id.to_string(),
+                mem.slug,
+                mem.title,
+                mem.category.as_str(),
+                mem.symbol,
+                mem.content_md,
+                if mem.enabled { 1i64 } else { 0i64 },
+                mem.updated_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes an `InvestmentMemory` entry by ID.
+    pub fn delete_investment_memory(&self, id: Uuid) -> Result<bool, StorageError> {
+        let rows = self.conn.execute(
+            "DELETE FROM investment_memories WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(rows > 0)
+    }
+
+    /// Loads all persisted AI Side Panel conversation threads.
+    pub fn load_all_advisor_threads(
+        &self,
+    ) -> Result<Vec<(String, Vec<ChatMessage>)>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT thread_key, messages_json
+             FROM advisor_threads
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (key, json) = row?;
+            if let Ok(msgs) = serde_json::from_str::<Vec<ChatMessage>>(&json) {
+                out.push((key, msgs));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Persists a conversation thread keyed by `thread_key`.
+    pub fn save_advisor_thread(
+        &self,
+        thread_key: &str,
+        messages: &[ChatMessage],
+    ) -> Result<(), StorageError> {
+        let json = serde_json::to_string(messages)?;
+        self.conn.execute(
+            "INSERT INTO advisor_threads (thread_key, updated_at, messages_json)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(thread_key) DO UPDATE SET
+                 updated_at = excluded.updated_at,
+                 messages_json = excluded.messages_json",
+            params![thread_key, Utc::now().to_rfc3339(), json],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a persisted conversation thread by `thread_key`.
+    pub fn delete_advisor_thread(&self, thread_key: &str) -> Result<(), StorageError> {
+        self.conn.execute(
+            "DELETE FROM advisor_threads WHERE thread_key = ?1",
+            params![thread_key],
+        )?;
+        Ok(())
+    }
 }
 
 fn parse_horizon(s: &str) -> Option<StrategyHorizon> {
@@ -1277,5 +1438,42 @@ mod tests {
         let remaining_tasks = store.list_agent_task_runs(10).unwrap();
         assert_eq!(remaining_tasks.len(), 1);
         assert_eq!(remaining_tasks[0].id, task_running.id);
+
+        // InvestmentMemory seed / upsert / delete round-trip
+        store.seed_default_memories_if_empty().unwrap();
+        let seeded = store.list_investment_memories().unwrap();
+        assert_eq!(seeded.len(), 3);
+        let custom_mem = InvestmentMemory {
+            id: Uuid::new_v4(),
+            slug: "nvda-memo".to_string(),
+            title: "NVDA 메모".to_string(),
+            category: MemoryCategory::Thesis,
+            symbol: Some("NVDA".to_string()),
+            content_md: "# NVDA\n- AI 인프라 장기 보유".to_string(),
+            enabled: true,
+            updated_at: Utc::now(),
+        };
+        store.upsert_investment_memory(&custom_mem).unwrap();
+        assert_eq!(store.list_investment_memories().unwrap().len(), 4);
+        assert!(store.delete_investment_memory(custom_mem.id).unwrap());
+        assert_eq!(store.list_investment_memories().unwrap().len(), 3);
+
+        // Advisor threads save / load / delete round-trip
+        let thread_msgs = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "Track A vs Track B 점검".to_string(),
+            mode: pbai_core::SidePanelMode::Chat,
+            context_labels: vec!["화면: 개요".to_string()],
+            proposals: Vec::new(),
+        }];
+        store
+            .save_advisor_thread("page:dashboard", &thread_msgs)
+            .unwrap();
+        let loaded_threads = store.load_all_advisor_threads().unwrap();
+        assert_eq!(loaded_threads.len(), 1);
+        assert_eq!(loaded_threads[0].0, "page:dashboard");
+        assert_eq!(loaded_threads[0].1.len(), 1);
+        store.delete_advisor_thread("page:dashboard").unwrap();
+        assert!(store.load_all_advisor_threads().unwrap().is_empty());
     }
 }

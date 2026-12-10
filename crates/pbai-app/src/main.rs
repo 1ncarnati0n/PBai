@@ -29,8 +29,9 @@ use crate::format::{fmt_krw, fmt_usd};
 use crate::state::{ActivePage, DataSource, PbaiApp, SettingsTab, TrackFilter};
 use crate::views::{
     activity::render_activity_view, charts::render_charts, dashboard::render_dashboard,
-    drawer::render_holding_drawer, portfolio::render_portfolio, quant_lab::render_quant_lab,
-    ratio_bar, settings::render_settings, side_panel::render_side_panel, strategy::render_strategy,
+    drawer::render_holding_drawer, memory::render_memory, portfolio::render_portfolio,
+    quant_lab::render_quant_lab, ratio_bar, settings::render_settings,
+    side_panel::render_side_panel, strategy::render_strategy,
 };
 
 actions!(
@@ -58,6 +59,7 @@ fn page_title(page: ActivePage) -> &'static str {
         ActivePage::QuantLab => "퀀트 랩 · 리밸런싱",
         ActivePage::Charts => "차트 터미널",
         ActivePage::Strategy => "AI 투자 전략",
+        ActivePage::Memory => "투자 메모리",
         ActivePage::Settings => "설정",
     }
 }
@@ -69,6 +71,7 @@ fn page_subtitle(page: ActivePage) -> &'static str {
         ActivePage::QuantLab => "정량 리스크 · N×N 상관계수 · Cash-First 리밸런싱 · 백테스트 · 관심종목",
         ActivePage::Charts => "실시간 캔들·기술지표 멀티뷰 워크벤치",
         ActivePage::Strategy => "분기→월간→주간→일간 계층형 전략 리포트",
+        ActivePage::Memory => "로컬 Markdown 투자 원칙·종목 논리·매매 복기 및 AI 자동 참조 관리",
         ActivePage::Settings => "테마·시세 컬러·API 연결·IPS 투자정책 관리",
     }
 }
@@ -349,65 +352,118 @@ impl Render for PbaiApp {
         };
 
         let memory_section = if !collapsed {
+            let e_mem_manage = entity.clone();
             let e_mem_ips = entity.clone();
             let e_mem_agents = entity.clone();
-            Some(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(colors.border)
-                    .child(
-                        div()
-                            .px_2()
-                            .pb_0p5()
-                            .text_size(text_xs)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors.fg_subtle)
-                            .child("MEMORY · IPS"),
-                    )
-                    .child(
-                        div()
-                            .id("rail-memory-ips")
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .rounded(radius_md)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(colors.hover))
-                            .text_size(text_xs)
-                            .text_color(colors.fg_muted)
-                            .on_click(move |_, _, cx| {
-                                e_mem_ips.update(cx, |app, cx| {
-                                    app.settings_tab = SettingsTab::IpsPolicy;
-                                    app.navigate_to(ActivePage::Settings, cx);
-                                });
-                            })
-                            .child("• IPS 투자정책"),
-                    )
-                    .child(
-                        div()
-                            .id("rail-memory-agents")
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .rounded(radius_md)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(colors.hover))
-                            .text_size(text_xs)
-                            .text_color(colors.fg_muted)
-                            .on_click(move |_, _, cx| {
-                                e_mem_agents.update(cx, |app, cx| {
-                                    app.settings_tab = SettingsTab::Agents;
-                                    app.navigate_to(ActivePage::Settings, cx);
-                                });
-                            })
-                            .child("• 에이전트 구성"),
-                    ),
-            )
+
+            let mut mem_col = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .pt_2()
+                .border_t_1()
+                .border_color(colors.border)
+                .child(
+                    div()
+                        .px_2()
+                        .pb_0p5()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(text_xs)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.fg_subtle)
+                                .child("MEMORY · IPS"),
+                        )
+                        .child(
+                            div()
+                                .id("rail-memory-manage")
+                                .cursor_pointer()
+                                .text_size(text_xs)
+                                .text_color(colors.fg_muted)
+                                .hover(|s| s.text_color(colors.fg))
+                                .on_click(move |_, _, cx| {
+                                    e_mem_manage
+                                        .update(cx, |app, cx| app.navigate_to(ActivePage::Memory, cx));
+                                })
+                                .child("관리"),
+                        ),
+                );
+
+            for (idx, mem) in self.memories.iter().take(3).enumerate() {
+                let mem_id = mem.id;
+                let e_mem_item = entity.clone();
+                let prefix = if mem.enabled { "●" } else { "○" };
+                mem_col = mem_col.child(
+                    div()
+                        .id(("rail-memory-note", idx))
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded(radius_md)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(colors.hover))
+                        .text_size(text_xs)
+                        .text_color(if self.active_page == ActivePage::Memory
+                            && self.selected_memory_id == Some(mem_id)
+                        {
+                            colors.fg
+                        } else {
+                            colors.fg_muted
+                        })
+                        .truncate()
+                        .on_click(move |_, _, cx| {
+                            e_mem_item.update(cx, |app, cx| app.open_memory_note(mem_id, cx));
+                        })
+                        .child(format!("{prefix} {}", mem.title)),
+                );
+            }
+
+            mem_col = mem_col
+                .child(
+                    div()
+                        .id("rail-memory-ips")
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded(radius_md)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(colors.hover))
+                        .text_size(text_xs)
+                        .text_color(colors.fg_muted)
+                        .on_click(move |_, _, cx| {
+                            e_mem_ips.update(cx, |app, cx| {
+                                app.settings_tab = SettingsTab::IpsPolicy;
+                                app.navigate_to(ActivePage::Settings, cx);
+                            });
+                        })
+                        .child("• IPS 투자정책"),
+                )
+                .child(
+                    div()
+                        .id("rail-memory-agents")
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded(radius_md)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(colors.hover))
+                        .text_size(text_xs)
+                        .text_color(colors.fg_muted)
+                        .on_click(move |_, _, cx| {
+                            e_mem_agents.update(cx, |app, cx| {
+                                app.settings_tab = SettingsTab::Agents;
+                                app.navigate_to(ActivePage::Settings, cx);
+                            });
+                        })
+                        .child("• 에이전트 구성"),
+                );
+
+            Some(mem_col)
         } else {
             None
         };
@@ -668,6 +724,9 @@ impl Render for PbaiApp {
                 (*p, text)
             })
             .collect();
+        if self.active_page == ActivePage::Memory {
+            top_tabs.push((ActivePage::Memory, "투자 메모리".to_string()));
+        }
         if self.active_page == ActivePage::Settings {
             top_tabs.push((ActivePage::Settings, "설정".to_string()));
         }
@@ -828,6 +887,7 @@ impl Render for PbaiApp {
             ActivePage::Portfolio => render_portfolio(self, cx).into_any_element(),
             ActivePage::QuantLab => render_quant_lab(self, cx).into_any_element(),
             ActivePage::Strategy => render_strategy(self, cx).into_any_element(),
+            ActivePage::Memory => render_memory(self, cx).into_any_element(),
             ActivePage::Settings => render_settings(self, cx).into_any_element(),
         };
 
@@ -1067,6 +1127,8 @@ impl PbaiApp {
             Command::new("nav:quant", "퀀트 랩 · 리스크·리밸런싱·백테스트").icon(IconName::TrendingUp),
             Command::new("nav:charts", "차트 터미널 · 실시간 지표").icon(IconName::ChartCandlestick),
             Command::new("nav:strategy", "AI 투자 전략 리포트").icon(IconName::Sparkles),
+            Command::new("nav:memory", "투자 메모리 · 로컬 Markdown 관리")
+                .icon(IconName::SlidersHorizontal),
             Command::new("nav:advisor", "AI 어드바이저 (Side Panel 확장)")
                 .icon(IconName::MessageSquare),
             Command::new("nav:settings", "설정 · 테마 및 IPS 투자정책").icon(IconName::Settings),
