@@ -1,3 +1,4 @@
+mod agent_ux;
 mod chart;
 mod format;
 mod runtime;
@@ -10,7 +11,7 @@ use ely_gpui_component::{
     Assets,
     buttons::{Button, ButtonVariant, IconButton, SegmentedControl},
     data_display::{Badge, Tone},
-    layout::{AppShell, Page, Sidebar},
+    layout::{AppShell, Page, Sidebar, SplitPane},
     navigation::{Command, CommandPalette, NavItem},
     primitives::{FocusScope, IconName},
     shell::{StatusBar, StatusBarItem, Toolbar, ToolbarGroup, ToolbarSeparator},
@@ -18,39 +19,37 @@ use ely_gpui_component::{
     typography::tabular,
 };
 use gpui::{
-    App, AppContext, Bounds, Context, FontWeight, IntoElement, KeyBinding, ParentElement, Render,
-    Styled, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
+    App, AppContext, Axis, Bounds, Context, FontWeight, IntoElement, KeyBinding, ParentElement,
+    Render, Styled, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
 };
-use pbai_core::{MarketColorMode, ProgressSnapshot, StageStatus, ThemePreference};
+use pbai_core::{MarketColorMode, StrategyHorizon, ThemePreference};
 use tracing_subscriber::EnvFilter;
 
 use crate::format::{fmt_krw, fmt_usd};
 use crate::state::{ActivePage, DataSource, PbaiApp, SettingsTab, TrackFilter};
 use crate::views::{
-    advisor::render_advisor, card, charts::render_charts, dashboard::render_dashboard,
+    activity::render_activity_view, charts::render_charts, dashboard::render_dashboard,
     drawer::render_holding_drawer, portfolio::render_portfolio, quant_lab::render_quant_lab,
-    ratio_bar, settings::render_settings, strategy::render_strategy,
+    ratio_bar, settings::render_settings, side_panel::render_side_panel, strategy::render_strategy,
 };
 
-actions!(pbai, [OpenCommandPalette]);
+actions!(
+    pbai,
+    [
+        OpenCommandPalette,
+        ToggleSidePanel,
+        ToggleSidebar,
+        ToggleActivityView
+    ]
+);
 
-const NAV_ITEMS: [(ActivePage, &str, IconName); 7] = [
+const WORKSPACE_NAV_ITEMS: [(ActivePage, &str, IconName); 5] = [
     (ActivePage::Dashboard, "개요", IconName::LayoutDashboard),
     (ActivePage::Portfolio, "보유 종목", IconName::Wallet),
     (ActivePage::QuantLab, "퀀트 랩", IconName::TrendingUp),
     (ActivePage::Charts, "차트", IconName::ChartCandlestick),
     (ActivePage::Strategy, "투자 전략", IconName::Sparkles),
-    (ActivePage::Advisor, "어드바이저", IconName::MessageSquare),
-    (ActivePage::Settings, "설정", IconName::Settings),
 ];
-
-fn nav_label(page: ActivePage) -> &'static str {
-    NAV_ITEMS
-        .iter()
-        .find(|(p, _, _)| *p == page)
-        .map(|(_, label, _)| *label)
-        .unwrap_or("개요")
-}
 
 fn page_title(page: ActivePage) -> &'static str {
     match page {
@@ -59,7 +58,6 @@ fn page_title(page: ActivePage) -> &'static str {
         ActivePage::QuantLab => "퀀트 랩 · 리밸런싱",
         ActivePage::Charts => "차트 터미널",
         ActivePage::Strategy => "AI 투자 전략",
-        ActivePage::Advisor => "AI 어드바이저",
         ActivePage::Settings => "설정",
     }
 }
@@ -71,7 +69,6 @@ fn page_subtitle(page: ActivePage) -> &'static str {
         ActivePage::QuantLab => "정량 리스크 · N×N 상관계수 · Cash-First 리밸런싱 · 백테스트 · 관심종목",
         ActivePage::Charts => "실시간 캔들·기술지표 멀티뷰 워크벤치",
         ActivePage::Strategy => "분기→월간→주간→일간 계층형 전략 리포트",
-        ActivePage::Advisor => "IPS·2-Track 컨텍스트 연동 투자 상담",
         ActivePage::Settings => "테마·시세 컬러·API 연결·IPS 투자정책 관리",
     }
 }
@@ -90,13 +87,13 @@ impl Render for PbaiApp {
         let entity = cx.entity();
         let collapsed = self.ui_prefs.sidebar_collapsed;
 
-        // 1. Sidebar using real Ely `Sidebar` + `NavItem`
+        // 1. Left Rail using real Ely `Sidebar` (`WORKSPACE` + `AGENT TASKS` + `MEMORY · IPS` + `Settings`)
         let mut nav_col = div().w_full().flex().flex_col().gap_1();
         if collapsed {
             nav_col = nav_col.items_center();
         }
-        for (idx, (page, label, icon)) in NAV_ITEMS.iter().copied().enumerate() {
-            let active = self.active_page == page;
+        for (idx, (page, label, icon)) in WORKSPACE_NAV_ITEMS.iter().copied().enumerate() {
+            let active = self.active_page == page && !self.side_panel_expanded;
             let e = entity.clone();
             nav_col = nav_col.child(
                 NavItem::new(("nav-item", idx), icon, label)
@@ -104,12 +101,326 @@ impl Render for PbaiApp {
                     .folded(collapsed)
                     .on_click(move |_, cx| {
                         e.update(cx, |app, cx| {
-                            app.active_page = page;
-                            cx.notify();
+                            app.navigate_to(page, cx);
                         });
                     }),
             );
         }
+
+        let agent_tasks_section = if !collapsed {
+            let e_all_tasks = entity.clone();
+            let mut tasks_col = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .pt_2()
+                .border_t_1()
+                .border_color(colors.border)
+                .child(
+                    div()
+                        .px_2()
+                        .pb_0p5()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(text_xs)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.fg_subtle)
+                                .child("AGENT TASKS"),
+                        )
+                        .child(
+                            div()
+                                .id("rail-open-activity-all")
+                                .cursor_pointer()
+                                .text_size(text_xs)
+                                .text_color(colors.fg_muted)
+                                .hover(|s| s.text_color(colors.fg))
+                                .on_click(move |_, _, cx| {
+                                    e_all_tasks.update(cx, |app, cx| app.toggle_activity_view(cx));
+                                })
+                                .child("전체"),
+                        ),
+                );
+
+            if let Some(snap) = &self.active_progress {
+                let e_prog = entity.clone();
+                let e_dismiss_prog = entity.clone();
+                let pid = snap.pipeline_id;
+                let bar_color = if snap.is_error {
+                    colors.danger
+                } else if snap.is_finished {
+                    colors.success
+                } else {
+                    colors.info
+                };
+                tasks_col = tasks_col.child(
+                    div()
+                        .id("rail-active-progress")
+                        .w_full()
+                        .px_2()
+                        .py_1p5()
+                        .rounded(radius_md)
+                        .bg(colors.sunken)
+                        .border_1()
+                        .border_color(colors.border)
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .on_click(move |_, _, cx| {
+                            e_prog.update(cx, |app, cx| {
+                                app.open_activity_task(pid, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text_xs)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors.fg)
+                                        .child(snap.title.clone()),
+                                )
+                                .child(tabular(
+                                    div()
+                                        .flex_none()
+                                        .text_size(text_xs)
+                                        .text_color(bar_color)
+                                        .child(format!("{}%", snap.percent)),
+                                ))
+                                .when(snap.is_finished || snap.is_error, |row| {
+                                    row.child(
+                                        IconButton::new("rail-dismiss-progress", IconName::X)
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ControlSize::Sm)
+                                            .tooltip("진행 카드 닫기")
+                                            .on_click(move |_, _, cx| {
+                                                e_dismiss_prog.update(cx, |app, cx| {
+                                                    app.dismiss_progress(cx);
+                                                });
+                                            }),
+                                    )
+                                }),
+                        )
+                        .child(ratio_bar(snap.percent as f32, bar_color, cx)),
+                );
+            }
+
+            if !self.agent_tasks.is_empty() {
+                for (idx, task) in self.agent_tasks.iter().take(4).enumerate() {
+                    let tid = task.id;
+                    let e_task = entity.clone();
+                    let prefix = if task.is_error {
+                        "✕"
+                    } else if task.is_finished {
+                        "✓"
+                    } else {
+                        "●"
+                    };
+                    let time_lbl = task
+                        .started_at
+                        .with_timezone(&chrono::Local)
+                        .format("%H:%M")
+                        .to_string();
+                    tasks_col = tasks_col.child(
+                        div()
+                            .id(("rail-agent-task", idx))
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded(radius_md)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(colors.hover))
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .gap_1p5()
+                            .on_click(move |_, _, cx| {
+                                e_task.update(cx, |app, cx| {
+                                    app.open_activity_task(tid, cx);
+                                });
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text_xs)
+                                    .text_color(colors.fg)
+                                    .child(format!("{prefix} {}", task.title)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(text_xs)
+                                    .text_color(colors.fg_subtle)
+                                    .child(if task.is_finished {
+                                        time_lbl
+                                    } else {
+                                        format!("{}%", task.percent)
+                                    }),
+                            ),
+                    );
+                }
+            } else if self.report_history.is_empty() {
+                let e_daily = entity.clone();
+                tasks_col = tasks_col
+                    .child(
+                        div()
+                            .px_2()
+                            .text_size(text_xs)
+                            .text_color(colors.fg_subtle)
+                            .child("실행된 전략 태스크 없음"),
+                    )
+                    .child(
+                        div().px_2().pt_0p5().child(
+                            Button::new("rail-run-daily-btn", "일간 전략 실행")
+                                .icon(IconName::Sparkles)
+                                .variant(ButtonVariant::Outline)
+                                .size(ControlSize::Sm)
+                                .full_width()
+                                .disabled(self.is_analyzing)
+                                .on_click(move |_, _, cx| {
+                                    e_daily.update(cx, |app, cx| {
+                                        app.navigate_to(ActivePage::Strategy, cx);
+                                        app.run_strategy_analysis(StrategyHorizon::Daily, cx);
+                                    });
+                                }),
+                        ),
+                    );
+            } else {
+                for (idx, item) in self.report_history.iter().take(3).enumerate() {
+                    let horizon = item.horizon;
+                    let e_task = entity.clone();
+                    tasks_col = tasks_col.child(
+                        div()
+                            .id(("rail-task", idx))
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded(radius_md)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(colors.hover))
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .gap_1p5()
+                            .on_click(move |_, _, cx| {
+                                e_task.update(cx, |app, cx| {
+                                    app.open_strategy_horizon(horizon, cx);
+                                });
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text_xs)
+                                    .text_color(colors.fg)
+                                    .child(format!("✓ {} · {}", item.horizon.label_ko(), item.period_key)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(text_xs)
+                                    .text_color(colors.fg_subtle)
+                                    .child(item.created_at.format("%m/%d").to_string()),
+                            ),
+                    );
+                }
+            }
+            Some(tasks_col)
+        } else {
+            None
+        };
+
+        let memory_section = if !collapsed {
+            let e_mem_ips = entity.clone();
+            let e_mem_agents = entity.clone();
+            Some(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(colors.border)
+                    .child(
+                        div()
+                            .px_2()
+                            .pb_0p5()
+                            .text_size(text_xs)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.fg_subtle)
+                            .child("MEMORY · IPS"),
+                    )
+                    .child(
+                        div()
+                            .id("rail-memory-ips")
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded(radius_md)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(colors.hover))
+                            .text_size(text_xs)
+                            .text_color(colors.fg_muted)
+                            .on_click(move |_, _, cx| {
+                                e_mem_ips.update(cx, |app, cx| {
+                                    app.settings_tab = SettingsTab::IpsPolicy;
+                                    app.navigate_to(ActivePage::Settings, cx);
+                                });
+                            })
+                            .child("• IPS 투자정책"),
+                    )
+                    .child(
+                        div()
+                            .id("rail-memory-agents")
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded(radius_md)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(colors.hover))
+                            .text_size(text_xs)
+                            .text_color(colors.fg_muted)
+                            .on_click(move |_, _, cx| {
+                                e_mem_agents.update(cx, |app, cx| {
+                                    app.settings_tab = SettingsTab::Agents;
+                                    app.navigate_to(ActivePage::Settings, cx);
+                                });
+                            })
+                            .child("• 에이전트 구성"),
+                    ),
+            )
+        } else {
+            None
+        };
+
+        let e_settings_nav = entity.clone();
+        let settings_nav = NavItem::new("nav-settings", IconName::Settings, "설정")
+            .active(self.active_page == ActivePage::Settings && !self.side_panel_expanded)
+            .folded(collapsed)
+            .on_click(move |_, cx| {
+                e_settings_nav.update(cx, |app, cx| {
+                    app.navigate_to(ActivePage::Settings, cx);
+                });
+            });
 
         let e_collapse = entity.clone();
         let e_theme_cycle = entity.clone();
@@ -217,6 +528,8 @@ impl Render for PbaiApp {
             .child(
                 div()
                     .w_full()
+                    .flex_1()
+                    .min_h_0()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -224,16 +537,31 @@ impl Render for PbaiApp {
                         col.child(
                             div()
                                 .px_2()
-                                .pb_2()
+                                .pb_1()
                                 .text_size(text_xs)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors.fg_subtle)
                                 .child("WORKSPACE"),
                         )
                     })
-                    .child(nav_col),
+                    .child(nav_col)
+                    .when_some(agent_tasks_section, |col, sec| col.child(sec))
+                    .when_some(memory_section, |col, sec| col.child(sec)),
             )
-            .child(sidebar_bottom);
+            .child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(colors.border)
+                    .when(collapsed, |col| col.items_center())
+                    .child(settings_nav)
+                    .child(sidebar_bottom),
+            );
 
         if collapsed {
             sidebar_inner = sidebar_inner.items_center();
@@ -241,7 +569,7 @@ impl Render for PbaiApp {
 
         let sidebar = Sidebar::new("pbai-sidebar", collapsed).child(sidebar_inner);
 
-        // 2. Single-row full-width TitleBar with Ely `Toolbar`
+        // 2. Aside-style Top Bar: Activity badge + Horizontal Workspace Tabs + Toolbar + Side Panel Toggle (⌘E)
         let header_summary = match &self.analytics {
             Some(a) => format!("{} ({})", fmt_krw(a.total_krw), fmt_usd(a.total_usd_equivalent)),
             None => "계좌 연결 대기".to_string(),
@@ -256,6 +584,124 @@ impl Render for PbaiApp {
         let e_filter = entity.clone();
         let e_cmd_open = entity.clone();
         let e_refresh = entity.clone();
+        let e_side_toggle = entity.clone();
+        let e_activity = entity.clone();
+
+        let is_busy = self.is_analyzing
+            || self.is_chatting
+            || self.is_fetching
+            || self
+                .active_progress
+                .as_ref()
+                .is_some_and(|p| !p.is_finished);
+
+        let running_tasks = self.active_running_tasks_count();
+        let activity_pill = if is_busy || running_tasks > 0 {
+            let pct_label = self
+                .active_progress
+                .as_ref()
+                .map(|p| format!("Activity · {}%", p.percent))
+                .unwrap_or_else(|| format!("Activity · {running_tasks}건"));
+            Button::new("topbar-activity-btn", pct_label)
+                .icon(IconName::Sparkles)
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .on_click(move |_, _, cx| {
+                    e_activity.update(cx, |app, cx| app.toggle_activity_view(cx));
+                })
+                .into_any_element()
+        } else {
+            let task_count = self.agent_tasks.len();
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(text_md)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.fg)
+                        .child("PBai"),
+                )
+                .child(
+                    Button::new("topbar-activity-idle", format!("Activity {task_count}"))
+                        .icon(IconName::Sparkles)
+                        .variant(if self.activity_open {
+                            ButtonVariant::Subtle
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .size(ControlSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            e_activity.update(cx, |app, cx| app.toggle_activity_view(cx));
+                        }),
+                )
+                .into_any_element()
+        };
+
+        let chart_tab_label = self
+            .selected_symbol
+            .as_deref()
+            .map(|s| format!("차트 · {s}"))
+            .unwrap_or_else(|| "차트".to_string());
+
+        let mut tab_strip = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2();
+
+        let mut top_tabs: Vec<(ActivePage, String)> = WORKSPACE_NAV_ITEMS
+            .iter()
+            .map(|(p, label, _)| {
+                let text = if *p == ActivePage::Charts {
+                    chart_tab_label.clone()
+                } else {
+                    (*label).to_string()
+                };
+                (*p, text)
+            })
+            .collect();
+        if self.active_page == ActivePage::Settings {
+            top_tabs.push((ActivePage::Settings, "설정".to_string()));
+        }
+
+        for (idx, (page, label)) in top_tabs.into_iter().enumerate() {
+            let active = self.active_page == page && !self.side_panel_expanded;
+            let e_tab = entity.clone();
+            let mut pill = div()
+                .id(("top-ws-tab", idx))
+                .flex_none()
+                .px_2p5()
+                .py_1()
+                .rounded(radius_md)
+                .cursor_pointer()
+                .text_size(text_sm)
+                .on_click(move |_, _, cx| {
+                    e_tab.update(cx, |app, cx| app.navigate_to(page, cx));
+                });
+
+            if active {
+                pill = pill
+                    .bg(colors.bg)
+                    .border_1()
+                    .border_color(colors.border)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.fg);
+            } else {
+                pill = pill
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.fg_muted)
+                    .hover(|s| s.bg(colors.hover).text_color(colors.fg));
+            }
+            tab_strip = tab_strip.child(pill.child(label));
+        }
 
         let mut toolbar = Toolbar::new();
         if show_track_filter {
@@ -296,20 +742,33 @@ impl Render for PbaiApp {
                 .child(
                     Button::new("refresh-portfolio-btn", "새로고침")
                         .icon(IconName::RefreshCw)
-                        .primary()
+                        .variant(ButtonVariant::Secondary)
                         .size(ControlSize::Sm)
                         .loading(self.is_fetching)
                         .disabled(self.is_fetching)
                         .on_click(move |_, _, cx| {
                             e_refresh.update(cx, |app, cx| app.refresh_portfolio(cx));
                         }),
+                )
+                .child(
+                    Button::new("toggle-side-panel-btn", "AI ⌘E")
+                        .icon(IconName::Sparkles)
+                        .variant(if self.ui_prefs.side_panel_open {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Outline
+                        })
+                        .size(ControlSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            e_side_toggle.update(cx, |app, cx| app.toggle_side_panel(cx));
+                        }),
                 ),
         );
 
         let title_bar = div()
-            .h(px(44.0))
+            .h(px(46.0))
             .flex_none()
-            .px_4()
+            .px_3()
             .bg(colors.surface)
             .border_b_1()
             .border_color(colors.border)
@@ -317,11 +776,10 @@ impl Render for PbaiApp {
             .flex_row()
             .justify_between()
             .items_center()
-            .gap_3()
+            .gap_2()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -331,67 +789,52 @@ impl Render for PbaiApp {
                             .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Sm)
                             .tooltip(if collapsed {
-                                "사이드바 펼치기"
+                                "사이드바 펼치기 (⌘B)"
                             } else {
-                                "사이드바 접기"
+                                "사이드바 접기 (⌘B)"
                             })
                             .on_click(move |_, _, cx| {
                                 e_collapse.update(cx, |app, cx| app.toggle_sidebar_collapsed(cx));
                             }),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(text_md)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors.fg)
-                            .child("PBai"),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(text_sm)
-                            .text_color(colors.fg_subtle)
-                            .child("/"),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(text_sm)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors.fg_muted)
-                            .child(nav_label(self.active_page)),
-                    )
-                    .child(ToolbarSeparator)
+                    .child(activity_pill)
+                    .child(ToolbarSeparator),
+            )
+            .child(tab_strip)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
                     .child(tabular(
                         div()
-                            .min_w_0()
+                            .max_w(px(220.0))
                             .truncate()
-                            .text_size(text_sm)
+                            .text_size(text_xs)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors.fg_muted)
                             .child(header_summary),
-                    )),
-            )
-            .child(div().flex_none().child(toolbar));
+                    ))
+                    .child(ToolbarSeparator)
+                    .child(toolbar),
+            );
 
-        // 3. Page Content & Ely `Page` Wrapper
+        // 3. Page Content & Aside Split Workspace (Main Canvas + Right AI Side Panel)
         let page_content = match self.active_page {
             ActivePage::Dashboard => render_dashboard(self, cx).into_any_element(),
             ActivePage::Charts => render_charts(self, cx).into_any_element(),
             ActivePage::Portfolio => render_portfolio(self, cx).into_any_element(),
             ActivePage::QuantLab => render_quant_lab(self, cx).into_any_element(),
             ActivePage::Strategy => render_strategy(self, cx).into_any_element(),
-            ActivePage::Advisor => render_advisor(self, cx).into_any_element(),
             ActivePage::Settings => render_settings(self, cx).into_any_element(),
         };
 
-        let _ = radius_md;
-
-        let fixed_viewport = matches!(self.active_page, ActivePage::Charts | ActivePage::Advisor);
+        let fixed_viewport = matches!(self.active_page, ActivePage::Charts);
         let body_area = if fixed_viewport {
             div()
-                .flex_1()
+                .size_full()
                 .min_h_0()
                 .overflow_hidden()
                 .p_3()
@@ -402,7 +845,7 @@ impl Render for PbaiApp {
         } else {
             div()
                 .id("main-scroll-area")
-                .flex_1()
+                .size_full()
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(
@@ -412,6 +855,42 @@ impl Render for PbaiApp {
                             .child(page_content),
                     ),
                 )
+                .into_any_element()
+        };
+
+        let workspace_content = if self.ui_prefs.side_panel_open && self.side_panel_expanded {
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .p_2()
+                .child(render_side_panel(self, true, cx))
+                .into_any_element()
+        } else if self.ui_prefs.side_panel_open {
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(
+                    SplitPane::new("pbai-aside-split", Axis::Horizontal, px(320.0))
+                        .edges()
+                        .sizes(&[0.67, 0.33])
+                        .pane(body_area)
+                        .pane(
+                            div()
+                                .size_full()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .child(render_side_panel(self, false, cx)),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(body_area)
                 .into_any_element()
         };
 
@@ -442,6 +921,7 @@ impl Render for PbaiApp {
         let e_status_api = entity.clone();
         let e_status_source = entity.clone();
         let e_status_theme = entity.clone();
+        let e_status_side = entity.clone();
         let fx_rate_str = self
             .analytics
             .as_ref()
@@ -463,8 +943,7 @@ impl Render for PbaiApp {
                     .on_click(move |_, _, cx| {
                         e_status_api.update(cx, |app, cx| {
                             app.settings_tab = SettingsTab::ApiKeys;
-                            app.active_page = ActivePage::Settings;
-                            cx.notify();
+                            app.navigate_to(ActivePage::Settings, cx);
                         });
                     }),
             )
@@ -479,6 +958,19 @@ impl Render for PbaiApp {
                         e_status_source.update(cx, |app, cx| app.toggle_data_source(cx));
                     }),
             )
+            .right(
+                StatusBarItem::new("sb-side-panel")
+                    .icon(IconName::Sparkles)
+                    .label(if self.ui_prefs.side_panel_open {
+                        "AI 패널 열림 ⌘E"
+                    } else {
+                        "AI 패널 닫힘 ⌘E"
+                    })
+                    .tooltip("클릭하여 AI Side Panel 열기/닫기")
+                    .on_click(move |_, _, cx| {
+                        e_status_side.update(cx, |app, cx| app.toggle_side_panel(cx));
+                    }),
+            )
             .right(StatusBarItem::new("sb-fx").label(fx_rate_str))
             .right(
                 StatusBarItem::new("sb-ui-prefs")
@@ -488,14 +980,18 @@ impl Render for PbaiApp {
                     .on_click(move |_, _, cx| {
                         e_status_theme.update(cx, |app, cx| {
                             app.settings_tab = SettingsTab::Appearance;
-                            app.active_page = ActivePage::Settings;
-                            cx.notify();
+                            app.navigate_to(ActivePage::Settings, cx);
                         });
                     }),
             );
 
         let cmd_overlay = if self.command_palette_open {
             Some(self.render_command_palette(entity.clone()))
+        } else {
+            None
+        };
+        let activity_overlay = if self.activity_open {
+            Some(render_activity_view(self, cx))
         } else {
             None
         };
@@ -509,7 +1005,7 @@ impl Render for PbaiApp {
             .title_bar(title_bar)
             .sidebar(sidebar)
             .status_bar(status_bar)
-            .child(body_area);
+            .child(workspace_content);
 
         FocusScope::new(&self.focus_handle)
             .root()
@@ -525,9 +1021,19 @@ impl Render for PbaiApp {
                     .on_action(cx.listener(|this, _: &OpenCommandPalette, _, cx| {
                         this.toggle_command_palette(cx);
                     }))
+                    .on_action(cx.listener(|this, _: &ToggleSidePanel, _, cx| {
+                        this.toggle_side_panel(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                        this.toggle_sidebar_collapsed(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleActivityView, _, cx| {
+                        this.toggle_activity_view(cx);
+                    }))
                     .child(shell)
                     .when_some(floating_notifs, |root, stack| root.child(stack))
                     .when_some(drawer_overlay, |root, sheet| root.child(sheet))
+                    .when_some(activity_overlay, |root, modal| root.child(modal))
                     .when_some(cmd_overlay, |root, palette| root.child(palette)),
             )
     }
@@ -561,11 +1067,16 @@ impl PbaiApp {
             Command::new("nav:quant", "퀀트 랩 · 리스크·리밸런싱·백테스트").icon(IconName::TrendingUp),
             Command::new("nav:charts", "차트 터미널 · 실시간 지표").icon(IconName::ChartCandlestick),
             Command::new("nav:strategy", "AI 투자 전략 리포트").icon(IconName::Sparkles),
-            Command::new("nav:advisor", "AI 어드바이저 상담").icon(IconName::MessageSquare),
+            Command::new("nav:advisor", "AI 어드바이저 (Side Panel 확장)")
+                .icon(IconName::MessageSquare),
             Command::new("nav:settings", "설정 · 테마 및 IPS 투자정책").icon(IconName::Settings),
         ];
 
         let action_cmds = [
+            Command::new("act:activity", "에이전트 Activity 모니터 열기 (⌘J)")
+                .icon(IconName::Sparkles),
+            Command::new("act:toggle_side_panel", "AI Side Panel 열기/닫기 (⌘E)")
+                .icon(IconName::Sparkles),
             Command::new("act:refresh", "최신 계좌 스냅샷 새로고침").icon(IconName::RefreshCw),
             Command::new("act:daily", "오늘의 AI 일간 전략 분석 실행").icon(IconName::Sparkles),
             Command::new("act:theme", "테마 모드 전환 (라이트 / 시스템 / 다크)")
@@ -599,7 +1110,7 @@ impl PbaiApp {
         entity: gpui::Entity<PbaiApp>,
         cx: &App,
     ) -> Option<gpui::AnyElement> {
-        if self.active_progress.is_none() && self.toasts.is_empty() {
+        if self.toasts.is_empty() {
             return None;
         }
         let colors = &cx.theme().colors;
@@ -607,21 +1118,12 @@ impl PbaiApp {
 
         let mut stack = div()
             .absolute()
-            .top(px(56.0))
-            .right(px(16.0))
-            .w(px(360.0))
+            .bottom(px(36.0))
+            .left(px(16.0))
+            .w(px(340.0))
             .flex()
             .flex_col()
-            .gap_2();
-
-        if let Some(snap) = &self.active_progress {
-            stack = stack.child(
-                div()
-                    .occlude()
-                    .shadow_md()
-                    .child(render_progress_banner(snap, entity.clone(), cx)),
-            );
-        }
+            .gap_1p5();
 
         for toast in self.toasts.iter().rev() {
             let toast_id = toast.id;
@@ -665,11 +1167,11 @@ impl PbaiApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .px_3()
-                            .py_2()
+                            .px_2p5()
+                            .py_1p5()
                             .flex()
                             .flex_row()
-                            .items_start()
+                            .items_center()
                             .justify_between()
                             .gap_2()
                             .child(
@@ -677,18 +1179,15 @@ impl PbaiApp {
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
-                                    .flex_col()
-                                    .gap_1()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(Badge::new(label).tone(badge_tone))
                                     .child(
                                         div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(Badge::new(label).tone(badge_tone)),
-                                    )
-                                    .child(
-                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
                                             .text_xs()
                                             .text_color(colors.fg)
                                             .child(toast.message.clone()),
@@ -714,97 +1213,6 @@ impl PbaiApp {
     }
 }
 
-fn render_progress_banner(
-    snap: &ProgressSnapshot,
-    entity: gpui::Entity<PbaiApp>,
-    cx: &App,
-) -> impl IntoElement {
-    let colors = &cx.theme().colors;
-    let bar_color = if snap.is_error {
-        colors.danger
-    } else if snap.is_finished {
-        colors.success
-    } else {
-        colors.info
-    };
-
-    let mut stage_row = div().flex().flex_row().flex_wrap().gap_2();
-    for st in &snap.stages {
-        let (prefix, tone) = match st.status {
-            StageStatus::Pending => ("○", Tone::Neutral),
-            StageStatus::Running => ("●", Tone::Info),
-            StageStatus::Completed => ("✓", Tone::Success),
-            StageStatus::Skipped => ("–", Tone::Warning),
-            StageStatus::Failed => ("✕", Tone::Danger),
-        };
-        let label = match &st.detail {
-            Some(d) if !d.is_empty() => format!("{prefix} {} ({d})", st.label),
-            _ => format!("{prefix} {}", st.label),
-        };
-        stage_row = stage_row.child(Badge::new(label).tone(tone));
-    }
-
-    let elapsed_s = (snap.elapsed_ms as f64) / 1000.0;
-    let mut header = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .justify_between()
-        .items_center()
-        .gap_1p5()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.fg)
-                        .child(format!("{} — {}", snap.title, snap.active_label)),
-                )
-                .child(
-                    Badge::new(format!(
-                        "{}% ({}/{}) · {:.1}s",
-                        snap.percent, snap.current_step, snap.total_steps, elapsed_s
-                    ))
-                    .tone(if snap.is_error {
-                        Tone::Danger
-                    } else if snap.is_finished {
-                        Tone::Success
-                    } else {
-                        Tone::Info
-                    }),
-                ),
-        );
-
-    if snap.is_finished {
-        header = header.child(
-            Button::new("dismiss-progress-btn", "닫기")
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |app, cx| app.dismiss_progress(cx));
-                }),
-        );
-    }
-
-    card(colors)
-        .border_color(bar_color)
-        .gap_2()
-        .child(header)
-        .child(ratio_bar(snap.percent as f32, bar_color, cx))
-        .when_some(snap.detail.clone(), |el, d| {
-            el.child(div().text_xs().text_color(colors.fg_muted).child(d))
-        })
-        .child(stage_row)
-}
-
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -816,11 +1224,28 @@ fn main() {
         .with_assets(Assets)
         .run(|cx: &mut App| {
             ely_gpui_component::init(cx).expect("Ely failed to start");
-            cx.bind_keys([KeyBinding::new(
-                ely_gpui_component::secondary!("k"),
-                OpenCommandPalette,
-                None,
-            )]);
+            cx.bind_keys([
+                KeyBinding::new(
+                    ely_gpui_component::secondary!("k"),
+                    OpenCommandPalette,
+                    None,
+                ),
+                KeyBinding::new(
+                    ely_gpui_component::secondary!("e"),
+                    ToggleSidePanel,
+                    None,
+                ),
+                KeyBinding::new(
+                    ely_gpui_component::secondary!("b"),
+                    ToggleSidebar,
+                    None,
+                ),
+                KeyBinding::new(
+                    ely_gpui_component::secondary!("j"),
+                    ToggleActivityView,
+                    None,
+                ),
+            ]);
 
             let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
             let options = WindowOptions {
@@ -846,5 +1271,8 @@ mod tests {
     #[test]
     fn command_palette_keybinding_parses() {
         assert!(gpui::Keystroke::parse(ely_gpui_component::secondary!("k")).is_ok());
+        assert!(gpui::Keystroke::parse(ely_gpui_component::secondary!("e")).is_ok());
+        assert!(gpui::Keystroke::parse(ely_gpui_component::secondary!("b")).is_ok());
+        assert!(gpui::Keystroke::parse(ely_gpui_component::secondary!("j")).is_ok());
     }
 }

@@ -1,10 +1,11 @@
-pub mod advisor;
+pub mod activity;
 pub mod charts;
 pub mod dashboard;
 pub mod drawer;
 pub mod portfolio;
 pub mod quant_lab;
 pub mod settings;
+pub mod side_panel;
 pub mod strategy;
 
 use ely_gpui_component::{

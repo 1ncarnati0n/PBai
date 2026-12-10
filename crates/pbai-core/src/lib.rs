@@ -26,13 +26,13 @@ pub use domain::{
     infer_provider_for_model, is_allowed_subagent_model, ActionKind, ActionPriority,
     ActionStatus, AgentPreset, AgentProfile, AgentRole, AgentRoutingPolicy, AssetClass,
     AssetClassificationOverride, CashBalance, ClaudeModelInfo, Currency, EffortLevel, FxExposure,
-    Holding, IpsPolicy, LlmProvider, MarketColorMode, PortfolioSnapshot, StrategyAction,
-    StrategyHorizon, StrategyReport, ThemePreference, Track, UiDensity, UiPreferences,
-    WatchlistItem,
+    Holding, IpsPolicy, LlmProvider, MarketColorMode, PortfolioSnapshot, SidePanelScope,
+    StrategyAction, StrategyHorizon, StrategyReport, ThemePreference, Track, UiDensity,
+    UiPreferences, WatchlistItem,
 };
 pub use progress::{
-    FnProgressHook, NoopProgressHook, PipelineKind, PipelineStage, ProcessTracker, ProgressHook,
-    ProgressSnapshot, StageStatus,
+    AgentTaskRun, FnProgressHook, NoopProgressHook, PipelineKind, PipelineStage, ProcessTracker,
+    ProgressHook, ProgressSnapshot, StageStatus,
 };
 pub use quant::{
     compute_portfolio_quant, AssetRiskMetric, CorrelationMatrix, PortfolioQuantReport,

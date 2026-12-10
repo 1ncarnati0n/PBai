@@ -6,20 +6,20 @@ use chrono::{DateTime, Utc};
 use ely_gpui_component::finance::{Arrangement, ChartKind, ChartSync};
 use ely_gpui_component::forms::{InputEvent, TextInput};
 use ely_gpui_component::theme::{ActiveTheme, Density, Mode, Theme};
-use gpui::{AppContext, Context, Entity, FocusHandle, Subscription, Window};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Subscription, Window};
 use pbai_claude::{
     build_advisor_system_prompt, run_subagent_preanalysis, AnalysisContext, ClaudeClient,
     OpenAiSubagentClient,
 };
 use pbai_core::{
     compute_analytics, compute_portfolio_quant, compute_technicals, run_backtest,
-    simulate_rebalance, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AppConfig,
-    AssetClass, AssetClassificationOverride, BacktestConfig, BacktestResult, ClaudeModelInfo,
-    Currency, EffortLevel, FxExposure, IpsPolicy, MarketColorMode, OhlcBar, PipelineKind,
-    PortfolioAnalytics, PortfolioQuantReport, PortfolioSnapshot, ProcessTracker, ProgressHook,
-    ProgressSnapshot, RebalanceMode, RebalancePlan, RebalanceRequest, RebalanceSchedule,
-    StrategyAction, StrategyHorizon, StrategyReport, ThemePreference, Track, UiDensity,
-    UiPreferences, WatchlistItem,
+    simulate_rebalance, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AgentTaskRun,
+    AppConfig, AssetClass, AssetClassificationOverride, BacktestConfig, BacktestResult,
+    ClaudeModelInfo, Currency, EffortLevel, FxExposure, IpsPolicy, MarketColorMode, OhlcBar,
+    PipelineKind, PortfolioAnalytics, PortfolioQuantReport, PortfolioSnapshot, ProcessTracker,
+    ProgressHook, ProgressSnapshot, RebalanceMode, RebalancePlan, RebalanceRequest,
+    RebalanceSchedule, SidePanelScope, StrategyAction, StrategyHorizon, StrategyReport,
+    ThemePreference, Track, UiDensity, UiPreferences, WatchlistItem,
 };
 use pbai_storage::{ReportSummary, Storage};
 use pbai_toss::{CandleDto, LiveTossClient, MockTossClient, TossDataProvider};
@@ -28,19 +28,41 @@ use secrecy::SecretString;
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::agent_ux::{
+    extract_inline_mentions, parse_inline_action_proposals, parse_slash_command,
+    strip_trailing_mention_token, ChatMessage, ContextChip, ParsedSlashCommand, SidePanelMode,
+};
 use crate::chart::convert_to_ely_candles;
 use crate::format::{fmt_krw, fmt_signed_pct, fmt_usd};
 use crate::runtime::TokioBridge;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActivePage {
     Dashboard,
     Charts,
     Portfolio,
     QuantLab,
     Strategy,
-    Advisor,
     Settings,
+}
+
+impl ActivePage {
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            ActivePage::Dashboard => "개요",
+            ActivePage::Portfolio => "보유 종목",
+            ActivePage::QuantLab => "퀀트 랩",
+            ActivePage::Charts => "차트",
+            ActivePage::Strategy => "투자 전략",
+            ActivePage::Settings => "설정",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThreadKey {
+    Shared,
+    Page(ActivePage),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,9 +360,20 @@ pub struct PbaiApp {
     pub is_analyzing: bool,
     pub is_fetching: bool,
     pub active_progress: Option<ProgressSnapshot>,
+    pub agent_tasks: Vec<AgentTaskRun>,
+    pub activity_open: bool,
+    pub selected_activity_task_id: Option<Uuid>,
+    pub activity_filter: Option<PipelineKind>,
     pub toasts: Vec<ToastNotice>,
     next_toast_id: u64,
-    pub advisor_messages: Vec<(String, String)>,
+    pub advisor_threads: HashMap<ThreadKey, Vec<ChatMessage>>,
+    pub advisor_drafts: HashMap<ThreadKey, String>,
+    pub active_chat_thread: Option<ThreadKey>,
+    pub side_panel_expanded: bool,
+    pub side_panel_mode: SidePanelMode,
+    pub pinned_context_chips: Vec<ContextChip>,
+    pub mute_active_view_chip: bool,
+    pub context_picker_open: bool,
     pub advisor_streaming: String,
     pub is_chatting: bool,
     pub claude_key_input: Entity<TextInput>,
@@ -408,7 +441,7 @@ impl PbaiApp {
         });
         let advisor_input = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("현재 2-Track 포트폴리오 및 전략에 대해 질문하세요 (Enter 전송)")
+                .placeholder("현재 화면·포트폴리오에 대해 질문하세요 (Enter 전송)")
         });
         let watchlist_filter_input = cx.new(|cx| {
             TextInput::new(window, cx).placeholder("종목 코드/이름 필터...")
@@ -425,12 +458,27 @@ impl PbaiApp {
         let chart_sync = cx.new(|_| ChartSync::default());
 
         let sub = cx.subscribe(&advisor_input, |this, input, event: &InputEvent, cx| {
-            if *event == InputEvent::Submit {
-                let text = input.read(cx).text().trim().to_string();
-                if !text.is_empty() && !this.is_chatting {
-                    input.update(cx, |state, cx| state.set_text("", cx));
-                    this.send_advisor_question(text, cx);
+            match event {
+                InputEvent::Changed => {
+                    let key = this.current_thread_key();
+                    let text = input.read(cx).text().to_string();
+                    if text.is_empty() {
+                        this.advisor_drafts.remove(&key);
+                    } else {
+                        this.advisor_drafts.insert(key, text);
+                    }
+                    cx.notify();
                 }
+                InputEvent::Submit => {
+                    let text = input.read(cx).text().trim().to_string();
+                    if !text.is_empty() && !this.is_chatting {
+                        let key = this.current_thread_key();
+                        this.advisor_drafts.remove(&key);
+                        input.update(cx, |state, cx| state.set_text("", cx));
+                        this.submit_advisor_input(text, cx);
+                    }
+                }
+                _ => {}
             }
         });
         let filter_sub = cx.subscribe(&watchlist_filter_input, |_this, _input, event: &InputEvent, cx| {
@@ -517,9 +565,20 @@ impl PbaiApp {
             is_analyzing: false,
             is_fetching: false,
             active_progress: None,
+            agent_tasks: Vec::new(),
+            activity_open: false,
+            selected_activity_task_id: None,
+            activity_filter: None,
             toasts: Vec::new(),
             next_toast_id: 1,
-            advisor_messages: Vec::new(),
+            advisor_threads: HashMap::new(),
+            advisor_drafts: HashMap::new(),
+            active_chat_thread: None,
+            side_panel_expanded: false,
+            side_panel_mode: SidePanelMode::Chat,
+            pinned_context_chips: Vec::new(),
+            mute_active_view_chip: false,
+            context_picker_open: false,
             advisor_streaming: String::new(),
             is_chatting: false,
             claude_key_input,
@@ -604,6 +663,12 @@ impl PbaiApp {
                     self.latest_backtest = runs.first().map(|(_, _, r)| r.clone());
                     self.backtest_history = runs;
                 }
+                if let Ok(tasks) = store.list_agent_task_runs(40) {
+                    if self.selected_activity_task_id.is_none() {
+                        self.selected_activity_task_id = tasks.first().map(|t| t.id);
+                    }
+                    self.agent_tasks = tasks;
+                }
                 self.recompute_core_engines();
             }
             Err(e) => {
@@ -619,17 +684,19 @@ impl PbaiApp {
     }
 
     pub fn set_status(&mut self, is_error: bool, msg: impl Into<String>, cx: &mut Context<Self>) {
+        let message = msg.into();
+        self.toasts.retain(|t| t.message != message);
         let id = self.next_toast_id;
         self.next_toast_id += 1;
         self.toasts.push(ToastNotice {
             id,
             is_error,
-            message: msg.into(),
+            message,
         });
-        while self.toasts.len() > 3 {
+        while self.toasts.len() > 2 {
             self.toasts.remove(0);
         }
-        let ttl = Duration::from_secs(if is_error { 8 } else { 4 });
+        let ttl = Duration::from_millis(if is_error { 6000 } else { 2500 });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(ttl).await;
             let _ = this.update(cx, |app, cx| app.dismiss_toast(id, cx));
@@ -649,12 +716,29 @@ impl PbaiApp {
     pub fn set_progress(&mut self, snap: ProgressSnapshot, cx: &mut Context<Self>) {
         let finished_ok = snap.is_finished && !snap.is_error;
         let marker = snap.started_at;
+        let pid = snap.pipeline_id;
+
+        if let Some(existing) = self.agent_tasks.iter_mut().find(|t| t.id == pid) {
+            existing.apply_snapshot(&snap);
+        } else {
+            self.agent_tasks.insert(0, AgentTaskRun::from_snapshot(&snap));
+            if self.agent_tasks.len() > 40 {
+                self.agent_tasks.truncate(40);
+            }
+        }
+        if self.selected_activity_task_id.is_none() {
+            self.selected_activity_task_id = Some(pid);
+        }
+        if snap.is_finished {
+            self.persist_agent_task_by_id(pid);
+        }
+
         self.active_progress = Some(snap);
         cx.notify();
         if finished_ok {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(3500))
+                    .timer(Duration::from_millis(2500))
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     if let Some(cur) = &app.active_progress {
@@ -667,6 +751,60 @@ impl PbaiApp {
             })
             .detach();
         }
+    }
+
+    fn persist_agent_task_by_id(&self, id: Uuid) {
+        if let Some(task) = self.agent_tasks.iter().find(|t| t.id == id) {
+            if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+                let _ = store.upsert_agent_task_run(task);
+            }
+        }
+    }
+
+    pub fn toggle_activity_view(&mut self, cx: &mut Context<Self>) {
+        self.activity_open = !self.activity_open;
+        if self.activity_open && self.selected_activity_task_id.is_none() {
+            self.selected_activity_task_id = self.agent_tasks.first().map(|t| t.id);
+        }
+        cx.notify();
+    }
+
+    pub fn open_activity_task(&mut self, task_id: Uuid, cx: &mut Context<Self>) {
+        self.selected_activity_task_id = Some(task_id);
+        self.activity_open = true;
+        cx.notify();
+    }
+
+    pub fn close_activity_view(&mut self, cx: &mut Context<Self>) {
+        self.activity_open = false;
+        cx.notify();
+    }
+
+    pub fn select_activity_task(&mut self, task_id: Uuid, cx: &mut Context<Self>) {
+        self.selected_activity_task_id = Some(task_id);
+        cx.notify();
+    }
+
+    pub fn set_activity_filter(&mut self, filter: Option<PipelineKind>, cx: &mut Context<Self>) {
+        self.activity_filter = filter;
+        cx.notify();
+    }
+
+    pub fn clear_finished_activity_tasks(&mut self, cx: &mut Context<Self>) {
+        self.agent_tasks.retain(|t| !t.is_finished);
+        if let Some(sel) = self.selected_activity_task_id {
+            if !self.agent_tasks.iter().any(|t| t.id == sel) {
+                self.selected_activity_task_id = self.agent_tasks.first().map(|t| t.id);
+            }
+        }
+        if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+            let _ = store.clear_finished_agent_task_runs();
+        }
+        cx.notify();
+    }
+
+    pub fn active_running_tasks_count(&self) -> usize {
+        self.agent_tasks.iter().filter(|t| !t.is_finished).count()
     }
 
     pub fn resolve_mode(&self, window: &Window) -> Mode {
@@ -754,10 +892,167 @@ impl PbaiApp {
         cx.notify();
     }
 
-    pub fn clear_advisor_messages(&mut self, cx: &mut Context<Self>) {
-        self.advisor_messages.clear();
-        self.advisor_streaming.clear();
+    pub fn current_thread_key(&self) -> ThreadKey {
+        match self.ui_prefs.side_panel_scope {
+            SidePanelScope::PerView => ThreadKey::Page(self.active_page),
+            SidePanelScope::Shared => ThreadKey::Shared,
+        }
+    }
+
+    pub fn current_thread_messages(&self) -> &[ChatMessage] {
+        self.advisor_threads
+            .get(&self.current_thread_key())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    fn save_current_input_draft(&mut self, key: ThreadKey, cx: &App) {
+        let text = self.advisor_input.read(cx).text().to_string();
+        if text.is_empty() {
+            self.advisor_drafts.remove(&key);
+        } else {
+            self.advisor_drafts.insert(key, text);
+        }
+    }
+
+    fn restore_input_draft(&mut self, key: ThreadKey, cx: &mut Context<Self>) {
+        let next_draft = self.advisor_drafts.get(&key).cloned().unwrap_or_default();
+        self.advisor_input
+            .update(cx, |input, cx| input.set_text(next_draft, cx));
+    }
+
+    pub fn navigate_to(&mut self, page: ActivePage, cx: &mut Context<Self>) {
+        let prev_key = self.current_thread_key();
+        self.save_current_input_draft(prev_key, cx);
+        self.active_page = page;
+        self.side_panel_expanded = false;
+        self.mute_active_view_chip = false;
+        self.context_picker_open = false;
+        let next_key = self.current_thread_key();
+        if next_key != prev_key {
+            self.restore_input_draft(next_key, cx);
+        }
         cx.notify();
+    }
+
+    pub fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
+        self.ui_prefs.side_panel_open = !self.ui_prefs.side_panel_open;
+        if !self.ui_prefs.side_panel_open {
+            self.side_panel_expanded = false;
+            self.context_picker_open = false;
+        }
+        self.save_ui_preferences();
+        cx.notify();
+    }
+
+    pub fn toggle_side_panel_expanded(&mut self, cx: &mut Context<Self>) {
+        self.ui_prefs.side_panel_open = true;
+        self.side_panel_expanded = !self.side_panel_expanded;
+        self.save_ui_preferences();
+        cx.notify();
+    }
+
+    pub fn set_side_panel_scope(&mut self, scope: SidePanelScope, cx: &mut Context<Self>) {
+        if self.ui_prefs.side_panel_scope == scope {
+            return;
+        }
+        let prev_key = self.current_thread_key();
+        self.save_current_input_draft(prev_key, cx);
+        self.ui_prefs.side_panel_scope = scope;
+        let next_key = self.current_thread_key();
+        self.restore_input_draft(next_key, cx);
+        self.save_ui_preferences();
+        cx.notify();
+    }
+
+    pub fn set_side_panel_mode(&mut self, mode: SidePanelMode, cx: &mut Context<Self>) {
+        if self.side_panel_mode != mode {
+            self.side_panel_mode = mode;
+            cx.notify();
+        }
+    }
+
+    pub fn pin_context_chip(&mut self, chip: ContextChip, cx: &mut Context<Self>) {
+        if !self.pinned_context_chips.contains(&chip) {
+            self.pinned_context_chips.push(chip);
+            cx.notify();
+        }
+    }
+
+    pub fn unpin_context_chip(&mut self, chip: &ContextChip, cx: &mut Context<Self>) {
+        let prev = self.pinned_context_chips.len();
+        self.pinned_context_chips.retain(|c| c != chip);
+        if self.pinned_context_chips.len() != prev {
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_context_chip(&mut self, chip: ContextChip, cx: &mut Context<Self>) {
+        if self.pinned_context_chips.contains(&chip) {
+            self.pinned_context_chips.retain(|c| c != &chip);
+        } else {
+            self.pinned_context_chips.push(chip);
+        }
+        cx.notify();
+    }
+
+    pub fn set_mute_active_view_chip(&mut self, muted: bool, cx: &mut Context<Self>) {
+        if self.mute_active_view_chip != muted {
+            self.mute_active_view_chip = muted;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_context_picker(&mut self, cx: &mut Context<Self>) {
+        self.context_picker_open = !self.context_picker_open;
+        cx.notify();
+    }
+
+    pub fn known_symbol_candidates(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(a) = &self.analytics {
+            for h in &a.holdings {
+                if seen.insert(h.symbol.clone()) {
+                    out.push((h.symbol.clone(), h.name.clone()));
+                }
+            }
+        }
+        for w in &self.watchlist {
+            if seen.insert(w.symbol.clone()) {
+                out.push((w.symbol.clone(), w.name.clone()));
+            }
+        }
+        out
+    }
+
+    pub fn apply_mention_suggestion(&mut self, chip: ContextChip, cx: &mut Context<Self>) {
+        self.pin_context_chip(chip, cx);
+        let cur = self.advisor_input.read(cx).text().to_string();
+        let stripped = strip_trailing_mention_token(&cur);
+        let key = self.current_thread_key();
+        if stripped.is_empty() {
+            self.advisor_drafts.remove(&key);
+        } else {
+            self.advisor_drafts.insert(key, stripped.clone());
+        }
+        self.advisor_input
+            .update(cx, |input, cx| input.set_text(stripped, cx));
+        cx.notify();
+    }
+
+    pub fn clear_current_thread(&mut self, cx: &mut Context<Self>) {
+        let key = self.current_thread_key();
+        self.advisor_threads.remove(&key);
+        if self.active_chat_thread != Some(key) && !self.is_chatting {
+            self.advisor_streaming.clear();
+        }
+        cx.notify();
+    }
+
+    pub fn open_strategy_horizon(&mut self, horizon: StrategyHorizon, cx: &mut Context<Self>) {
+        self.selected_horizon = horizon;
+        self.navigate_to(ActivePage::Strategy, cx);
     }
 
     pub fn toggle_inspector_collapsed(&mut self, cx: &mut Context<Self>) {
@@ -797,38 +1092,24 @@ impl PbaiApp {
         self.command_palette_open = false;
 
         match value {
-            "nav:dashboard" => {
-                self.active_page = ActivePage::Dashboard;
+            "nav:dashboard" => self.navigate_to(ActivePage::Dashboard, cx),
+            "nav:charts" => self.navigate_to(ActivePage::Charts, cx),
+            "nav:portfolio" => self.navigate_to(ActivePage::Portfolio, cx),
+            "nav:quant" => self.navigate_to(ActivePage::QuantLab, cx),
+            "nav:strategy" => self.navigate_to(ActivePage::Strategy, cx),
+            "nav:advisor" | "act:side_panel" => {
+                self.ui_prefs.side_panel_open = true;
+                self.side_panel_expanded = true;
+                self.save_ui_preferences();
                 cx.notify();
             }
-            "nav:charts" => {
-                self.active_page = ActivePage::Charts;
-                cx.notify();
-            }
-            "nav:portfolio" => {
-                self.active_page = ActivePage::Portfolio;
-                cx.notify();
-            }
-            "nav:quant" => {
-                self.active_page = ActivePage::QuantLab;
-                cx.notify();
-            }
-            "nav:strategy" => {
-                self.active_page = ActivePage::Strategy;
-                cx.notify();
-            }
-            "nav:advisor" => {
-                self.active_page = ActivePage::Advisor;
-                cx.notify();
-            }
-            "nav:settings" => {
-                self.active_page = ActivePage::Settings;
-                cx.notify();
-            }
+            "nav:settings" => self.navigate_to(ActivePage::Settings, cx),
+            "act:activity" => self.toggle_activity_view(cx),
+            "act:toggle_side_panel" => self.toggle_side_panel(cx),
             "act:refresh" => self.refresh_portfolio(cx),
             "act:theme" => self.cycle_theme_preference(window, cx),
             "act:daily" => {
-                self.active_page = ActivePage::Strategy;
+                self.navigate_to(ActivePage::Strategy, cx);
                 self.run_strategy_analysis(StrategyHorizon::Daily, cx);
             }
             other if other.starts_with("sym:") => {
@@ -1014,7 +1295,7 @@ impl PbaiApp {
             return;
         }
         self.is_fetching = true;
-        self.set_status(false, "계좌 스냅샷 조회 중...", cx);
+        cx.notify();
 
         let source = self.data_source;
         let toss_cfg = self.config.toss.clone();
@@ -1182,19 +1463,28 @@ impl PbaiApp {
         self.selected_horizon = horizon;
         self.is_analyzing = true;
         self.streaming_text.clear();
-        self.set_status(
-            false,
-            format!(
-                "전략 파이프라인 실행 중 (메인: {} / 서브에이전트: {})...",
-                profile.model_id, subagent_profile.model_id
-            ),
-            cx,
-        );
+        cx.notify();
 
         enum StreamMsg {
             Progress(ProgressSnapshot),
+            Meta {
+                pipeline_id: Uuid,
+                horizon: StrategyHorizon,
+                main_model: String,
+                subagent_model: String,
+            },
+            SubagentBrief {
+                pipeline_id: Uuid,
+                model_id: String,
+                brief: String,
+                input_tokens: u64,
+                output_tokens: u64,
+            },
             Chunk(String),
-            Done(Result<StrategyReport, String>),
+            Done {
+                pipeline_id: Uuid,
+                result: Result<StrategyReport, String>,
+            },
         }
 
         let db_path = self.config.storage.db_path.clone();
@@ -1223,6 +1513,15 @@ impl PbaiApp {
                 ],
                 hook,
             );
+            let pipeline_id = tracker.pipeline_id();
+            let _ = tx
+                .send(StreamMsg::Meta {
+                    pipeline_id,
+                    horizon,
+                    main_model: profile.model_id.clone(),
+                    subagent_model: subagent_profile.model_id.clone(),
+                })
+                .await;
 
             tracker.start_stage(0, Some(format!("상위전략 {}건", upper_reports.len())));
             tracker.complete_stage(0, None);
@@ -1257,6 +1556,15 @@ impl PbaiApp {
                                 res.model_id, res.input_tokens, res.output_tokens, fb_tag
                             )),
                         );
+                        let _ = tx
+                            .send(StreamMsg::SubagentBrief {
+                                pipeline_id,
+                                model_id: res.model_id,
+                                brief: res.brief.clone(),
+                                input_tokens: res.input_tokens,
+                                output_tokens: res.output_tokens,
+                            })
+                            .await;
                         Some(res.brief)
                     }
                     Err(e) => {
@@ -1342,7 +1650,12 @@ impl PbaiApp {
                     Err(e.to_string())
                 }
             };
-            let _ = tx.send(StreamMsg::Done(outcome)).await;
+            let _ = tx
+                .send(StreamMsg::Done {
+                    pipeline_id,
+                    result: outcome,
+                })
+                .await;
         });
 
         cx.spawn(async move |this, cx| {
@@ -1353,17 +1666,63 @@ impl PbaiApp {
                             app.set_progress(p, cx);
                         });
                     }
+                    StreamMsg::Meta {
+                        pipeline_id,
+                        horizon,
+                        main_model,
+                        subagent_model,
+                    } => {
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(task) = app.agent_tasks.iter_mut().find(|t| t.id == pipeline_id) {
+                                task.horizon = Some(horizon);
+                                task.model_used = Some(main_model);
+                                task.subagent_model = Some(subagent_model);
+                                cx.notify();
+                            }
+                        });
+                    }
+                    StreamMsg::SubagentBrief {
+                        pipeline_id,
+                        model_id,
+                        brief,
+                        input_tokens,
+                        output_tokens,
+                    } => {
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(task) = app.agent_tasks.iter_mut().find(|t| t.id == pipeline_id) {
+                                task.subagent_model = Some(model_id);
+                                task.subagent_brief = Some(brief);
+                                task.subagent_input_tokens = input_tokens;
+                                task.subagent_output_tokens = output_tokens;
+                                cx.notify();
+                            }
+                        });
+                    }
                     StreamMsg::Chunk(chunk) => {
                         let _ = this.update(cx, |app, cx| {
                             app.streaming_text.push_str(&chunk);
                             cx.notify();
                         });
                     }
-                    StreamMsg::Done(res) => {
+                    StreamMsg::Done {
+                        pipeline_id,
+                        result: res,
+                    } => {
                         let _ = this.update(cx, |app, cx| {
                             app.is_analyzing = false;
                             match res {
                                 Ok(report) => {
+                                    if let Some(task) =
+                                        app.agent_tasks.iter_mut().find(|t| t.id == pipeline_id)
+                                    {
+                                        task.horizon = Some(report.horizon);
+                                        task.model_used = Some(report.model_used.clone());
+                                        task.input_tokens = report.input_tokens;
+                                        task.output_tokens = report.output_tokens;
+                                        task.summary = Some(report.summary.clone());
+                                        task.related_report_id = Some(report.id);
+                                    }
+                                    app.persist_agent_task_by_id(pipeline_id);
                                     app.reports_by_horizon.insert(report.horizon, report.clone());
                                     app.load_from_storage();
                                     app.set_status(
@@ -1379,6 +1738,7 @@ impl PbaiApp {
                                     );
                                 }
                                 Err(err) => {
+                                    app.persist_agent_task_by_id(pipeline_id);
                                     app.set_status(true, err, cx);
                                 }
                             }
@@ -1580,11 +1940,7 @@ impl PbaiApp {
         }
 
         self.is_fetching_all_candles = true;
-        self.set_status(
-            false,
-            format!("보유 {}종목 일봉({}봉) 일괄 동기화 중...", symbols.len(), count),
-            cx,
-        );
+        cx.notify();
 
         let source = self.data_source;
         let toss_cfg = self.config.toss.clone();
@@ -1927,7 +2283,7 @@ impl PbaiApp {
             return;
         }
         self.is_loading_models = true;
-        self.set_status(false, "Anthropic /v1/models 최신 모델 목록 조회 중...", cx);
+        cx.notify();
 
         let (tx, rx) = async_channel::bounded::<Result<Vec<ClaudeModelInfo>, String>>(1);
         self.bridge.spawn(async move {
@@ -1944,13 +2300,8 @@ impl PbaiApp {
                     app.is_loading_models = false;
                     match res {
                         Ok(models) if !models.is_empty() => {
-                            let count = models.len();
                             app.available_models = models;
-                            app.set_status(
-                                false,
-                                format!("최신 Claude 모델 {}건을 불러왔습니다.", count),
-                                cx,
-                            );
+                            cx.notify();
                         }
                         Ok(_) => {
                             app.set_status(
@@ -1983,7 +2334,7 @@ impl PbaiApp {
             return;
         }
         self.is_loading_gpt_models = true;
-        self.set_status(false, "OpenAI /v1/models GPT 모델 목록 조회 중...", cx);
+        cx.notify();
 
         let (tx, rx) = async_channel::bounded::<Result<Vec<ClaudeModelInfo>, String>>(1);
         self.bridge.spawn(async move {
@@ -2000,13 +2351,8 @@ impl PbaiApp {
                     app.is_loading_gpt_models = false;
                     match res {
                         Ok(models) if !models.is_empty() => {
-                            let count = models.len();
                             app.available_gpt_models = models;
-                            app.set_status(
-                                false,
-                                format!("최신 GPT 서브에이전트 모델 {}건을 불러왔습니다.", count),
-                                cx,
-                            );
+                            cx.notify();
                         }
                         Ok(_) => {
                             app.set_status(
@@ -2155,7 +2501,7 @@ impl PbaiApp {
     }
 
     pub fn open_symbol_in_charts(&mut self, symbol: String, cx: &mut Context<Self>) {
-        self.active_page = ActivePage::Charts;
+        self.navigate_to(ActivePage::Charts, cx);
         self.assign_symbol_to_active_slot(symbol, cx);
     }
 
@@ -2224,9 +2570,14 @@ impl PbaiApp {
             }
         }
         prompt.push_str("위 정량 지표와 현재 2-Track IPS 관점에서 이 종목의 추세·리스크·적립/비중 조절 의견을 알려주세요.");
+        self.ui_prefs.side_panel_open = true;
+        self.side_panel_expanded = false;
+        self.pin_context_chip(ContextChip::Symbol(symbol.to_string()), cx);
+        let key = self.current_thread_key();
+        self.advisor_drafts.insert(key, prompt.clone());
         self.advisor_input
             .update(cx, |input, cx| input.set_text(prompt, cx));
-        self.active_page = ActivePage::Advisor;
+        self.save_ui_preferences();
         cx.notify();
     }
 
@@ -2372,6 +2723,181 @@ impl PbaiApp {
         }
     }
 
+    pub fn active_context_labels(&self) -> Vec<String> {
+        let mut labels = Vec::new();
+        if !self.mute_active_view_chip {
+            labels.push(format!("화면: {}", self.active_page.label_ko()));
+            if self.active_page == ActivePage::Charts {
+                if let Some(sym) = self.active_chart_symbol() {
+                    if !self
+                        .pinned_context_chips
+                        .iter()
+                        .any(|c| matches!(c, ContextChip::Symbol(s) if s.eq_ignore_ascii_case(&sym)))
+                    {
+                        labels.push(format!("차트: {sym}"));
+                    }
+                }
+            }
+        }
+        for chip in &self.pinned_context_chips {
+            labels.push(chip.label());
+        }
+        labels
+    }
+
+    pub fn submit_advisor_input(&mut self, raw: String, cx: &mut Context<Self>) {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.context_picker_open = false;
+
+        if let Some(cmd) = parse_slash_command(&trimmed) {
+            match cmd {
+                ParsedSlashCommand::RunStrategy(horizon) => {
+                    let key = self.current_thread_key();
+                    self.advisor_threads.entry(key).or_default().push(ChatMessage {
+                        role: "assistant".to_string(),
+                        content: format!(
+                            "`/{}` 명령을 실행했습니다. **{} 전략 파이프라인** 진행 상황은 좌측 `AGENT TASKS`와 [투자 전략] 화면에서 확인할 수 있습니다.",
+                            horizon.as_str(),
+                            horizon.label_ko()
+                        ),
+                        mode: SidePanelMode::Task,
+                        context_labels: Vec::new(),
+                        proposals: Vec::new(),
+                    });
+                    self.run_strategy_analysis(horizon, cx);
+                    return;
+                }
+                ParsedSlashCommand::ClearThread => {
+                    self.clear_current_thread(cx);
+                    return;
+                }
+                ParsedSlashCommand::RebalanceTask(extra) => {
+                    self.pin_context_chip(ContextChip::RebalancePlan, cx);
+                    self.pin_context_chip(ContextChip::IpsPolicy, cx);
+                    self.side_panel_mode = SidePanelMode::Task;
+                    let q = if extra.is_empty() {
+                        "현재 Cash-First 리밸런싱 시뮬레이션과 IPS 목표 비중 괴리를 기준으로 실행 우선순위와 매수/점검 체크리스트를 작성해주세요.".to_string()
+                    } else {
+                        format!("리밸런싱 요청({extra}): 현재 Cash-First 리밸런싱 및 IPS 기준으로 실행 체크리스트를 작성해주세요.")
+                    };
+                    self.send_advisor_question(q, cx);
+                    return;
+                }
+                ParsedSlashCommand::CheckFxTask => {
+                    self.pin_context_chip(ContextChip::IpsPolicy, cx);
+                    self.side_panel_mode = SidePanelMode::Task;
+                    let q = "현재 포트폴리오의 실질 통화 노출(원화/환헤지 H vs 달러 환노출 UH/직접투자)과 USD/KRW 기준선, 국내상장 해외ETF 중복 리스크를 점검하고 실행 체크리스트를 제안해주세요.".to_string();
+                    self.send_advisor_question(q, cx);
+                    return;
+                }
+                ParsedSlashCommand::CompareTask(args) => {
+                    let known: Vec<String> = self
+                        .known_symbol_candidates()
+                        .into_iter()
+                        .map(|(s, _)| s)
+                        .collect();
+                    for sym in &args {
+                        let resolved = known
+                            .iter()
+                            .find(|k| k.eq_ignore_ascii_case(sym))
+                            .cloned()
+                            .unwrap_or_else(|| sym.clone());
+                        self.pin_context_chip(ContextChip::Symbol(resolved), cx);
+                    }
+                    self.side_panel_mode = SidePanelMode::Task;
+                    let pinned_syms: Vec<String> = self
+                        .pinned_context_chips
+                        .iter()
+                        .filter_map(|c| match c {
+                            ContextChip::Symbol(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    let target_desc = if pinned_syms.is_empty() {
+                        "보유 상위 종목들".to_string()
+                    } else {
+                        pinned_syms.join(", ")
+                    };
+                    let q = format!(
+                        "[{target_desc}] 간 Track A/B 역할, 환노출, 수익률·리스크 지표(변동성/RSI/상관계수), 비중 조절 방향을 비교 분석해주세요."
+                    );
+                    self.send_advisor_question(q, cx);
+                    return;
+                }
+            }
+        }
+
+        let known_syms: Vec<String> = self
+            .known_symbol_candidates()
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect();
+        for chip in extract_inline_mentions(&trimmed, &known_syms) {
+            self.pin_context_chip(chip, cx);
+        }
+        self.send_advisor_question(trimmed, cx);
+    }
+
+    pub fn set_inline_proposal_status(
+        &mut self,
+        thread_key: ThreadKey,
+        msg_idx: usize,
+        proposal_id: Uuid,
+        status: ActionStatus,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(msgs) = self.advisor_threads.get_mut(&thread_key) {
+            if let Some(msg) = msgs.get_mut(msg_idx) {
+                if let Some(prop) = msg.proposals.iter_mut().find(|p| p.id == proposal_id) {
+                    prop.status = status;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub fn save_inline_proposal_to_checklist(
+        &mut self,
+        thread_key: ThreadKey,
+        msg_idx: usize,
+        proposal_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        let action_opt = self
+            .advisor_threads
+            .get(&thread_key)
+            .and_then(|msgs| msgs.get(msg_idx))
+            .and_then(|msg| msg.proposals.iter().find(|p| p.id == proposal_id))
+            .map(|p| p.to_strategy_action(StrategyHorizon::Daily));
+
+        let Some(action) = action_opt else {
+            return;
+        };
+
+        match Storage::open(&self.config.storage.db_path) {
+            Ok(mut store) => match store.save_standalone_action(&action) {
+                Ok(()) => {
+                    if let Some(msgs) = self.advisor_threads.get_mut(&thread_key) {
+                        if let Some(msg) = msgs.get_mut(msg_idx) {
+                            if let Some(prop) = msg.proposals.iter_mut().find(|p| p.id == proposal_id) {
+                                prop.saved_to_checklist = true;
+                            }
+                        }
+                    }
+                    if let Ok(acts) = store.list_actions(None, 40) {
+                        self.actions = acts;
+                    }
+                    self.set_status(false, "체크리스트에 액션을 저장했습니다.", cx);
+                }
+                Err(e) => self.set_status(true, format!("체크리스트 저장 실패: {e}"), cx),
+            },
+            Err(e) => self.set_status(true, format!("DB 오류: {e}"), cx),
+        }
+    }
+
     pub fn send_advisor_question(&mut self, question: String, cx: &mut Context<Self>) {
         if self.is_chatting {
             return;
@@ -2386,20 +2912,49 @@ impl PbaiApp {
             return;
         }
 
-        self.advisor_messages
-            .push(("user".to_string(), question.clone()));
+        let target_key = self.current_thread_key();
+        let run_mode = self.side_panel_mode;
+        let ctx_labels = self.active_context_labels();
+        self.active_chat_thread = Some(target_key);
+        self.advisor_threads
+            .entry(target_key)
+            .or_default()
+            .push(ChatMessage {
+                role: "user".to_string(),
+                content: question.clone(),
+                mode: run_mode,
+                context_labels: ctx_labels,
+                proposals: Vec::new(),
+            });
+        self.advisor_drafts.remove(&target_key);
         self.is_chatting = true;
         self.advisor_streaming.clear();
         cx.notify();
 
         let system_ctx = self.build_advisor_system_context();
-        let history = self.advisor_messages.clone();
+        let history: Vec<(String, String)> = self
+            .advisor_threads
+            .get(&target_key)
+            .map(|msgs| {
+                msgs.iter()
+                    .map(|m| (m.role.clone(), m.content.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let profile = self.agent_policy.profile_for(AgentRole::AdvisorChat);
 
         enum ChatMsg {
             Progress(ProgressSnapshot),
+            Meta {
+                pipeline_id: Uuid,
+                model_id: String,
+                summary: String,
+            },
             Chunk(String),
-            Done(Result<(String, u64, u64), String>),
+            Done {
+                pipeline_id: Uuid,
+                result: Result<(String, u64, u64), String>,
+            },
         }
 
         let (tx, rx) = async_channel::unbounded::<ChatMsg>();
@@ -2413,6 +2968,7 @@ impl PbaiApp {
             }
         });
 
+        let question_summary: String = question.chars().take(80).collect();
         self.bridge.spawn(async move {
             let hook: Arc<dyn ProgressHook> = Arc::new(ChannelProgressHook(tx_prog));
             let mut tracker = ProcessTracker::new(
@@ -2424,6 +2980,15 @@ impl PbaiApp {
                 ],
                 hook,
             );
+            let pipeline_id = tracker.pipeline_id();
+            let _ = tx
+                .send(ChatMsg::Meta {
+                    pipeline_id,
+                    model_id: profile.model_id.clone(),
+                    summary: question_summary,
+                })
+                .await;
+
             tracker.start_stage(0, None);
             tracker.complete_stage(0, None);
             tracker.start_stage(1, Some(profile.model_id.clone()));
@@ -2465,7 +3030,12 @@ impl PbaiApp {
                     Err(e.to_string())
                 }
             };
-            let _ = tx.send(ChatMsg::Done(outcome)).await;
+            let _ = tx
+                .send(ChatMsg::Done {
+                    pipeline_id,
+                    result: outcome,
+                })
+                .await;
         });
 
         cx.spawn(async move |this, cx| {
@@ -2476,19 +3046,57 @@ impl PbaiApp {
                             app.set_progress(p, cx);
                         });
                     }
+                    ChatMsg::Meta {
+                        pipeline_id,
+                        model_id,
+                        summary,
+                    } => {
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(task) = app.agent_tasks.iter_mut().find(|t| t.id == pipeline_id) {
+                                task.model_used = Some(model_id);
+                                task.summary = Some(summary);
+                                cx.notify();
+                            }
+                        });
+                    }
                     ChatMsg::Chunk(c) => {
                         let _ = this.update(cx, |app, cx| {
                             app.advisor_streaming.push_str(&c);
                             cx.notify();
                         });
                     }
-                    ChatMsg::Done(res) => {
+                    ChatMsg::Done {
+                        pipeline_id,
+                        result: res,
+                    } => {
                         let _ = this.update(cx, |app, cx| {
                             app.is_chatting = false;
+                            app.active_chat_thread = None;
                             match res {
                                 Ok((reply, in_tok, out_tok)) => {
+                                    if let Some(task) =
+                                        app.agent_tasks.iter_mut().find(|t| t.id == pipeline_id)
+                                    {
+                                        task.input_tokens = in_tok;
+                                        task.output_tokens = out_tok;
+                                    }
+                                    app.persist_agent_task_by_id(pipeline_id);
                                     app.advisor_streaming.clear();
-                                    app.advisor_messages.push(("assistant".to_string(), reply));
+                                    let (content, proposals) = if run_mode == SidePanelMode::Task {
+                                        parse_inline_action_proposals(&reply)
+                                    } else {
+                                        (reply, Vec::new())
+                                    };
+                                    app.advisor_threads
+                                        .entry(target_key)
+                                        .or_default()
+                                        .push(ChatMessage {
+                                            role: "assistant".to_string(),
+                                            content,
+                                            mode: run_mode,
+                                            context_labels: Vec::new(),
+                                            proposals,
+                                        });
                                     app.set_status(
                                         false,
                                         format!("어드바이저 응답 완료 (tokens {in_tok}/{out_tok})"),
@@ -2496,6 +3104,7 @@ impl PbaiApp {
                                     );
                                 }
                                 Err(err) => {
+                                    app.persist_agent_task_by_id(pipeline_id);
                                     app.advisor_streaming.clear();
                                     app.set_status(true, format!("어드바이저 오류: {err}"), cx);
                                 }
@@ -2509,6 +3118,29 @@ impl PbaiApp {
         .detach();
     }
 
+    pub fn active_chart_symbol(&self) -> Option<String> {
+        if self.active_page == ActivePage::Charts {
+            let slot_idx = self.active_chart_slot.min(3);
+            return self.chart_slots[slot_idx]
+                .clone()
+                .or_else(|| self.selected_symbol.clone());
+        }
+        None
+    }
+
+    pub fn active_context_symbol(&self) -> Option<String> {
+        if let Some(sym) = self.pinned_context_chips.iter().find_map(|c| match c {
+            ContextChip::Symbol(s) => Some(s.clone()),
+            _ => None,
+        }) {
+            return Some(sym);
+        }
+        if !self.mute_active_view_chip {
+            return self.active_chart_symbol();
+        }
+        None
+    }
+
     fn build_advisor_system_context(&self) -> String {
         let active_reports: Vec<StrategyReport> = [
             StrategyHorizon::Quarterly,
@@ -2520,13 +3152,85 @@ impl PbaiApp {
         .filter_map(|h| self.reports_by_horizon.get(&h).cloned())
         .collect();
 
-        build_advisor_system_prompt(
+        let mut prompt = build_advisor_system_prompt(
             self.analytics.as_ref(),
             &self.ips,
             self.quant_report.as_ref(),
             self.rebalance_plan.as_ref(),
             &active_reports,
             self.latest_backtest.as_ref(),
-        )
+        );
+
+        let mut ui_ctx = format!(
+            "\n\n[현재 UI 워크스페이스 컨텍스트]\n- 대화 스레드 범위: {}\n- 실행 모드: {}",
+            self.ui_prefs.side_panel_scope.label_ko(),
+            self.side_panel_mode.label_ko(),
+        );
+        if !self.mute_active_view_chip {
+            ui_ctx.push_str(&format!("\n- 현재 활성 화면: {}", self.active_page.label_ko()));
+            if let Some(sym) = self.active_chart_symbol() {
+                ui_ctx.push_str(&format!("\n- 차트 활성 종목: {sym}"));
+            }
+        }
+
+        if !self.pinned_context_chips.is_empty() {
+            ui_ctx.push_str("\n- 사용자가 명시적으로 고정한 컨텍스트 칩:");
+            for chip in &self.pinned_context_chips {
+                match chip {
+                    ContextChip::Symbol(sym) => {
+                        ui_ctx.push_str(&format!("\n  * [종목 {sym}]"));
+                        if let Some(a) = &self.analytics {
+                            if let Some(h) = a.holdings.iter().find(|h| h.symbol.eq_ignore_ascii_case(sym)) {
+                                ui_ctx.push_str(&format!(
+                                    " 보유={}주, 평가={}, 수익률={}, 비중={:.1}%",
+                                    h.quantity,
+                                    fmt_krw(h.evaluation_krw),
+                                    fmt_signed_pct(h.profit_loss_rate_pct),
+                                    h.portfolio_weight_pct
+                                ));
+                            }
+                        }
+                        if let Some(raw) = self.candles_cache.get(sym) {
+                            let (_, ohlc) = convert_to_ely_candles(raw);
+                            if let Some(tech) = compute_technicals(sym, &ohlc) {
+                                ui_ctx.push_str(&format!(
+                                    " | MA20={}, MA60={}, RSI14={}, 변동성={}%, 고점낙폭={}%",
+                                    tech.ma20.map_or_else(|| "-".into(), |v| v.to_string()),
+                                    tech.ma60.map_or_else(|| "-".into(), |v| v.to_string()),
+                                    tech.rsi14.map_or_else(|| "-".into(), |v| v.to_string()),
+                                    tech.volatility_20d_pct.map_or_else(|| "-".into(), |v| v.to_string()),
+                                    tech.drawdown_from_high_pct
+                                ));
+                            }
+                        }
+                    }
+                    ContextChip::IpsPolicy => {
+                        ui_ctx.push_str("\n  * [IPS 투자정책] 목표 비중, 환율 기준선, 단일종목·현금 한도를 최우선 기준으로 검증하십시오.");
+                    }
+                    ContextChip::RebalancePlan => {
+                        ui_ctx.push_str("\n  * [Cash-First 리밸런싱] 현재 시뮬레이션된 배분/괴리율 수치를 중심으로 실행 순서를 제시하십시오.");
+                    }
+                    ContextChip::QuantRisk => {
+                        ui_ctx.push_str("\n  * [퀀트 리스크] VaR, CVaR, HHI 집중도, 고상관 종목 쌍(>=0.85)을 집중 진단하십시오.");
+                    }
+                    ContextChip::StrategyHorizon(h) => {
+                        ui_ctx.push_str(&format!("\n  * [{} 전략 리포트] 해당 주기 리포트와의 정합성을 우선 점검하십시오.", h.label_ko()));
+                    }
+                }
+            }
+        }
+
+        if self.side_panel_mode == SidePanelMode::Task {
+            ui_ctx.push_str(
+                "\n\n[Task 모드 출력 지침]\n\
+                실행 가능한 Read-Only 참고 액션(매수/매도/리밸런싱/환전/관심점검)이 도출되면, 한국어 설명 맨 마지막에 선택적으로 아래와 같은 ```pbai-actions``` JSON 배열 블록을 추가하십시오:\n\
+                ```pbai-actions\n\
+                [\n  {\n    \"track\": \"krw_track\" | \"usd_direct_track\" | null,\n    \"symbol\": \"티커 또는 null\",\n    \"action_kind\": \"buy\" | \"sell\" | \"rebalance\" | \"hold\" | \"fx_convert\" | \"watch\",\n    \"suggested_amount_krw\": 500000,\n    \"suggested_amount_usd\": null,\n    \"rationale\": \"구체적 근거\",\n    \"priority\": \"high\" | \"medium\" | \"low\"\n  }\n]\n\
+                ```",
+            );
+        }
+
+        prompt.push_str(&ui_ctx);
+        prompt
     }
 }

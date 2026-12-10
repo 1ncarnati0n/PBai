@@ -1110,6 +1110,42 @@ impl UiDensity {
     }
 }
 
+/// Conversation scope for the persistent right-side AI Side Panel (`PerView` vs `Shared`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidePanelScope {
+    #[default]
+    PerView,
+    Shared,
+}
+
+impl SidePanelScope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SidePanelScope::PerView => "per_view",
+            SidePanelScope::Shared => "shared",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "shared" => SidePanelScope::Shared,
+            _ => SidePanelScope::PerView,
+        }
+    }
+
+    pub fn label_ko(&self) -> &'static str {
+        match self {
+            SidePanelScope::PerView => "현재 화면",
+            SidePanelScope::Shared => "공유",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Persisted UI/UX theme, market color, density, and shell layout preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiPreferences {
@@ -1125,6 +1161,10 @@ pub struct UiPreferences {
     pub color_blind_safe: bool,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    #[serde(default = "default_true")]
+    pub side_panel_open: bool,
+    #[serde(default)]
+    pub side_panel_scope: SidePanelScope,
 }
 
 impl Default for UiPreferences {
@@ -1136,6 +1176,8 @@ impl Default for UiPreferences {
             high_contrast: false,
             color_blind_safe: false,
             sidebar_collapsed: false,
+            side_panel_open: true,
+            side_panel_scope: SidePanelScope::PerView,
         }
     }
 }
@@ -1267,5 +1309,11 @@ mod tests {
         assert_eq!(UiDensity::from_str_lossy("compact"), UiDensity::Compact);
         assert_eq!(UiDensity::from_str_lossy("comfortable"), UiDensity::Comfortable);
         assert_eq!(UiDensity::from_str_lossy("other"), UiDensity::Standard);
+
+        assert!(def.side_panel_open);
+        assert_eq!(def.side_panel_scope, SidePanelScope::PerView);
+        assert_eq!(SidePanelScope::from_str_lossy("shared"), SidePanelScope::Shared);
+        assert_eq!(SidePanelScope::from_str_lossy("per_view"), SidePanelScope::PerView);
+        assert_eq!(SidePanelScope::from_str_lossy("invalid"), SidePanelScope::PerView);
     }
 }

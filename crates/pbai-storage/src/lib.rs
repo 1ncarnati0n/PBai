@@ -5,7 +5,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use pbai_core::{
-    ActionKind, ActionPriority, ActionStatus, AgentRoutingPolicy, AssetClass,
+    ActionKind, ActionPriority, ActionStatus, AgentRoutingPolicy, AgentTaskRun, AssetClass,
     AssetClassificationOverride, BacktestResult, Currency, FxExposure, IpsPolicy,
     PortfolioSnapshot, RebalancePlan, StrategyAction, StrategyHorizon, StrategyReport, Track,
     UiPreferences, WatchlistItem,
@@ -178,6 +178,19 @@ impl Storage {
             );
             CREATE INDEX IF NOT EXISTS idx_backtest_created
                 ON backtest_runs(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS agent_task_runs (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                is_finished INTEGER NOT NULL,
+                is_error INTEGER NOT NULL,
+                started_at TEXT NOT NULL,
+                elapsed_ms INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_tasks_started
+                ON agent_task_runs(started_at DESC);
             ",
         )?;
         Ok(())
@@ -459,6 +472,45 @@ impl Storage {
         Ok(())
     }
 
+    /// Saves a standalone action proposed from the AI Side Panel into `strategy_actions`
+    /// using an internal sentinel report row that is excluded from `list_reports`.
+    pub fn save_standalone_action(&mut self, action: &StrategyAction) -> Result<(), StorageError> {
+        const SIDEPANEL_TASK_REPORT_ID: &str = "00000000-0000-0000-0000-000000000001";
+        const SIDEPANEL_TASK_HORIZON: &str = "sidepanel_task";
+
+        let now = Utc::now().to_rfc3339();
+        let track_s = action.track.map(|t| serde_json::to_string(&t)).transpose()?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO strategy_reports
+             (id, horizon, period_key, created_at, model_used, input_tokens, output_tokens, summary, payload_json, raw_markdown)
+             VALUES (?1, ?2, 'sidepanel', '1970-01-01T00:00:00Z', 'advisor', 0, 0, 'Side Panel Tasks', '{}', '')",
+            params![SIDEPANEL_TASK_REPORT_ID, SIDEPANEL_TASK_HORIZON],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO strategy_actions
+             (id, report_id, horizon, track, symbol, action_kind, suggested_amount_krw, suggested_amount_usd, rationale, priority, status, user_note, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                action.id.to_string(),
+                SIDEPANEL_TASK_REPORT_ID,
+                action.horizon.as_str(),
+                track_s,
+                action.symbol,
+                action.action_kind.as_str(),
+                action.suggested_amount_krw.map(|d| d.to_string()),
+                action.suggested_amount_usd.map(|d| d.to_string()),
+                action.rationale,
+                action.priority.as_str(),
+                action.status.as_str(),
+                action.user_note,
+                now
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Loads the most recent `StrategyReport` for the specified horizon.
     pub fn latest_report_for_horizon(
         &self,
@@ -491,7 +543,7 @@ impl Storage {
              FROM strategy_reports WHERE horizon = ?1 ORDER BY created_at DESC LIMIT ?2"
         } else {
             "SELECT id, horizon, period_key, created_at, model_used, summary
-             FROM strategy_reports ORDER BY created_at DESC LIMIT ?1"
+             FROM strategy_reports WHERE horizon != 'sidepanel_task' ORDER BY created_at DESC LIMIT ?1"
         };
 
         let mut stmt = self.conn.prepare(sql)?;
@@ -823,6 +875,63 @@ impl Storage {
         }
         Ok(out)
     }
+
+    /// Inserts or updates an `AgentTaskRun` record for persistent Agent Activity tracking.
+    pub fn upsert_agent_task_run(&self, run: &AgentTaskRun) -> Result<(), StorageError> {
+        let kind_s = serde_json::to_string(&run.kind)?;
+        let payload_json = serde_json::to_string(run)?;
+        self.conn.execute(
+            "INSERT INTO agent_task_runs
+             (id, kind, title, is_finished, is_error, started_at, elapsed_ms, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                 kind = excluded.kind,
+                 title = excluded.title,
+                 is_finished = excluded.is_finished,
+                 is_error = excluded.is_error,
+                 started_at = excluded.started_at,
+                 elapsed_ms = excluded.elapsed_ms,
+                 payload_json = excluded.payload_json",
+            params![
+                run.id.to_string(),
+                kind_s,
+                run.title,
+                if run.is_finished { 1i64 } else { 0i64 },
+                if run.is_error { 1i64 } else { 0i64 },
+                run.started_at.to_rfc3339(),
+                run.elapsed_ms as i64,
+                payload_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists recent `AgentTaskRun` entries ordered newest first.
+    pub fn list_agent_task_runs(&self, limit: usize) -> Result<Vec<AgentTaskRun>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT payload_json
+             FROM agent_task_runs
+             ORDER BY started_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let json = row?;
+            if let Ok(run) = serde_json::from_str::<AgentTaskRun>(&json) {
+                out.push(run);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Deletes all finished `AgentTaskRun` records and returns the count removed.
+    pub fn clear_finished_agent_task_runs(&self) -> Result<usize, StorageError> {
+        let count = self
+            .conn
+            .execute("DELETE FROM agent_task_runs WHERE is_finished = 1", [])?;
+        Ok(count)
+    }
 }
 
 fn parse_horizon(s: &str) -> Option<StrategyHorizon> {
@@ -979,6 +1088,27 @@ mod tests {
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].user_note.as_deref(), Some("직접 매수함"));
 
+        // Standalone Side Panel action persistence & sentinel exclusion from list_reports
+        let standalone_id = Uuid::new_v4();
+        let standalone_act = StrategyAction {
+            id: standalone_id,
+            horizon: StrategyHorizon::Daily,
+            track: Some(Track::UsdDirectTrack),
+            symbol: Some("NVDA".to_string()),
+            action_kind: ActionKind::Watch,
+            suggested_amount_krw: None,
+            suggested_amount_usd: Some(Decimal::from(500)),
+            rationale: "AI Side Panel 제안 점검".to_string(),
+            priority: ActionPriority::Medium,
+            status: ActionStatus::Pending,
+            user_note: None,
+        };
+        store.save_standalone_action(&standalone_act).unwrap();
+        let all_actions = store.list_actions(None, 20).unwrap();
+        assert!(all_actions.iter().any(|a| a.id == standalone_id));
+        let listed_reports = store.list_reports(None, 20).unwrap();
+        assert_eq!(listed_reports.len(), 1);
+
         // AgentRoutingPolicy
         let mut agent_policy = store.get_agent_routing_policy().unwrap();
         assert_eq!(
@@ -1008,9 +1138,28 @@ mod tests {
             high_contrast: true,
             color_blind_safe: false,
             sidebar_collapsed: true,
+            side_panel_open: false,
+            side_panel_scope: pbai_core::SidePanelScope::Shared,
         };
         store.save_ui_preferences(&custom_ui).unwrap();
         assert_eq!(store.get_ui_preferences().unwrap(), custom_ui);
+
+        // Legacy UiPreferences JSON without side_panel_open / side_panel_scope
+        store
+            .conn
+            .execute(
+                "INSERT OR REPLACE INTO ui_preferences (id, updated_at, payload_json) VALUES (1, ?1, ?2)",
+                params![
+                    Utc::now().to_rfc3339(),
+                    r#"{"theme":"dark","sidebar_collapsed":true}"#,
+                ],
+            )
+            .unwrap();
+        let legacy_ui = store.get_ui_preferences().unwrap();
+        assert_eq!(legacy_ui.theme, pbai_core::ThemePreference::Dark);
+        assert!(legacy_ui.sidebar_collapsed);
+        assert!(legacy_ui.side_panel_open);
+        assert_eq!(legacy_ui.side_panel_scope, pbai_core::SidePanelScope::PerView);
 
         // Watchlist
         store
@@ -1069,5 +1218,64 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].0, bt_id);
         assert_eq!(runs[0].2.rebalance_count, 4);
+
+        // AgentTaskRun round-trip
+        let task_done = AgentTaskRun {
+            id: Uuid::new_v4(),
+            kind: pbai_core::PipelineKind::StrategyAnalysis,
+            title: "일간 전략 파이프라인".to_string(),
+            horizon: Some(StrategyHorizon::Daily),
+            model_used: Some("claude-sonnet-5-5".to_string()),
+            subagent_model: Some("gpt-6.1-terra".to_string()),
+            subagent_brief: Some("서브에이전트 사전 브리프".to_string()),
+            input_tokens: 1500,
+            output_tokens: 420,
+            subagent_input_tokens: 300,
+            subagent_output_tokens: 90,
+            percent: 100,
+            active_label: "완료".to_string(),
+            detail: Some("액션 2건 생성".to_string()),
+            stages: Vec::new(),
+            is_finished: true,
+            is_error: false,
+            started_at: Utc::now(),
+            finished_at: Some(Utc::now()),
+            elapsed_ms: 2100,
+            summary: Some("일간 전략 완료".to_string()),
+            related_report_id: None,
+        };
+        let task_running = AgentTaskRun {
+            id: Uuid::new_v4(),
+            kind: pbai_core::PipelineKind::AdvisorChat,
+            title: "AI 어드바이저 질의응답".to_string(),
+            horizon: None,
+            model_used: Some("claude-sonnet-5-5".to_string()),
+            subagent_model: None,
+            subagent_brief: None,
+            input_tokens: 0,
+            output_tokens: 0,
+            subagent_input_tokens: 0,
+            subagent_output_tokens: 0,
+            percent: 45,
+            active_label: "응답 생성 중".to_string(),
+            detail: None,
+            stages: Vec::new(),
+            is_finished: false,
+            is_error: false,
+            started_at: Utc::now(),
+            finished_at: None,
+            elapsed_ms: 500,
+            summary: None,
+            related_report_id: None,
+        };
+        store.upsert_agent_task_run(&task_done).unwrap();
+        store.upsert_agent_task_run(&task_running).unwrap();
+        let listed_tasks = store.list_agent_task_runs(10).unwrap();
+        assert_eq!(listed_tasks.len(), 2);
+        let removed = store.clear_finished_agent_task_runs().unwrap();
+        assert_eq!(removed, 1);
+        let remaining_tasks = store.list_agent_task_runs(10).unwrap();
+        assert_eq!(remaining_tasks.len(), 1);
+        assert_eq!(remaining_tasks[0].id, task_running.id);
     }
 }

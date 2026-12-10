@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::domain::StrategyHorizon;
+
 /// High-level pipeline category tracked by `ProcessTracker`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +63,105 @@ pub struct ProgressSnapshot {
     pub is_error: bool,
     pub started_at: DateTime<Utc>,
     pub elapsed_ms: u64,
+}
+
+/// Persistent execution record for a tracked agent/pipeline run (`Agent Activity`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTaskRun {
+    pub id: Uuid,
+    pub kind: PipelineKind,
+    pub title: String,
+    #[serde(default)]
+    pub horizon: Option<StrategyHorizon>,
+    #[serde(default)]
+    pub model_used: Option<String>,
+    #[serde(default)]
+    pub subagent_model: Option<String>,
+    #[serde(default)]
+    pub subagent_brief: Option<String>,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub subagent_input_tokens: u64,
+    #[serde(default)]
+    pub subagent_output_tokens: u64,
+    pub percent: u8,
+    pub active_label: String,
+    pub detail: Option<String>,
+    pub stages: Vec<PipelineStage>,
+    pub is_finished: bool,
+    pub is_error: bool,
+    pub started_at: DateTime<Utc>,
+    #[serde(default)]
+    pub finished_at: Option<DateTime<Utc>>,
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub related_report_id: Option<Uuid>,
+}
+
+impl AgentTaskRun {
+    pub fn from_snapshot(snap: &ProgressSnapshot) -> Self {
+        Self {
+            id: snap.pipeline_id,
+            kind: snap.kind,
+            title: snap.title.clone(),
+            horizon: None,
+            model_used: None,
+            subagent_model: None,
+            subagent_brief: None,
+            input_tokens: 0,
+            output_tokens: 0,
+            subagent_input_tokens: 0,
+            subagent_output_tokens: 0,
+            percent: snap.percent,
+            active_label: snap.active_label.clone(),
+            detail: snap.detail.clone(),
+            stages: snap.stages.clone(),
+            is_finished: snap.is_finished,
+            is_error: snap.is_error,
+            started_at: snap.started_at,
+            finished_at: snap.is_finished.then(Utc::now),
+            elapsed_ms: snap.elapsed_ms,
+            summary: None,
+            related_report_id: None,
+        }
+    }
+
+    pub fn apply_snapshot(&mut self, snap: &ProgressSnapshot) {
+        self.kind = snap.kind;
+        self.title = snap.title.clone();
+        self.percent = snap.percent;
+        self.active_label = snap.active_label.clone();
+        self.detail = snap.detail.clone();
+        self.stages = snap.stages.clone();
+        self.is_finished = snap.is_finished;
+        self.is_error = snap.is_error;
+        self.elapsed_ms = snap.elapsed_ms;
+        if snap.is_finished && self.finished_at.is_none() {
+            self.finished_at = Some(Utc::now());
+        }
+    }
+
+    pub fn status_label_ko(&self) -> &'static str {
+        if self.is_error {
+            "실패"
+        } else if self.is_finished {
+            "완료"
+        } else {
+            "실행 중"
+        }
+    }
+
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens
+            + self.output_tokens
+            + self.subagent_input_tokens
+            + self.subagent_output_tokens
+    }
 }
 
 /// Hook invoked on every stage transition or streaming progress update.
@@ -140,6 +241,10 @@ impl ProcessTracker {
         };
         tracker.emit();
         tracker
+    }
+
+    pub fn pipeline_id(&self) -> Uuid {
+        self.pipeline_id
     }
 
     pub fn start_stage(&mut self, idx: usize, detail: impl Into<Option<String>>) {
@@ -321,5 +426,42 @@ mod tests {
         assert!(last.is_finished);
         assert!(last.is_error);
         assert_eq!(last.stages[0].status, StageStatus::Failed);
+    }
+
+    #[test]
+    fn agent_task_run_tracks_snapshots_and_tokens() {
+        let events: Arc<Mutex<Vec<ProgressSnapshot>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_ref = events.clone();
+        let hook = Arc::new(FnProgressHook(move |snap| {
+            events_ref.lock().unwrap().push(snap);
+        }));
+
+        let mut tracker = ProcessTracker::new(
+            PipelineKind::StrategyAnalysis,
+            "일간 전략 분석",
+            &[("subagent", "서브에이전트"), ("claude", "Claude")],
+            hook,
+        );
+        let pid = tracker.pipeline_id();
+        let first = events.lock().unwrap().first().unwrap().clone();
+        let mut run = AgentTaskRun::from_snapshot(&first);
+        assert_eq!(run.id, pid);
+        assert_eq!(run.status_label_ko(), "실행 중");
+        assert!(run.finished_at.is_none());
+
+        tracker.start_stage(0, None);
+        tracker.complete_stage(0, None);
+        tracker.finish(Some("완료".to_string()));
+        let last = events.lock().unwrap().last().unwrap().clone();
+        run.apply_snapshot(&last);
+        run.input_tokens = 1200;
+        run.output_tokens = 350;
+        run.subagent_input_tokens = 200;
+        run.subagent_output_tokens = 80;
+
+        assert_eq!(run.status_label_ko(), "완료");
+        assert!(run.finished_at.is_some());
+        assert_eq!(run.percent, 100);
+        assert_eq!(run.total_tokens(), 1830);
     }
 }

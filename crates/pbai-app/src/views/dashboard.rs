@@ -382,9 +382,7 @@ fn render_overview_tab(
                 .size(ControlSize::Sm)
                 .on_click(move |_, _, cx| {
                     e_goto.update(cx, |app, cx| {
-                        app.active_page = ActivePage::Strategy;
-                        app.selected_horizon = StrategyHorizon::Daily;
-                        cx.notify();
+                        app.open_strategy_horizon(StrategyHorizon::Daily, cx);
                     });
                 }),
         )
@@ -395,7 +393,7 @@ fn render_overview_tab(
                 .loading(app.is_analyzing)
                 .on_click(move |_, _, cx| {
                     e_run.update(cx, |app, cx| {
-                        app.active_page = ActivePage::Strategy;
+                        app.navigate_to(ActivePage::Strategy, cx);
                         app.run_strategy_analysis(StrategyHorizon::Daily, cx);
                     });
                 }),
