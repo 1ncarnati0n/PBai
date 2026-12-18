@@ -1,23 +1,33 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use ely_gpui_component::finance::Candle;
 use pbai_core::OhlcBar;
 use pbai_toss::CandleDto;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
+/// One drawable daily bar: UTC epoch seconds and finite `f64` prices with `low <= open, close <= high`.
+///
+/// Framework-neutral stand-in for the GPUI-era `ely_gpui_component::finance::Candle`;
+/// the Rune chart layer reads this type.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Candle {
+    pub time: i64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+}
+
 /// Converts Toss `CandleDto` slices (which may arrive newest-first) into:
-/// 1) Strictly oldest-first deduplicated `ely_gpui_component::finance::Candle` values safe for `CandlestickChart::new`
+/// 1) Strictly oldest-first deduplicated [`Candle`] values safe to draw
 /// 2) Matching `pbai_core::OhlcBar` values for deterministic Rust technical indicator calculation.
-pub fn convert_to_ely_candles(dtos: &[CandleDto]) -> (Vec<Candle>, Vec<OhlcBar>) {
+pub fn convert_candles(dtos: &[CandleDto]) -> (Vec<Candle>, Vec<OhlcBar>) {
     let mut keyed: BTreeMap<i64, (Candle, OhlcBar)> = BTreeMap::new();
 
     for dto in dtos {
         let Some(secs) = parse_timestamp_secs(&dto.timestamp) else {
-            continue;
-        };
-        let Ok(ts) = jiff::Timestamp::from_second(secs) else {
             continue;
         };
 
@@ -38,7 +48,7 @@ pub fn convert_to_ely_candles(dtos: &[CandleDto]) -> (Vec<Candle>, Vec<OhlcBar>)
             .unwrap_or(0.0)
             .max(0.0);
 
-        let candle = Candle::new(ts, (open, high, low, close), volume);
+        let candle = Candle { time: secs, open, high, low, close, volume };
         let bar = OhlcBar {
             timestamp: dto.timestamp.clone(),
             open: dto.open_price,
@@ -113,7 +123,7 @@ mod tests {
             },
         ];
 
-        let (candles, bars) = convert_to_ely_candles(&dtos);
+        let (candles, bars) = convert_candles(&dtos);
         assert_eq!(candles.len(), 2);
         assert_eq!(bars.len(), 2);
         assert!(candles[0].time < candles[1].time);
