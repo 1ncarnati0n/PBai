@@ -8,10 +8,9 @@ license.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
-ely-gpui-component = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components" }
-gpui = { package = "gpui-pre", version = "=0.3.15" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit"] }
-jiff = "0.2"
+rune = { git = "https://github.com/anomalyco/rune", rev = "041364308d604c930b808da18d56c675ef403038" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "041364308d604c930b808da18d56c675ef403038", default-features = false, features = ["markdown", "chart"] }
+serde.workspace = true
 pbai-claude = { path = "../pbai-claude" }
 pbai-core = { path = "../pbai-core" }
 pbai-storage = { path = "../pbai-storage" }
