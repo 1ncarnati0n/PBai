@@ -42,6 +42,12 @@ pub struct ReportSummary {
     pub summary: String,
 }
 
+/// Most rows `latest_complete_snapshot` reads before giving up. `portfolio` and a non-dry-run
+/// `analyze` each store one snapshot, so at one run a day 500 rows is more than a year of
+/// consecutive partial snapshots; past that the comparison base is reported as absent instead of
+/// scanning the whole table.
+pub const COMPLETE_SNAPSHOT_SCAN_LIMIT: usize = 500;
+
 /// SQLite-backed repository for PBai.
 pub struct Storage {
     conn: Connection,
@@ -294,6 +300,7 @@ impl Storage {
 
     /// Fetches the most recent snapshot of `source` that can serve as a comparison base: every
     /// cash balance present and a fetched FX rate. A newer partial snapshot does not replace it.
+    /// Reads at most `COMPLETE_SNAPSHOT_SCAN_LIMIT` newest rows of that source.
     pub fn latest_complete_snapshot(
         &self,
         source: DataSource,
@@ -301,9 +308,13 @@ impl Storage {
         let mut stmt = self.conn.prepare(
             "SELECT payload_json FROM portfolio_snapshots
              WHERE json_extract(payload_json, '$.source') = ?1
-             ORDER BY captured_at DESC",
+             ORDER BY captured_at DESC
+             LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![source.as_str()], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map(
+            params![source.as_str(), COMPLETE_SNAPSHOT_SCAN_LIMIT as i64],
+            |r| r.get::<_, String>(0),
+        )?;
         for row in rows {
             let snap: PortfolioSnapshot = serde_json::from_str(&row?)?;
             if snap.is_complete() {
@@ -1912,5 +1923,26 @@ mod tests {
         let got = store.latest_backtest_for_prompt(DataSource::Live).unwrap().unwrap();
         assert_eq!(got.source, Some(DataSource::Live));
         assert_eq!(got.fx_source, pbai_core::FxSource::Fetched);
+    }
+
+    #[test]
+    fn latest_complete_snapshot_reads_at_most_the_scan_limit() {
+        let store = Storage::open_in_memory().unwrap();
+        // The only complete row sits just past the limit, behind partial rows.
+        let complete = snap_at(0, Some(DataSource::Live), complete_cash());
+        store.save_snapshot(&complete).unwrap();
+        for i in 1..=COMPLETE_SNAPSHOT_SCAN_LIMIT as i64 {
+            let partial = snap_at(i, Some(DataSource::Live), complete_cash()[..1].to_vec());
+            store.save_snapshot(&partial).unwrap();
+        }
+        assert!(store.latest_complete_snapshot(DataSource::Live).unwrap().is_none());
+
+        // One more complete row inside the window is found.
+        let newer = snap_at(10_000, Some(DataSource::Live), complete_cash());
+        store.save_snapshot(&newer).unwrap();
+        assert_eq!(
+            store.latest_complete_snapshot(DataSource::Live).unwrap().unwrap().id,
+            newer.id
+        );
     }
 }
