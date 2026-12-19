@@ -10,8 +10,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use pbai_core::{
-    classify_holding, AssetClassificationOverride, CashBalance, ConfigError, Currency, FxRate,
-    Holding, PortfolioSnapshot, TossConfig,
+    classify_holding, AssetClassificationOverride, CashBalance, ConfigError, Currency, DataSource,
+    FxRate, Holding, PortfolioSnapshot, TossConfig,
 };
 use reqwest::{Client, Method, StatusCode};
 use rust_decimal::{dec, Decimal};
@@ -354,7 +354,8 @@ impl TossDataProvider for LiveTossClient {
             fx,
             holdings,
             fetched_cash([(Currency::Krw, krw_cash), (Currency::Usd, usd_cash)]),
-        ))
+        )
+        .with_source(DataSource::Live))
     }
 
     async fn get_exchange_rate_usd_krw(&self) -> Result<FxRate, TossError> {
@@ -598,7 +599,8 @@ impl TossDataProvider for MockTossClient {
                 (Currency::Krw, self.mock_buying_power(Currency::Krw)),
                 (Currency::Usd, self.mock_buying_power(Currency::Usd)),
             ]),
-        ))
+        )
+        .with_source(DataSource::Mock))
     }
 
     async fn get_exchange_rate_usd_krw(&self) -> Result<FxRate, TossError> {
@@ -688,6 +690,7 @@ mod tests {
             .iter()
             .any(|h| h.track == Track::UsdDirectTrack && h.asset_class == AssetClass::UsEtf));
 
+        assert_eq!(snap.source, Some(DataSource::Mock));
         assert_eq!(snap.cash_for(Currency::Krw), Some(dec!(3500000)));
         assert_eq!(snap.cash_for(Currency::Usd), Some(dec!(2200.00)));
 

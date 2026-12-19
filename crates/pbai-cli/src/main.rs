@@ -12,7 +12,7 @@ use pbai_claude::{
 use pbai_core::{
     compute_analytics, compute_portfolio_quant, compute_technicals, run_backtest,
     simulate_rebalance, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AppConfig,
-    BacktestConfig, EffortLevel, OhlcBar, PipelineKind, PortfolioAnalytics, ProcessTracker,
+    BacktestConfig, DataSource, EffortLevel, OhlcBar, PipelineKind, PortfolioAnalytics, ProcessTracker,
     ProgressHook, ProgressSnapshot, RebalanceMode, RebalanceRequest, RebalanceSchedule,
     StrategyHorizon, StrategyReport, Track, WatchlistItem,
 };
@@ -472,6 +472,15 @@ async fn cmd_ip() -> Result<()> {
     Ok(())
 }
 
+/// Source whose history a command may compare against; MOCK and LIVE never mix.
+fn source_of(mock: bool) -> DataSource {
+    if mock {
+        DataSource::Mock
+    } else {
+        DataSource::Live
+    }
+}
+
 fn make_provider(cfg: &AppConfig, mock: bool) -> Result<Arc<dyn TossDataProvider>> {
     if mock {
         Ok(Arc::new(MockTossClient::new(cfg.toss.default_usd_krw_rate)))
@@ -513,7 +522,7 @@ async fn cmd_portfolio(cfg: &AppConfig, mock: bool) -> Result<()> {
     let store = Storage::open(&cfg.storage.db_path)?;
     let overrides = store.list_asset_overrides()?;
     let ips = store.get_ips_policy()?;
-    let prior = store.latest_snapshot()?;
+    let prior = store.latest_complete_snapshot(source_of(mock))?;
     tracker.complete_stage(0, None);
 
     tracker.start_stage(1, Some(if mock { "MOCK" } else { "LIVE" }.to_string()));
@@ -565,7 +574,7 @@ async fn cmd_analyze(
     let mut store = Storage::open(&cfg.storage.db_path)?;
     let overrides = store.list_asset_overrides()?;
     let ips = store.get_ips_policy()?;
-    let prior = store.latest_snapshot()?;
+    let prior = store.latest_complete_snapshot(source_of(mock))?;
 
     tracker.start_stage(0, Some(if mock { "MOCK" } else { "LIVE" }.to_string()));
     let provider = make_provider(cfg, mock)?;
@@ -1339,7 +1348,7 @@ async fn cmd_ask(cfg: &AppConfig, question: &str, mock: bool, dry_run: bool) -> 
     let ips = store.get_ips_policy()?;
     let provider = make_provider(cfg, mock)?;
     let snapshot = provider.fetch_portfolio_snapshot(&overrides).await?;
-    let prior = store.latest_snapshot()?;
+    let prior = store.latest_complete_snapshot(source_of(mock))?;
     let analytics = compute_analytics(&snapshot, &ips, prior.as_ref());
 
     let mut candles_map: BTreeMap<String, Vec<OhlcBar>> = BTreeMap::new();
@@ -1761,6 +1770,25 @@ mod tests {
         let (text, reloaded) = dashboard_after_reload(MockTossClient::default()).await;
         assert_eq!(reloaded.fx_source, pbai_core::FxSource::Fetched);
         assert!(!text.contains("추정"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn live_comparison_base_ignores_mock_rows() {
+        let store = Storage::open_in_memory().unwrap();
+        let mock = MockTossClient::default().fetch_portfolio_snapshot(&[]).await.unwrap();
+        store.save_snapshot(&mock).unwrap();
+        assert!(store
+            .latest_complete_snapshot(source_of(false))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .latest_complete_snapshot(source_of(true))
+                .unwrap()
+                .unwrap()
+                .id,
+            mock.id
+        );
     }
 
     #[tokio::test]

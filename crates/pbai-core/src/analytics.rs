@@ -5,7 +5,7 @@ use rust_decimal::{dec, Decimal};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    AssetClass, CashStatus, Currency, FxExposure, FxSource, Holding, IpsPolicy, PortfolioSnapshot,
+    AssetClass, CashStatus, Currency, DataSource, FxExposure, FxSource, Holding, IpsPolicy, PortfolioSnapshot,
     Track, CASH_CURRENCIES,
 };
 
@@ -102,6 +102,8 @@ pub struct PeriodChange {
 /// The same notices are printed by the CLI and placed in the AI prompt, so both apply one rule.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataQuality {
+    /// Provider of the analysed snapshot (`None` for rows stored before sources were recorded).
+    pub source: Option<DataSource>,
     /// Currencies whose cash lookup failed.
     pub missing_cash: Vec<Currency>,
     /// Currencies with more than one cash entry, treated as missing.
@@ -129,6 +131,7 @@ impl DataQuality {
         }
         let totals_complete = missing_cash.is_empty() && duplicate_cash.is_empty();
         Self {
+            source: snapshot.source,
             missing_cash,
             duplicate_cash,
             totals_complete,

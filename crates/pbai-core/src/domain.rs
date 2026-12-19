@@ -184,6 +184,32 @@ impl CashStatus {
     }
 }
 
+/// Which provider produced a snapshot. Set by the provider itself, never inferred from the
+/// account number or sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataSource {
+    Live,
+    Mock,
+}
+
+impl DataSource {
+    /// The value stored in `payload_json` (`$.source`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DataSource::Live => "live",
+            DataSource::Mock => "mock",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DataSource::Live => "LIVE",
+            DataSource::Mock => "MOCK",
+        }
+    }
+}
+
 /// Where a USD/KRW rate came from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -244,6 +270,10 @@ pub struct PortfolioSnapshot {
     pub captured_at: DateTime<Utc>,
     pub account_seq: i64,
     pub account_no_masked: String,
+    /// Provider that produced the snapshot. Rows stored before this field existed read as `None`
+    /// and are returned by neither LIVE nor MOCK lookups.
+    #[serde(default)]
+    pub source: Option<DataSource>,
     pub fx_usd_krw: Decimal,
     /// Always written for new rows; rows stored before it existed read as `Unknown`.
     #[serde(default)]
@@ -270,11 +300,18 @@ impl PortfolioSnapshot {
             captured_at,
             account_seq,
             account_no_masked,
+            source: None,
             fx_usd_krw: fx.value,
             fx_source: fx.source,
             holdings,
             cash,
         }
+    }
+
+    /// Stamps the provider that produced this snapshot.
+    pub fn with_source(mut self, source: DataSource) -> Self {
+        self.source = Some(source);
+        self
     }
 
     pub fn cash_status(&self, currency: Currency) -> CashStatus {
