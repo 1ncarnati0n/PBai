@@ -198,6 +198,18 @@ cargo test --workspace
 
 ---
 
+## 브랜치 흐름
+`main`에 바로 올리지 않고 `rev`를 staging으로 거칩니다.
+
+```
+작업 브랜치(예: rune/advisor) ──PR──▶ rev ──확인 후 PR──▶ main
+```
+1. 작업은 `rev`에서 딴 브랜치에서 합니다.
+2. 끝나면 `rev`로 PR을 열고, `rev`에서 빌드 · 테스트(`cargo test --workspace`)와 앱 실행을 확인합니다.
+3. `rev`가 괜찮으면 `rev → main` PR로 올립니다. `main`에는 `rev`를 거친 것만 들어갑니다.
+
+---
+
 ## 향후 로드맵
 - [ ] 토스증권 Open API WebSocket(`wss://openapi-ws.tossinvest.com/ws/v1`) 실시간 체결가 UI 반영
 - [ ] 캔들 API(`GET /api/v1/candles`) 연동 종목별 차트 시각화
