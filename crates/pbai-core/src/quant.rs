@@ -451,6 +451,12 @@ pub fn compute_portfolio_quant(
                 .to_string(),
         );
     }
+    if analytics.data_quality.fx_estimated {
+        warnings.push(format!(
+            "USD/KRW 환율이 {}입니다: 원화 VaR/CVaR 금액과 달러 종목 비중은 추정 값입니다.",
+            analytics.data_quality.fx_source.label_ko()
+        ));
+    }
     if let Some((a, b, c)) = &correlation.highest_pair {
         if *c >= dec!(0.85) {
             warnings.push(format!(
@@ -642,5 +648,17 @@ mod tests {
         assert_eq!(report.aligned_days, 0);
         assert_eq!(report.annualized_volatility_pct, Decimal::ZERO);
         assert!(!report.warnings.is_empty());
+    }
+
+    #[test]
+    fn estimated_fx_adds_a_quant_warning() {
+        let mut analytics = two_asset_analytics();
+        let empty = BTreeMap::new();
+        let fetched = compute_portfolio_quant(&analytics, &empty, dec!(3.5));
+        assert!(!fetched.warnings.iter().any(|w| w.contains("추정 값")));
+        analytics.data_quality.fx_source = crate::domain::FxSource::ConfigFallback;
+        analytics.data_quality.fx_estimated = true;
+        let report = compute_portfolio_quant(&analytics, &empty, dec!(3.5));
+        assert!(report.warnings.iter().any(|w| w.contains("추정 값")));
     }
 }

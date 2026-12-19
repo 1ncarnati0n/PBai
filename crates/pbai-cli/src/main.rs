@@ -1263,6 +1263,14 @@ async fn cmd_backtest(
     let provider = make_provider(cfg, mock)?;
     let snapshot = provider.fetch_portfolio_snapshot(&overrides).await?;
     let analytics = compute_analytics(&snapshot, &ips, None);
+    // Target weights come from KRW-converted holdings, so only an estimated rate affects them;
+    // missing cash does not change the relative weights (run_backtest renormalises).
+    if analytics.data_quality.fx_estimated {
+        eprintln!(
+            "! 자료 품질: USD/KRW 환율이 {}입니다. 백테스트 목표 비중(달러 종목)은 추정 환율 기준입니다.",
+            analytics.data_quality.fx_source.label_ko()
+        );
+    }
 
     let mut candles_map: BTreeMap<String, Vec<OhlcBar>> = BTreeMap::new();
     let mut weights: BTreeMap<String, Decimal> = BTreeMap::new();
