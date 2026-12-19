@@ -47,9 +47,10 @@ pub fn render_dashboard(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEl
         )
     } else {
         format!(
-            "USD {} · 환율 1달러 = {}원",
+            "USD {} · 환율 1달러 = {}원{}",
             fmt_usd(a.total_usd_equivalent),
-            a.fx_usd_krw
+            a.fx_usd_krw,
+            fx_estimate_note(a)
         )
     };
 
@@ -180,6 +181,13 @@ pub fn render_dashboard(app: &PbaiApp, cx: &mut Context<PbaiApp>) -> impl IntoEl
         );
     if let Some(g) = &a.contribution_guidance {
         signal_bar = signal_bar.child(Badge::new(g.fx_regime.clone()).tone(Tone::Info));
+    }
+    if !a.data_quality.fx_source.is_fetched() {
+        signal_bar = signal_bar.child(
+            Badge::new(format!("환율 추정: {}", a.data_quality.fx_source.label_ko()))
+                .tone(Tone::Warning)
+                .dot(),
+        );
     }
     if !a.data_quality.totals_complete {
         signal_bar = signal_bar.child(
@@ -897,6 +905,15 @@ fn render_pnl_waterfall_card(a: &PortfolioAnalytics, colors: &Palette) -> impl I
                 .action(Badge::new("단위: 만원").tone(Tone::Neutral)),
         )
         .child(body)
+}
+
+/// " [추정: …]" after a USD/KRW figure that did not come from a fetched rate, as the CLI prints it.
+fn fx_estimate_note(a: &PortfolioAnalytics) -> String {
+    if a.data_quality.fx_source.is_fetched() {
+        String::new()
+    } else {
+        format!(" [추정: {}]", a.data_quality.fx_source.label_ko())
+    }
 }
 
 /// Total value of a snapshot, or `None` when a cash balance is missing (a partial sum would read

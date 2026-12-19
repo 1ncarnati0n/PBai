@@ -475,7 +475,14 @@ fn render_rebalance_tab(
     let controls_card = Card::new()
         .header(
             CardHeader::new("Cash-First 리밸런싱 시뮬레이터 (조회·모의전용)")
-                .description("신규 적립 현금과 환율 레짐 틸트를 반영해 최소 괴리 매수안을 산출합니다")
+                .description(if plan.fx_source.is_fetched() {
+                    "신규 적립 현금과 환율 레짐 틸트를 반영해 최소 괴리 매수안을 산출합니다".to_string()
+                } else {
+                    format!(
+                        "달러 종목 수량은 추정 환율 기준입니다 [추정: {}]",
+                        plan.fx_source.label_ko()
+                    )
+                })
                 .action(
                     Button::new("rebalance-save-plan", "플랜 저장")
                         .primary()
@@ -1049,11 +1056,16 @@ fn render_backtest_tearsheet(bt: &BacktestResult, colors: &Palette) -> impl Into
         .header(
             CardHeader::new("백테스트 자산 곡선 · 낙폭")
                 .description(format!(
-                    "{} ~ {} ({}거래일) · {}",
+                    "{} ~ {} ({}거래일) · {}{}",
                     bt.start_date,
                     bt.end_date,
                     bt.trading_days,
-                    bt.schedule.label_ko()
+                    bt.schedule.label_ko(),
+                    if bt.fx_source.is_fetched() {
+                        String::new()
+                    } else {
+                        format!(" · 목표 비중 추정 환율 [추정: {}]", bt.fx_source.label_ko())
+                    }
                 ))
                 .action(Badge::new(format!("{}% CAGR", bt.cagr_pct)).tone(Tone::Info)),
         )

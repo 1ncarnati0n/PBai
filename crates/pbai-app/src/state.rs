@@ -337,6 +337,9 @@ pub enum TrackFilter {
 /// The app reads and stores snapshots by the same LIVE/MOCK value the core records on them.
 pub use pbai_core::DataSource;
 
+/// Rows read to collect the 60 most recent snapshots of one source out of a mixed table.
+const SNAPSHOT_HISTORY_SCAN: usize = 240;
+
 struct ChannelProgressHook(async_channel::Sender<ProgressSnapshot>);
 
 impl ProgressHook for ChannelProgressHook {
@@ -700,6 +703,41 @@ impl PbaiApp {
         app
     }
 
+    /// Loads the latest snapshot, its analytics and the history of the current LIVE/MOCK source
+    /// only, so a MOCK row never fills the LIVE screen (or the other way round).
+    fn reload_snapshots(&mut self, store: &Storage) {
+        let source = self.data_source;
+        self.latest_snapshot = None;
+        self.analytics = None;
+        if let Ok(Some(snap)) = store.latest_snapshot(source) {
+            let prior = store.snapshot_before(source, snap.captured_at).ok().flatten();
+            self.analytics = Some(compute_analytics(&snap, &self.ips, prior.as_ref()));
+            self.latest_snapshot = Some(snap);
+        }
+        self.snapshot_history = store
+            .list_snapshots(SNAPSHOT_HISTORY_SCAN)
+            .map(|snaps| {
+                snaps
+                    .into_iter()
+                    .filter(|s| s.source == Some(source))
+                    .take(60)
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    /// Re-reads the snapshots of the current source after LIVE/MOCK changes.
+    fn reload_snapshots_for_source(&mut self) {
+        if let Ok(store) = Storage::open(&self.config.storage.db_path) {
+            self.reload_snapshots(&store);
+        } else {
+            self.latest_snapshot = None;
+            self.analytics = None;
+            self.snapshot_history.clear();
+        }
+        self.recompute_core_engines();
+    }
+
     pub fn load_from_storage(&mut self) {
         match Storage::open(&self.config.storage.db_path) {
             Ok(store) => {
@@ -718,17 +756,7 @@ impl PbaiApp {
                 if let Ok(ov) = store.list_asset_overrides() {
                     self.overrides = ov;
                 }
-                if let Ok(Some(snap)) = store.latest_snapshot(self.data_source) {
-                    let prior = store
-                        .snapshot_before(self.data_source, snap.captured_at)
-                        .ok()
-                        .flatten();
-                    self.analytics = Some(compute_analytics(&snap, &self.ips, prior.as_ref()));
-                    self.latest_snapshot = Some(snap);
-                }
-                if let Ok(snaps) = store.list_snapshots(60) {
-                    self.snapshot_history = snaps;
-                }
+                self.reload_snapshots(&store);
                 self.reports_by_horizon.clear();
                 for h in [
                     StrategyHorizon::Daily,
@@ -1624,6 +1652,7 @@ impl PbaiApp {
         self.candles_cache.clear();
         self.loading_symbols.clear();
         self.is_loading_candles = false;
+        self.reload_snapshots_for_source();
         let label = match self.data_source {
             DataSource::Live => "실계좌(LIVE) 모드로 전환되었습니다.",
             DataSource::Mock => "시뮬레이션(MOCK) 모드로 전환되었습니다.",
@@ -1646,6 +1675,7 @@ impl PbaiApp {
                 }
                 if self.config.toss.is_configured() && self.data_source == DataSource::Mock {
                     self.data_source = DataSource::Live;
+                    self.reload_snapshots_for_source();
                 }
                 self.set_status(false, ".env 설정을 다시 불러왔습니다.", cx);
             }
@@ -1820,6 +1850,14 @@ impl PbaiApp {
                         let _ = this.update(cx, |app, cx| {
                             app.is_fetching = false;
                             match res {
+                                // Saved either way; shown only if the source was not switched meanwhile.
+                                Ok((snap, _)) if snap.source != Some(app.data_source) => {
+                                    app.set_status(
+                                        false,
+                                        "다른 모드에서 시작한 조회가 끝나 저장만 했습니다.",
+                                        cx,
+                                    );
+                                }
                                 Ok((snap, analytics)) => {
                                     app.latest_snapshot = Some(snap.clone());
                                     app.snapshot_history.insert(0, snap);
