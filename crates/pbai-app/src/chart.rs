@@ -6,6 +6,14 @@ use pbai_toss::CandleDto;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
+/// Smallest and largest UTC epoch seconds a candle may carry. These are the bounds of
+/// `jiff::Timestamp` (MIN = -009999-01-02T01:59:59Z, MAX = 9999-12-30T22:00:00Z), which the GPUI
+/// version used via `Timestamp::from_second` to drop out-of-range times. Kept as constants so
+/// the app needs no jiff dependency; values were checked by calendar arithmetic, not against the
+/// jiff source.
+pub const MIN_CANDLE_SECS: i64 = -377_705_023_201;
+pub const MAX_CANDLE_SECS: i64 = 253_402_207_200;
+
 /// One drawable daily bar: UTC epoch seconds and finite `f64` prices with `low <= open, close <= high`.
 ///
 /// Framework-neutral stand-in for the GPUI-era `ely_gpui_component::finance::Candle`;
@@ -30,6 +38,10 @@ pub fn convert_candles(dtos: &[CandleDto]) -> (Vec<Candle>, Vec<OhlcBar>) {
         let Some(secs) = parse_timestamp_secs(&dto.timestamp) else {
             continue;
         };
+
+        if !secs_in_range(secs) {
+            continue;
+        }
 
         let Some(open) = dto.open_price.to_f64().filter(|v| v.is_finite()) else {
             continue;
@@ -68,6 +80,10 @@ pub fn convert_candles(dtos: &[CandleDto]) -> (Vec<Candle>, Vec<OhlcBar>) {
         bars.push(b);
     }
     (candles, bars)
+}
+
+fn secs_in_range(secs: i64) -> bool {
+    (MIN_CANDLE_SECS..=MAX_CANDLE_SECS).contains(&secs)
 }
 
 fn parse_timestamp_secs(raw: &str) -> Option<i64> {
@@ -129,5 +145,36 @@ mod tests {
         assert!(candles[0].time < candles[1].time);
         assert!(candles[1].high >= candles[1].open.max(candles[1].close));
         assert!(candles[1].low <= candles[1].open.min(candles[1].close));
+    }
+
+    fn dto_at(timestamp: &str) -> CandleDto {
+        CandleDto {
+            timestamp: timestamp.to_string(),
+            open_price: dec!(1),
+            high_price: dec!(1),
+            low_price: dec!(1),
+            close_price: dec!(1),
+            volume: None,
+            currency: None,
+        }
+    }
+
+    #[test]
+    fn drops_timestamps_outside_jiff_range_and_keeps_values_just_inside() {
+        // The string parser only yields years 0000..=9999, so the lower bound is reachable
+        // only through the helper; the upper bound is reachable end to end.
+        assert!(secs_in_range(MIN_CANDLE_SECS));
+        assert!(!secs_in_range(MIN_CANDLE_SECS - 1));
+        assert!(secs_in_range(MAX_CANDLE_SECS));
+        assert!(!secs_in_range(MAX_CANDLE_SECS + 1));
+        assert!(!secs_in_range(i64::MIN) && !secs_in_range(i64::MAX));
+
+        // MAX is 9999-12-30T22:00:00Z; one second later is dropped, and so is the last day of 9999.
+        let (out, _) = convert_candles(&[
+            dto_at("9999-12-30T22:00:00Z"),
+            dto_at("9999-12-30T22:00:01Z"),
+            dto_at("9999-12-31T00:00:00Z"),
+        ]);
+        assert_eq!(out.iter().map(|c| c.time).collect::<Vec<_>>(), vec![MAX_CANDLE_SECS]);
     }
 }
