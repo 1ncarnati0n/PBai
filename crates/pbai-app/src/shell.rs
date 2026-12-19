@@ -158,7 +158,7 @@ fn status_bar(s: &Shell, t: &tok::Theme) -> El {
         .fill(source_color.alpha(0.18))
         .child(text(s.source.badge()).font(type_::LABEL).color(source_color).a11y_hidden())
         .child(text(format!("· {}", s.source.account())).font(type_::LABEL).color(t.text).a11y_hidden());
-    let freshness = text("마지막 정상 조회 없음 · 누락 항목 없음")
+    let freshness = text("마지막 정상 조회 없음 · 누락 항목 미확인")
         .key("freshness")
         .font(type_::LABEL)
         .color(t.text_secondary);
