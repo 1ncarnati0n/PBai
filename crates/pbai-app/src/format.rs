@@ -32,6 +32,17 @@ pub fn fmt_pct(d: Decimal) -> String {
     format!("{:.2}%", d.round_dp(2))
 }
 
+/// Text shown in place of a figure that was not fetched. Never render it as 0.
+pub const UNKNOWN: &str = "확인 불가";
+
+pub fn fmt_opt_krw(d: Option<Decimal>) -> String {
+    d.map(fmt_krw).unwrap_or_else(|| UNKNOWN.to_string())
+}
+
+pub fn fmt_opt_pct(d: Option<Decimal>) -> String {
+    d.map(fmt_pct).unwrap_or_else(|| UNKNOWN.to_string())
+}
+
 pub fn fmt_signed_pct(d: Decimal) -> String {
     let r = d.round_dp(2);
     if r > Decimal::ZERO {
