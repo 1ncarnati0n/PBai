@@ -8,11 +8,13 @@ use rune::{Chord, Color, Cx, El, KeyEvent, Tx, col, el, row, text};
 use crate::shortcuts;
 
 /// Where the account data comes from. The app starts on MOCK and never reads `.env` or calls
-/// Toss or Claude on its own; switching to LIVE comes with the account connection step.
+/// Toss or Claude on its own. `Live` is only drawn, never entered: nothing constructs it until a
+/// real fetch succeeds (the account connection step), so every run shows MOCK today.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DataSource {
     #[default]
     Mock,
+    #[allow(dead_code)]
     Live,
 }
 
