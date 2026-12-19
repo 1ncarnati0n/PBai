@@ -224,7 +224,15 @@ impl Storage {
     /// The summary columns are NOT NULL and read by nothing in this codebase. When a cash balance
     /// is missing they hold a partial sum without it; `payload_json` keeps the cash entry absent,
     /// so reloading the snapshot still reports the cash as missing.
+    ///
+    /// A snapshot without a recorded source (LIVE/MOCK) is rejected: it would be returned by
+    /// neither source's lookups and so could never serve as a comparison base.
     pub fn save_snapshot(&self, snapshot: &PortfolioSnapshot) -> Result<(), StorageError> {
+        if snapshot.source.is_none() {
+            return Err(StorageError::Rejected(
+                "출처(LIVE/MOCK)가 기록되지 않은 스냅샷은 저장하지 않습니다".to_string(),
+            ));
+        }
         let fx = snapshot.fx_usd_krw;
         let mut track_a_krw = snapshot.cash_for(Currency::Krw).unwrap_or(Decimal::ZERO);
         let mut track_b_krw = snapshot.cash_for(Currency::Usd).unwrap_or(Decimal::ZERO) * fx;
@@ -1268,7 +1276,8 @@ mod tests {
                     buying_power: Decimal::ZERO,
                 },
             ],
-        );
+        )
+        .with_source(DataSource::Live);
         store.save_snapshot(&snap).expect("save snapshot");
         let loaded_snap = store.list_snapshots(1).expect("load latest").remove(0);
         assert_eq!(loaded_snap.id, snap.id);
@@ -1554,6 +1563,32 @@ mod tests {
             Vec::new(),
             cash,
         )
+        .with_source(DataSource::Live)
+    }
+
+    /// Writes a snapshot row the way an older build did, bypassing the source check.
+    fn insert_raw_snapshot(store: &Storage, captured_at: &str, payload: &serde_json::Value) {
+        store
+            .conn
+            .execute(
+                "INSERT INTO portfolio_snapshots
+                 (id, captured_at, fx_usd_krw, total_krw, track_a_krw, track_b_krw, payload_json)
+                 VALUES (?1, ?2, '1410', '0', '0', '0', ?3)",
+                params![payload["id"].as_str().unwrap(), captured_at, payload.to_string()],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn snapshot_without_source_is_rejected() {
+        let store = Storage::open_in_memory().unwrap();
+        let mut snap = snapshot_with_cash(complete_cash());
+        snap.source = None;
+        assert!(matches!(
+            store.save_snapshot(&snap),
+            Err(StorageError::Rejected(_))
+        ));
+        assert!(store.list_snapshots(5).unwrap().is_empty());
     }
 
     fn stored_payload(store: &Storage, id: Uuid) -> serde_json::Value {
@@ -1691,11 +1726,13 @@ mod tests {
         let store = Storage::open_in_memory().unwrap();
         let live = snap_at(1, Some(DataSource::Live), complete_cash());
         let mock = snap_at(2, Some(DataSource::Mock), complete_cash());
-        // Newest row overall, stored before sources were recorded.
+        // Newest row overall, stored before sources were recorded ("source": null).
         let legacy = snap_at(3, None, complete_cash());
-        for s in [&live, &mock, &legacy] {
+        for s in [&live, &mock] {
             store.save_snapshot(s).unwrap();
         }
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        insert_raw_snapshot(&store, "2026-12-19T00:03:00+00:00", &legacy_json);
         assert!(stored_payload(&store, legacy.id)["source"].is_null());
 
         assert_eq!(store.latest_snapshot(DataSource::Live).unwrap().unwrap().id, live.id);
@@ -1706,7 +1743,7 @@ mod tests {
         );
 
         let only_legacy = Storage::open_in_memory().unwrap();
-        only_legacy.save_snapshot(&legacy).unwrap();
+        insert_raw_snapshot(&only_legacy, "2026-12-19T00:03:00+00:00", &legacy_json);
         assert!(only_legacy.latest_snapshot(DataSource::Live).unwrap().is_none());
         assert!(only_legacy.latest_snapshot(DataSource::Mock).unwrap().is_none());
         assert!(only_legacy.latest_complete_snapshot(DataSource::Live).unwrap().is_none());
@@ -1714,15 +1751,7 @@ mod tests {
         // A row whose JSON predates the field entirely (no "source" key).
         let mut raw = serde_json::to_value(snap_at(4, None, complete_cash())).unwrap();
         raw.as_object_mut().unwrap().remove("source");
-        only_legacy
-            .conn
-            .execute(
-                "INSERT INTO portfolio_snapshots
-                 (id, captured_at, fx_usd_krw, total_krw, track_a_krw, track_b_krw, payload_json)
-                 VALUES (?1, '2026-12-19T00:04:00+00:00', '1410', '0', '0', '0', ?2)",
-                params![raw["id"].as_str().unwrap(), raw.to_string()],
-            )
-            .unwrap();
+        insert_raw_snapshot(&only_legacy, "2026-12-19T00:04:00+00:00", &raw);
         assert!(only_legacy.latest_snapshot(DataSource::Live).unwrap().is_none());
     }
 
