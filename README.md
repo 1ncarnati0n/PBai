@@ -216,6 +216,13 @@ cargo test --workspace
 ---
 
 ## 향후 로드맵
+
+[모의 시안 열기](docs/pbai-preview.html) · [③ 사용자 경험](docs/user-flows.md) · [④ 화면 비교](docs/ui-review.md)
+
+[PBai 제품 설계 로드맵](docs/product-roadmap.md)에서 개인 자산관리, 투자 리서치, 전문 AI 협업을 연결하는 설계 순서와 첫 검증 과제를 확인할 수 있습니다.
+
+기존 기능 후보의 진행 상태와 우선순위는 설계 2단계에서 다시 점검합니다.
+
 - [ ] 토스증권 Open API WebSocket(`wss://openapi-ws.tossinvest.com/ws/v1`) 실시간 체결가 UI 반영
 - [ ] 캔들 API(`GET /api/v1/candles`) 연동 종목별 차트 시각화
 - [ ] 추후 별도 분리 모듈 형태의 승인형 자동매매 실행 에이전트 연동
