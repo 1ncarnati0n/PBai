@@ -138,13 +138,41 @@ fn pct(part: Decimal, total: Decimal) -> Decimal {
     }
 }
 
+/// Why a rebalancing plan was not produced. A cash-use plan needs every cash balance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebalanceWithheld {
+    pub reason: String,
+}
+
+impl std::fmt::Display for RebalanceWithheld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "리밸런싱 보류: {}", self.reason)
+    }
+}
+
 /// Simulates a Cash-First 2-Track rebalancing plan respecting `min_total_cash_pct` floor
 /// and `max_single_holding_pct` single-position cap.
+///
+/// Returns `Err` instead of a plan when a cash balance is missing, because every cash-use figure
+/// (deployable excess cash, floors, post-trade cash) would otherwise treat it as zero.
 pub fn simulate_rebalance(
     analytics: &PortfolioAnalytics,
     ips: &IpsPolicy,
     req: &RebalanceRequest,
-) -> RebalancePlan {
+) -> Result<RebalancePlan, RebalanceWithheld> {
+    if let Some(reason) = analytics.data_quality.withheld_reason() {
+        return Err(RebalanceWithheld { reason });
+    }
+    let (Some(total_cash_krw), Some(cash_a_before), Some(before_cash_pct)) = (
+        analytics.total_cash_krw,
+        analytics.track_a.cash_krw,
+        analytics.total_cash_pct,
+    ) else {
+        return Err(RebalanceWithheld {
+            reason: "현금 잔액 미확인".to_string(),
+        });
+    };
+
     let fx = if analytics.fx_usd_krw > Decimal::ZERO {
         analytics.fx_usd_krw
     } else {
@@ -155,12 +183,11 @@ pub fn simulate_rebalance(
 
     let before_track_a_pct = analytics.track_a.portfolio_weight_pct;
     let before_track_b_pct = analytics.track_b.portfolio_weight_pct;
-    let before_cash_pct = analytics.total_cash_pct;
     let drift_l1_before_pct =
         (analytics.track_a.drift_pct.abs() + analytics.track_b.drift_pct.abs()).round_dp(2);
 
     if v_post <= Decimal::ZERO || analytics.holdings.is_empty() {
-        return RebalancePlan {
+        return Ok(RebalancePlan {
             mode: req.mode,
             fx_usd_krw: fx,
             new_cash_krw,
@@ -182,12 +209,12 @@ pub fn simulate_rebalance(
             drift_l1_after_pct: drift_l1_before_pct,
             suggestions: Vec::new(),
             notes: vec!["시뮬레이션할 보유 종목 또는 자산 규모가 없습니다.".to_string()],
-        };
+        });
     }
 
     let min_cash_floor = (v_post * ips.min_total_cash_pct) / dec!(100);
     let excess_cash_deployed_krw = if req.use_excess_cash {
-        (analytics.total_cash_krw - min_cash_floor)
+        (total_cash_krw - min_cash_floor)
             .max(Decimal::ZERO)
             .round_dp(0)
     } else {
@@ -460,7 +487,6 @@ pub fn simulate_rebalance(
     }
 
     // Compute exact post-rebalance weights
-    let cash_a_before = analytics.track_a.cash_krw;
 
     let trim_a: Decimal = analytics
         .holdings
@@ -474,7 +500,7 @@ pub fn simulate_rebalance(
     let after_track_b_invested = track_b_post_trim + allocated_track_b_krw;
 
     // Total remaining cash = prior cash + incoming cash + trims - buys - fees
-    let total_cash_after = (analytics.total_cash_krw + new_cash_krw + total_trim_krw
+    let total_cash_after = (total_cash_krw + new_cash_krw + total_trim_krw
         - total_buy_krw
         - total_fee_krw)
         .max(Decimal::ZERO);
@@ -499,7 +525,7 @@ pub fn simulate_rebalance(
         notes.push("예산 또는 종목 단가 제약으로 실행 가능한 매수/매도 제안이 생성되지 않았습니다.".to_string());
     }
 
-    RebalancePlan {
+    Ok(RebalancePlan {
         mode: req.mode,
         fx_usd_krw: fx,
         new_cash_krw,
@@ -521,7 +547,7 @@ pub fn simulate_rebalance(
         drift_l1_after_pct,
         suggestions,
         notes,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -533,13 +559,36 @@ mod tests {
     use uuid::Uuid;
 
     fn sample_analytics(krw_val: i64, usd_val: i64, cash_krw: i64) -> PortfolioAnalytics {
-        let snap = PortfolioSnapshot {
-            id: Uuid::new_v4(),
-            captured_at: Utc::now(),
-            account_seq: 1,
-            account_no_masked: "123***789".to_string(),
-            fx_usd_krw: dec!(1400),
-            holdings: vec![
+        sample_analytics_with_cash(
+            krw_val,
+            usd_val,
+            vec![
+                CashBalance {
+                    currency: Currency::Krw,
+                    buying_power: Decimal::from(cash_krw),
+                },
+                // The original fixture had no USD entry, which used to read as 0; keep that a
+                // real, known zero.
+                CashBalance {
+                    currency: Currency::Usd,
+                    buying_power: Decimal::ZERO,
+                },
+            ],
+        )
+    }
+
+    fn sample_analytics_with_cash(
+        krw_val: i64,
+        usd_val: i64,
+        cash: Vec<CashBalance>,
+    ) -> PortfolioAnalytics {
+        let snap = PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "123***789".to_string(),
+            dec!(1400),
+            vec![
                 Holding {
                     symbol: "005930".to_string(),
                     name: "삼성전자".to_string(),
@@ -571,11 +620,8 @@ mod tests {
                     profit_loss_rate: Decimal::ZERO,
                 },
             ],
-            cash: vec![CashBalance {
-                currency: Currency::Krw,
-                buying_power: Decimal::from(cash_krw),
-            }],
-        };
+            cash,
+        );
         compute_analytics(&snap, &IpsPolicy::default(), None)
     }
 
@@ -599,7 +645,8 @@ mod tests {
                 mode: RebalanceMode::CashOnly,
                 ..RebalanceRequest::default()
             },
-        );
+        )
+        .expect("plan");
 
         assert_eq!(plan.total_trim_krw, Decimal::ZERO);
         assert!(plan.suggestions.iter().all(|s| s.side == RebalanceSide::Buy));
@@ -624,7 +671,8 @@ mod tests {
                 mode: RebalanceMode::CashFirstWithTrim,
                 ..RebalanceRequest::default()
             },
-        );
+        )
+        .expect("plan");
 
         assert!(plan.total_trim_krw > Decimal::ZERO);
         assert!(plan.suggestions.iter().any(|s| s.side == RebalanceSide::Trim && s.symbol == "005930"));
@@ -648,8 +696,31 @@ mod tests {
                 mode: RebalanceMode::CashOnly,
                 ..RebalanceRequest::default()
             },
-        );
+        )
+        .expect("plan");
         assert!(plan.excess_cash_deployed_krw > Decimal::ZERO);
         assert!(plan.after_cash_pct >= dec!(9.5));
+    }
+
+    #[test]
+    fn missing_cash_withholds_the_cash_use_plan() {
+        let analytics = sample_analytics_with_cash(
+            5_600_000,
+            2000,
+            vec![CashBalance {
+                currency: Currency::Krw,
+                buying_power: dec!(2_000_000),
+            }],
+        );
+        let withheld = simulate_rebalance(
+            &analytics,
+            &IpsPolicy::default(),
+            &RebalanceRequest {
+                use_excess_cash: true,
+                ..RebalanceRequest::default()
+            },
+        )
+        .expect_err("plan must be withheld");
+        assert!(withheld.reason.contains("USD 현금 빠짐"));
     }
 }

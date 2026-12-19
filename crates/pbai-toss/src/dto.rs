@@ -160,7 +160,8 @@ impl HoldingItemDto {
 pub struct BuyingPowerDto {
     #[serde(default)]
     pub currency: Option<String>,
-    #[serde(default, deserialize_with = "de_decimal")]
+    /// Required: a response without it is a lookup failure, not a zero balance.
+    #[serde(deserialize_with = "de_decimal")]
     pub cash_buying_power: Decimal,
 }
 
@@ -283,6 +284,18 @@ mod tests {
     use rust_decimal::dec;
 
     use super::*;
+
+    // Adapted from the Mac experiment patch (flow.patch, 2026-12-18).
+    #[test]
+    fn missing_cash_field_is_an_error_not_zero() {
+        assert!(serde_json::from_str::<BuyingPowerDto>("{}").is_err());
+        assert_eq!(
+            serde_json::from_str::<BuyingPowerDto>(r#"{"cashBuyingPower":"0"}"#)
+                .unwrap()
+                .cash_buying_power,
+            Decimal::ZERO
+        );
+    }
 
     #[test]
     fn parses_official_toss_holdings_overview_schema() {

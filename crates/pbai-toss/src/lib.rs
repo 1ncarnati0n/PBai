@@ -232,28 +232,61 @@ impl LiveTossClient {
             .ok_or(TossError::NoAccountFound)
     }
 
-    async fn fetch_buying_power(&self, account_seq: i64, currency: &str) -> Decimal {
-        match self
+    /// Fetched cash buying power, or `None` when the lookup failed (never a substitute zero).
+    async fn fetch_buying_power(&self, account_seq: i64, currency: Currency) -> Option<Decimal> {
+        let code = currency.to_string();
+        let response = self
             .get_json_with_retry(
                 "/api/v1/buying-power",
                 Some(account_seq),
-                &[("currency", currency)],
+                &[("currency", code.as_str())],
             )
-            .await
-        {
-            Ok(val) => match serde_json::from_value::<ApiEnvelope<BuyingPowerDto>>(val) {
-                Ok(env) => env.result.cash_buying_power,
-                Err(e) => {
-                    warn!("buying-power({currency}) 파싱 실패, 0으로 대체: {e}");
-                    Decimal::ZERO
-                }
-            },
-            Err(e) => {
-                warn!("buying-power({currency}) 조회 실패, 0으로 대체: {e}");
-                Decimal::ZERO
-            }
+            .await;
+        buying_power_from_response(response, currency)
+    }
+}
+
+/// Turns one `/api/v1/buying-power` response into the fetched amount, or `None` when the call
+/// failed, the body could not be parsed, `cashBuyingPower` was absent, or the response was for
+/// another currency. A real zero balance comes back as `Some(0)`.
+pub fn buying_power_from_response(
+    response: Result<serde_json::Value, TossError>,
+    currency: Currency,
+) -> Option<Decimal> {
+    let val = match response {
+        Ok(val) => val,
+        Err(e) => {
+            warn!("buying-power({currency}) 조회 실패, 빠짐으로 둡니다: {e}");
+            return None;
+        }
+    };
+    let dto = match serde_json::from_value::<ApiEnvelope<BuyingPowerDto>>(val) {
+        Ok(env) => env.result,
+        Err(e) => {
+            warn!("buying-power({currency}) 파싱 실패, 빠짐으로 둡니다: {e}");
+            return None;
+        }
+    };
+    if let Some(reported) = dto.currency.as_deref() {
+        if !reported.trim().eq_ignore_ascii_case(&currency.to_string()) {
+            warn!("buying-power({currency}) 응답 통화 불일치({reported}), 빠짐으로 둡니다");
+            return None;
         }
     }
+    Some(dto.cash_buying_power)
+}
+
+/// Cash entries for the currencies whose lookup succeeded; failed ones are left out (missing).
+fn fetched_cash(results: [(Currency, Option<Decimal>); 2]) -> Vec<CashBalance> {
+    results
+        .into_iter()
+        .filter_map(|(currency, value)| {
+            value.map(|buying_power| CashBalance {
+                currency,
+                buying_power,
+            })
+        })
+        .collect()
 }
 
 #[async_trait]
@@ -277,8 +310,8 @@ impl TossDataProvider for LiveTossClient {
         let holdings_env: ApiEnvelope<HoldingsResponse> = serde_json::from_value(holdings_val)
             .map_err(|e| TossError::Parse(format!("holdings: {e}")))?;
 
-        let krw_cash = self.fetch_buying_power(account.account_seq, "KRW").await;
-        let usd_cash = self.fetch_buying_power(account.account_seq, "USD").await;
+        let krw_cash = self.fetch_buying_power(account.account_seq, Currency::Krw).await;
+        let usd_cash = self.fetch_buying_power(account.account_seq, Currency::Usd).await;
         let fx_usd_krw = self.get_exchange_rate_usd_krw().await?;
 
         let holdings = holdings_env
@@ -288,24 +321,15 @@ impl TossDataProvider for LiveTossClient {
             .map(|item| map_holding_dto(item, overrides))
             .collect();
 
-        Ok(PortfolioSnapshot {
-            id: Uuid::new_v4(),
-            captured_at: Utc::now(),
-            account_seq: account.account_seq,
-            account_no_masked: mask_account_no(&account.account_no),
+        Ok(PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            account.account_seq,
+            mask_account_no(&account.account_no),
             fx_usd_krw,
             holdings,
-            cash: vec![
-                CashBalance {
-                    currency: Currency::Krw,
-                    buying_power: krw_cash,
-                },
-                CashBalance {
-                    currency: Currency::Usd,
-                    buying_power: usd_cash,
-                },
-            ],
-        })
+            fetched_cash([(Currency::Krw, krw_cash), (Currency::Usd, usd_cash)]),
+        ))
     }
 
     async fn get_exchange_rate_usd_krw(&self) -> Result<Decimal, TossError> {
@@ -400,13 +424,65 @@ fn mask_account_no(raw: &str) -> String {
 }
 
 /// Deterministic offline mock provider simulating a realistic 2-Track portfolio.
+///
+/// Cash goes through the same response handling as the live client, so the failure options
+/// below exercise the real missing-value path without any network call.
 pub struct MockTossClient {
     fx_usd_krw: Decimal,
+    krw_cash: MockCash,
+    usd_cash: MockCash,
+}
+
+/// Simulated `/api/v1/buying-power` outcome for one currency.
+#[derive(Debug, Clone, Copy)]
+enum MockCash {
+    Amount(Decimal),
+    LookupFails,
 }
 
 impl MockTossClient {
     pub fn new(fx_usd_krw: Decimal) -> Self {
-        Self { fx_usd_krw }
+        Self {
+            fx_usd_krw,
+            krw_cash: MockCash::Amount(dec!(3500000)),
+            usd_cash: MockCash::Amount(dec!(2200.00)),
+        }
+    }
+
+    /// Simulates a failed buying-power lookup for `currency`.
+    pub fn with_cash_lookup_failure(mut self, currency: Currency) -> Self {
+        *self.cash_slot(currency) = MockCash::LookupFails;
+        self
+    }
+
+    /// Simulates a successful buying-power lookup returning `amount` (use 0 for a real zero).
+    pub fn with_cash(mut self, currency: Currency, amount: Decimal) -> Self {
+        *self.cash_slot(currency) = MockCash::Amount(amount);
+        self
+    }
+
+    fn cash_slot(&mut self, currency: Currency) -> &mut MockCash {
+        match currency {
+            Currency::Krw => &mut self.krw_cash,
+            Currency::Usd => &mut self.usd_cash,
+        }
+    }
+
+    fn mock_buying_power(&self, currency: Currency) -> Option<Decimal> {
+        let slot = match currency {
+            Currency::Krw => self.krw_cash,
+            Currency::Usd => self.usd_cash,
+        };
+        let response = match slot {
+            MockCash::Amount(amount) => Ok(serde_json::json!({
+                "result": { "currency": currency.to_string(), "cashBuyingPower": amount.to_string() }
+            })),
+            MockCash::LookupFails => Err(TossError::Api {
+                status: 500,
+                body: "mock buying-power failure".to_string(),
+            }),
+        };
+        buying_power_from_response(response, currency)
     }
 }
 
@@ -476,24 +552,18 @@ impl TossDataProvider for MockTossClient {
             .map(|item| map_holding_dto(item, overrides))
             .collect();
 
-        Ok(PortfolioSnapshot {
-            id: Uuid::new_v4(),
-            captured_at: Utc::now(),
-            account_seq: 1,
-            account_no_masked: "1234***8901".to_string(),
-            fx_usd_krw: self.fx_usd_krw,
+        Ok(PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "1234***8901".to_string(),
+            self.fx_usd_krw,
             holdings,
-            cash: vec![
-                CashBalance {
-                    currency: Currency::Krw,
-                    buying_power: dec!(3500000),
-                },
-                CashBalance {
-                    currency: Currency::Usd,
-                    buying_power: dec!(2200.00),
-                },
-            ],
-        })
+            fetched_cash([
+                (Currency::Krw, self.mock_buying_power(Currency::Krw)),
+                (Currency::Usd, self.mock_buying_power(Currency::Usd)),
+            ]),
+        ))
     }
 
     async fn get_exchange_rate_usd_krw(&self) -> Result<Decimal, TossError> {
@@ -583,11 +653,89 @@ mod tests {
             .iter()
             .any(|h| h.track == Track::UsdDirectTrack && h.asset_class == AssetClass::UsEtf));
 
+        assert_eq!(snap.cash_for(Currency::Krw), Some(dec!(3500000)));
+        assert_eq!(snap.cash_for(Currency::Usd), Some(dec!(2200.00)));
+
         let candles = client.get_candles("005930", 60).await.expect("mock candles");
         assert_eq!(candles.len(), 60);
         for c in &candles {
             assert!(c.high_price >= c.open_price.max(c.close_price));
             assert!(c.low_price <= c.open_price.min(c.close_price));
         }
+    }
+
+    fn buying_power_json(body: &str) -> Result<serde_json::Value, TossError> {
+        Ok(serde_json::from_str(body).unwrap())
+    }
+
+    #[test]
+    fn buying_power_response_keeps_real_zero_and_marks_failures_missing() {
+        assert_eq!(
+            buying_power_from_response(
+                buying_power_json(r#"{"result":{"currency":"USD","cashBuyingPower":"0"}}"#),
+                Currency::Usd
+            ),
+            Some(Decimal::ZERO)
+        );
+        assert_eq!(
+            buying_power_from_response(
+                buying_power_json(r#"{"result":{"cashBuyingPower":"1250.5"}}"#),
+                Currency::Usd
+            ),
+            Some(dec!(1250.5))
+        );
+        // Network/API failure.
+        assert_eq!(
+            buying_power_from_response(
+                Err(TossError::Api {
+                    status: 500,
+                    body: "boom".to_string()
+                }),
+                Currency::Krw
+            ),
+            None
+        );
+        // Field absent: used to become 0 through `serde(default)`.
+        assert_eq!(
+            buying_power_from_response(buying_power_json(r#"{"result":{}}"#), Currency::Krw),
+            None
+        );
+        // Unparseable amount.
+        assert_eq!(
+            buying_power_from_response(
+                buying_power_json(r#"{"result":{"cashBuyingPower":"n/a"}}"#),
+                Currency::Krw
+            ),
+            None
+        );
+        // Response for another currency (rejection adapted from flow.patch).
+        assert_eq!(
+            buying_power_from_response(
+                buying_power_json(r#"{"result":{"currency":"KRW","cashBuyingPower":"5000"}}"#),
+                Currency::Usd
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn failed_lookups_are_left_out_of_the_snapshot_cash() {
+        let cash = fetched_cash([(Currency::Krw, Some(Decimal::ZERO)), (Currency::Usd, None)]);
+        assert_eq!(cash.len(), 1);
+        assert_eq!(cash[0].currency, Currency::Krw);
+        assert_eq!(cash[0].buying_power, Decimal::ZERO);
+    }
+
+    #[tokio::test]
+    async fn mock_cash_failure_and_real_zero_follow_the_live_path() {
+        let snap = MockTossClient::default()
+            .with_cash_lookup_failure(Currency::Usd)
+            .with_cash(Currency::Krw, Decimal::ZERO)
+            .fetch_portfolio_snapshot(&[])
+            .await
+            .unwrap();
+        assert_eq!(snap.cash_status(Currency::Usd), pbai_core::CashStatus::Missing);
+        assert_eq!(snap.cash_for(Currency::Krw), Some(Decimal::ZERO));
+        assert!(!snap.cash_complete());
     }
 }

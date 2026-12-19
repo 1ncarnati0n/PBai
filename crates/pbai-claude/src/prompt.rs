@@ -1,5 +1,5 @@
 use pbai_core::{
-    BacktestResult, IpsPolicy, PortfolioAnalytics, PortfolioQuantReport, RebalancePlan,
+    BacktestResult, DataQuality, IpsPolicy, PortfolioAnalytics, PortfolioQuantReport, RebalancePlan,
     StrategyHorizon, StrategyReport,
 };
 
@@ -57,9 +57,35 @@ JSON 스키마:
     .to_string()
 }
 
+/// Data-quality block shared by every prompt that carries `PortfolioAnalytics`.
+///
+/// Uses the same notices as the CLI dashboard (`DataQuality::notices`), so the AI and the terminal
+/// apply one rule. Returns `None` when nothing is missing or estimated.
+pub fn data_quality_section(quality: &DataQuality) -> Option<String> {
+    let notices = quality.notices();
+    if notices.is_empty() {
+        return None;
+    }
+    let mut s = String::from("## 자료 품질 (반드시 지킬 것)\n");
+    for n in &notices {
+        s.push_str(&format!("- {n}\n"));
+    }
+    if !quality.cash_complete() {
+        s.push_str(
+            "- 빠진 현금(JSON의 null)을 0으로 보거나 추정하지 마십시오. 그 금액을 인용하거나 그 현금을 쓰는 매수·환전 제안을 하지 마십시오.\n\
+             - totals_complete가 false이므로 총액·비중·환노출은 빠진 현금을 뺀 불완전 값이라고 밝히십시오.\n",
+        );
+    }
+    Some(s)
+}
+
 /// Builds the user prompt containing upper-horizon reports, IPS, quantitative JSON, and horizon instructions.
 pub fn build_user_prompt(ctx: &AnalysisContext) -> String {
     let mut sections = Vec::new();
+
+    if let Some(dq) = data_quality_section(&ctx.analytics.data_quality) {
+        sections.push(dq);
+    }
 
     sections.push(format!(
         "## 요청 전략 주기\n- 대상 주기: {} ({})\n- 기준 시각(UTC): {}",
@@ -214,6 +240,11 @@ pub fn build_advisor_system_prompt(
         s.push_str(&ips_json);
     }
 
+    if let Some(dq) = analytics.and_then(|a| data_quality_section(&a.data_quality)) {
+        s.push_str("\n\n");
+        s.push_str(&dq);
+    }
+
     if let Some(a) = analytics {
         if let Ok(json) = serde_json::to_string_pretty(a) {
             s.push_str("\n\n[최신 정량 포트폴리오 스냅샷]\n");
@@ -306,13 +337,13 @@ mod tests {
 
     #[test]
     fn injects_upper_horizons_and_analytics_into_daily_prompt() {
-        let snap = PortfolioSnapshot {
-            id: Uuid::new_v4(),
-            captured_at: Utc::now(),
-            account_seq: 1,
-            account_no_masked: "1234***8901".to_string(),
-            fx_usd_krw: dec!(1410),
-            holdings: vec![Holding {
+        let snap = PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "1234***8901".to_string(),
+            dec!(1410),
+            vec![Holding {
                 symbol: "360750".to_string(),
                 name: "TIGER 미국S&P500".to_string(),
                 currency: Currency::Krw,
@@ -327,11 +358,17 @@ mod tests {
                 profit_loss: dec!(200000),
                 profit_loss_rate: dec!(11.11),
             }],
-            cash: vec![CashBalance {
-                currency: Currency::Krw,
-                buying_power: dec!(500000),
-            }],
-        };
+            vec![
+                CashBalance {
+                    currency: Currency::Krw,
+                    buying_power: dec!(500000),
+                },
+                CashBalance {
+                    currency: Currency::Usd,
+                    buying_power: dec!(0),
+                },
+            ],
+        );
         let ips = IpsPolicy::default();
         let analytics = compute_analytics(&snap, &ips, None);
         let quarterly = StrategyReport {
@@ -374,13 +411,13 @@ mod tests {
 
     #[test]
     fn injects_quant_and_rebalance_into_prompts() {
-        let snap = PortfolioSnapshot {
-            id: Uuid::new_v4(),
-            captured_at: Utc::now(),
-            account_seq: 1,
-            account_no_masked: "1234***8901".to_string(),
-            fx_usd_krw: dec!(1400),
-            holdings: vec![Holding {
+        let snap = PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "1234***8901".to_string(),
+            dec!(1400),
+            vec![Holding {
                 symbol: "360750".to_string(),
                 name: "TIGER 미국S&P500".to_string(),
                 currency: Currency::Krw,
@@ -395,11 +432,17 @@ mod tests {
                 profit_loss: dec!(200000),
                 profit_loss_rate: dec!(11.11),
             }],
-            cash: vec![CashBalance {
-                currency: Currency::Krw,
-                buying_power: dec!(500000),
-            }],
-        };
+            vec![
+                CashBalance {
+                    currency: Currency::Krw,
+                    buying_power: dec!(500000),
+                },
+                CashBalance {
+                    currency: Currency::Usd,
+                    buying_power: dec!(0),
+                },
+            ],
+        );
         let ips = IpsPolicy::default();
         let analytics = compute_analytics(&snap, &ips, None);
         let quant = pbai_core::compute_portfolio_quant(
@@ -414,7 +457,8 @@ mod tests {
                 new_cash_krw: dec!(1_000_000),
                 ..Default::default()
             },
-        );
+        )
+        .expect("complete snapshot yields a plan");
 
         let ctx = AnalysisContext {
             horizon: StrategyHorizon::Monthly,
@@ -443,5 +487,48 @@ mod tests {
         );
         assert!(advisor_prompt.contains("Rust Quant Engine"));
         assert!(advisor_prompt.contains("Rust Rebalance Engine"));
+    }
+
+    #[test]
+    fn missing_cash_reaches_every_prompt_as_null_with_the_same_notice() {
+        let snap = PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "1234***8901".to_string(),
+            dec!(1400),
+            Vec::new(),
+            vec![CashBalance {
+                currency: Currency::Krw,
+                buying_power: dec!(500000),
+            }],
+        );
+        let ips = IpsPolicy::default();
+        let analytics = compute_analytics(&snap, &ips, None);
+
+        let json = serde_json::to_value(&analytics).unwrap();
+        assert!(json["total_cash_krw"].is_null());
+        assert!(json["track_b"]["cash_krw"].is_null());
+        assert_eq!(json["data_quality"]["totals_complete"], false);
+
+        let notice = "USD 매수 가능 금액 조회 실패: 빠짐";
+        let ctx = AnalysisContext {
+            horizon: StrategyHorizon::Daily,
+            analytics: analytics.clone(),
+            ips: ips.clone(),
+            upper_reports: Vec::new(),
+            latest_same_horizon_report: None,
+            quant_report: None,
+            rebalance_plan: None,
+            subagent_brief: None,
+            user_note: None,
+        };
+        assert!(build_user_prompt(&ctx).contains(notice));
+        let advisor = build_advisor_system_prompt(Some(&analytics), &ips, None, None, &[], None);
+        assert!(advisor.contains(notice));
+        assert!(advisor.contains("0으로 보거나 추정하지 마십시오"));
+        let (_, sub_user) =
+            crate::build_preanalysis_prompts(&analytics, &ips, StrategyHorizon::Daily, None, None);
+        assert!(sub_user.contains(notice));
     }
 }

@@ -445,6 +445,12 @@ pub fn compute_portfolio_quant(
 
     // 5. Deterministic Korean risk warnings
     let mut warnings = Vec::new();
+    if !analytics.data_quality.totals_complete {
+        warnings.push(
+            "현금 빠짐으로 총자산이 불완전합니다: 원화 VaR/CVaR 금액은 불완전 값입니다 (비율 지표는 보유 종목 수익률만 사용)."
+                .to_string(),
+        );
+    }
     if let Some((a, b, c)) = &correlation.highest_pair {
         if *c >= dec!(0.85) {
             warnings.push(format!(
@@ -515,13 +521,13 @@ mod tests {
     }
 
     fn two_asset_analytics() -> PortfolioAnalytics {
-        let snap = PortfolioSnapshot {
-            id: Uuid::new_v4(),
-            captured_at: Utc::now(),
-            account_seq: 1,
-            account_no_masked: "111***222".to_string(),
-            fx_usd_krw: dec!(1400),
-            holdings: vec![
+        let snap = PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "111***222".to_string(),
+            dec!(1400),
+            vec![
                 Holding {
                     symbol: "AAA".to_string(),
                     name: "Asset A".to_string(),
@@ -553,11 +559,17 @@ mod tests {
                     profit_loss_rate: Decimal::ZERO,
                 },
             ],
-            cash: vec![CashBalance {
-                currency: Currency::Krw,
-                buying_power: dec!(500000),
-            }],
-        };
+            vec![
+                CashBalance {
+                    currency: Currency::Krw,
+                    buying_power: dec!(500000),
+                },
+                CashBalance {
+                    currency: Currency::Usd,
+                    buying_power: Decimal::ZERO,
+                },
+            ],
+        );
         compute_analytics(&snap, &IpsPolicy::default(), None)
     }
 

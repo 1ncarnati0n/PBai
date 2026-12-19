@@ -13,7 +13,8 @@ pub mod technicals;
 
 pub use analytics::{
     compute_analytics, AssetClassMetric, ContributionGuidance, CurrencyExposureBreakdown,
-    GeographyExposureBreakdown, HoldingMetric, PeriodChange, PortfolioAnalytics, TrackAnalytics,
+    DataQuality, GeographyExposureBreakdown, HoldingMetric, PeriodChange, PortfolioAnalytics,
+    TrackAnalytics,
 };
 pub use backtest::{
     run_backtest, BacktestConfig, BacktestResult, EquityPoint, RebalanceSchedule,
@@ -25,11 +26,11 @@ pub use config::{
 pub use domain::{
     infer_provider_for_model, is_allowed_subagent_model, ActionKind, ActionPriority,
     ActionStatus, AgentPreset, AgentProfile, AgentRole, AgentRoutingPolicy, AssetClass,
-    AssetClassificationOverride, CashBalance, ChatMessage, ClaudeModelInfo, Currency, EffortLevel,
-    FxExposure, Holding, InlineActionProposal, InvestmentMemory, IpsPolicy, LlmProvider,
-    MarketColorMode, MemoryCategory, PortfolioSnapshot, SidePanelMode, SidePanelScope,
-    StrategyAction, StrategyHorizon, StrategyReport, ThemePreference, Track, UiDensity,
-    UiPreferences, WatchlistItem,
+    AssetClassificationOverride, CashBalance, CashStatus, ChatMessage, ClaudeModelInfo, Currency,
+    EffortLevel, FxExposure, Holding, InlineActionProposal, InvestmentMemory, IpsPolicy,
+    LlmProvider, MarketColorMode, MemoryCategory, PortfolioSnapshot, SidePanelMode,
+    SidePanelScope, StrategyAction, StrategyHorizon, StrategyReport, ThemePreference, Track,
+    UiDensity, UiPreferences, WatchlistItem, CASH_CURRENCIES,
 };
 pub use progress::{
     AgentTaskRun, FnProgressHook, NoopProgressHook, PipelineKind, PipelineStage, ProcessTracker,
@@ -40,6 +41,6 @@ pub use quant::{
 };
 pub use rebalance::{
     simulate_rebalance, RebalanceMode, RebalanceOrderSuggestion, RebalancePlan, RebalanceRequest,
-    RebalanceSide,
+    RebalanceSide, RebalanceWithheld,
 };
 pub use technicals::{compute_technicals, OhlcBar, TechnicalSummary};

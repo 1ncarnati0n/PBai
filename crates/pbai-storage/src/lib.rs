@@ -218,10 +218,14 @@ impl Storage {
     }
 
     /// Saves a `PortfolioSnapshot` along with precomputed total/track KRW summary columns.
+    ///
+    /// The summary columns are NOT NULL and read by nothing in this codebase. When a cash balance
+    /// is missing they hold a partial sum without it; `payload_json` keeps the cash entry absent,
+    /// so reloading the snapshot still reports the cash as missing.
     pub fn save_snapshot(&self, snapshot: &PortfolioSnapshot) -> Result<(), StorageError> {
         let fx = snapshot.fx_usd_krw;
-        let mut track_a_krw = snapshot.cash_for(Currency::Krw);
-        let mut track_b_krw = snapshot.cash_for(Currency::Usd) * fx;
+        let mut track_a_krw = snapshot.cash_for(Currency::Krw).unwrap_or(Decimal::ZERO);
+        let mut track_b_krw = snapshot.cash_for(Currency::Usd).unwrap_or(Decimal::ZERO) * fx;
 
         for h in &snapshot.holdings {
             let val_krw = match h.currency {
@@ -1158,13 +1162,13 @@ mod tests {
         );
 
         // Snapshot
-        let snap = PortfolioSnapshot {
-            id: Uuid::new_v4(),
-            captured_at: Utc::now(),
-            account_seq: 1,
-            account_no_masked: "1234***8901".to_string(),
-            fx_usd_krw: Decimal::from(1410),
-            holdings: vec![Holding {
+        let snap = PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "1234***8901".to_string(),
+            Decimal::from(1410),
+            vec![Holding {
                 symbol: "005930".to_string(),
                 name: "삼성전자".to_string(),
                 currency: Currency::Krw,
@@ -1179,11 +1183,17 @@ mod tests {
                 profit_loss: Decimal::from(50000),
                 profit_loss_rate: Decimal::from(7),
             }],
-            cash: vec![CashBalance {
-                currency: Currency::Krw,
-                buying_power: Decimal::from(1000000),
-            }],
-        };
+            vec![
+                CashBalance {
+                    currency: Currency::Krw,
+                    buying_power: Decimal::from(1000000),
+                },
+                CashBalance {
+                    currency: Currency::Usd,
+                    buying_power: Decimal::ZERO,
+                },
+            ],
+        );
         store.save_snapshot(&snap).expect("save snapshot");
         let loaded_snap = store.latest_snapshot().expect("load latest").unwrap();
         assert_eq!(loaded_snap.id, snap.id);
@@ -1347,7 +1357,8 @@ mod tests {
                 new_cash_krw: Decimal::from(1_000_000),
                 ..Default::default()
             },
-        );
+        )
+        .expect("complete snapshot yields a plan");
         let plan_id = store.save_rebalance_plan(&plan).unwrap();
         let plans = store.list_rebalance_plans(5).unwrap();
         assert_eq!(plans.len(), 1);
@@ -1475,5 +1486,51 @@ mod tests {
         assert_eq!(loaded_threads[0].1.len(), 1);
         store.delete_advisor_thread("page:dashboard").unwrap();
         assert!(store.load_all_advisor_threads().unwrap().is_empty());
+    }
+
+    fn snapshot_with_cash(cash: Vec<CashBalance>) -> PortfolioSnapshot {
+        PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "1234***8901".to_string(),
+            Decimal::from(1410),
+            Vec::new(),
+            cash,
+        )
+    }
+
+    fn stored_payload(store: &Storage, id: Uuid) -> serde_json::Value {
+        let json: String = store
+            .conn
+            .query_row(
+                "SELECT payload_json FROM portfolio_snapshots WHERE id = ?1",
+                params![id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn missing_cash_survives_save_and_reload_while_real_zero_stays_zero() {
+        let store = Storage::open_in_memory().unwrap();
+        let snap = snapshot_with_cash(vec![CashBalance {
+            currency: Currency::Krw,
+            buying_power: Decimal::ZERO,
+        }]);
+        store.save_snapshot(&snap).unwrap();
+
+        let loaded = store.list_snapshots(1).unwrap().remove(0);
+        assert_eq!(loaded.cash_status(Currency::Usd), pbai_core::CashStatus::Missing);
+        assert_eq!(loaded.cash_for(Currency::Usd), None);
+        assert_eq!(loaded.cash_for(Currency::Krw), Some(Decimal::ZERO));
+
+        // Stored shape older builds can read: the missing entry is absent, never null.
+        let payload = stored_payload(&store, snap.id);
+        let cash = payload["cash"].as_array().unwrap();
+        assert_eq!(cash.len(), 1);
+        assert_eq!(cash[0]["currency"], "KRW");
+        assert!(!payload.to_string().contains("null"));
     }
 }
