@@ -1305,8 +1305,11 @@ async fn cmd_backtest(
         risk_free_rate_pct: dec!(3.5),
     };
 
+    // Provenance travels with the result so a stored run is never mistaken for another source's
+    // or for one built on a fetched rate.
     let selected = run_backtest(&base_cfg, &candles_map)
-        .ok_or_else(|| anyhow!("공통 거래일이 부족하여 백테스트를 실행할 수 없습니다"))?;
+        .ok_or_else(|| anyhow!("공통 거래일이 부족하여 백테스트를 실행할 수 없습니다"))?
+        .with_provenance(source_of(mock), analytics.data_quality.fx_source);
     let baseline = run_backtest(
         &BacktestConfig {
             schedule: RebalanceSchedule::BuyAndHold,
@@ -1344,8 +1347,13 @@ async fn cmd_backtest(
     }
 
     if save {
-        let id = store.save_backtest_run(&selected)?;
-        println!("\n저장 완료: backtest_runs id={}", &id.to_string()[..8]);
+        match selected.save_blocker() {
+            None => {
+                let id = store.save_backtest_run(&selected)?;
+                println!("\n저장 완료: backtest_runs id={}", &id.to_string()[..8]);
+            }
+            Some(reason) => println!("\n저장하지 않음: {reason}"),
+        }
     }
     Ok(())
 }
@@ -1390,7 +1398,8 @@ async fn cmd_ask(cfg: &AppConfig, question: &str, mock: bool, dry_run: bool) -> 
             active_reports.push(rep);
         }
     }
-    let latest_bt = store.list_backtest_runs(1)?.into_iter().next().map(|(_, _, r)| r);
+    // Only a run of this source on a fetched rate; older runs without a source are "이전 기록".
+    let latest_bt = store.latest_backtest_for_prompt(source_of(mock))?;
 
     let system_prompt = build_advisor_system_prompt(
         Some(&analytics),
@@ -1778,6 +1787,58 @@ mod tests {
         let (text, reloaded) = dashboard_after_reload(MockTossClient::default()).await;
         assert_eq!(reloaded.fx_source, pbai_core::FxSource::Fetched);
         assert!(!text.contains("추정"), "{text}");
+    }
+
+    /// Runs the same steps as `cmd_backtest` on the mock provider (no network).
+    async fn mock_backtest(client: MockTossClient) -> pbai_core::BacktestResult {
+        let snapshot = client.fetch_portfolio_snapshot(&[]).await.unwrap();
+        let analytics = compute_analytics(&snapshot, &IpsPolicy::default(), None);
+        let provider: Arc<dyn TossDataProvider> = Arc::new(client);
+        let mut candles = BTreeMap::new();
+        let mut weights = BTreeMap::new();
+        for h in analytics.holdings.iter().take(2) {
+            candles.insert(
+                h.symbol.clone(),
+                fetch_symbol_bars(&provider, &h.symbol, 60).await.unwrap(),
+            );
+            weights.insert(h.symbol.clone(), h.portfolio_weight_pct);
+        }
+        run_backtest(
+            &BacktestConfig {
+                initial_capital_krw: dec!(10_000_000),
+                monthly_contribution_krw: Decimal::ZERO,
+                target_weights_pct: weights,
+                schedule: RebalanceSchedule::Monthly,
+                fee_bps: dec!(10),
+                risk_free_rate_pct: dec!(3.5),
+            },
+            &candles,
+        )
+        .unwrap()
+        .with_provenance(source_of(true), analytics.data_quality.fx_source)
+    }
+
+    #[tokio::test]
+    async fn backtest_on_fallback_fx_is_not_saved_and_only_matching_runs_reach_the_prompt() {
+        let store = Storage::open_in_memory().unwrap();
+        let estimated = mock_backtest(MockTossClient::default().with_fx_lookup_failure()).await;
+        assert!(estimated.save_blocker().is_some());
+        assert!(store.save_backtest_run(&estimated).is_err());
+
+        let fetched = mock_backtest(MockTossClient::default()).await;
+        assert!(fetched.save_blocker().is_none());
+        store.save_backtest_run(&fetched).unwrap();
+
+        let ips = IpsPolicy::default();
+        let marker = "[최근 저장된 백테스트";
+        let for_mock = store.latest_backtest_for_prompt(source_of(true)).unwrap();
+        let prompt = build_advisor_system_prompt(None, &ips, None, None, &[], for_mock.as_ref());
+        assert!(prompt.contains(marker));
+
+        let for_live = store.latest_backtest_for_prompt(source_of(false)).unwrap();
+        assert!(for_live.is_none(), "a MOCK run must not reach a LIVE prompt");
+        let prompt = build_advisor_system_prompt(None, &ips, None, None, &[], for_live.as_ref());
+        assert!(!prompt.contains(marker));
     }
 
     #[tokio::test]

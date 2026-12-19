@@ -890,7 +890,13 @@ impl Storage {
     }
 
     /// Persists a completed backtest run and returns its generated UUID.
+    ///
+    /// Only runs with a recorded provider and a fetched FX rate are stored, so a stored run can
+    /// never be reopened later as if it were confirmed.
     pub fn save_backtest_run(&self, result: &BacktestResult) -> Result<Uuid, StorageError> {
+        if let Some(reason) = result.save_blocker() {
+            return Err(StorageError::Rejected(reason));
+        }
         let id = Uuid::new_v4();
         let now = Utc::now().to_rfc3339();
         let payload_json = serde_json::to_string(result)?;
@@ -913,7 +919,33 @@ impl Storage {
         Ok(id)
     }
 
-    /// Lists recent persisted backtest runs (`limit` newest first).
+    /// The newest stored backtest run of `source`, returned only when it may go into an AI prompt
+    /// for that source (`BacktestResult::usable_as_input_for`). Runs without a recorded source are
+    /// never returned. The source lives only inside `payload_json`; no column is added.
+    pub fn latest_backtest_for_prompt(
+        &self,
+        source: DataSource,
+    ) -> Result<Option<BacktestResult>, StorageError> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM backtest_runs
+                 WHERE json_extract(payload_json, '$.source') = ?1
+                 ORDER BY created_at DESC LIMIT 1",
+                params![source.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            Some(json) => {
+                let run: BacktestResult = serde_json::from_str(&json)?;
+                Ok(run.usable_as_input_for(source).then_some(run))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Lists recent persisted backtest runs (`limit` newest first), across all sources.
     pub fn list_backtest_runs(
         &self,
         limit: usize,
@@ -1408,26 +1440,7 @@ mod tests {
         assert_eq!(plans[0].0, plan_id);
         assert_eq!(plans[0].2.new_cash_krw, Decimal::from(1_000_000));
 
-        let bt = BacktestResult {
-            schedule: pbai_core::RebalanceSchedule::Monthly,
-            start_date: "2026-01-01".to_string(),
-            end_date: "2026-06-01".to_string(),
-            trading_days: 100,
-            initial_capital_krw: Decimal::from(10_000_000),
-            total_contributed_krw: Decimal::from(10_000_000),
-            final_equity_krw: Decimal::from(10_850_000),
-            total_return_pct: Decimal::from(85) / Decimal::from(10),
-            cagr_pct: Decimal::from(22),
-            annualized_volatility_pct: Decimal::from(14),
-            sharpe_ratio: Decimal::from(13) / Decimal::from(10),
-            sortino_ratio: Decimal::from(18) / Decimal::from(10),
-            calmar_ratio: Decimal::from(21) / Decimal::from(10),
-            max_drawdown_pct: Decimal::from(-7),
-            rebalance_count: 4,
-            total_fees_krw: Decimal::from(4500),
-            turnover_pct: Decimal::from(18),
-            equity_curve: Vec::new(),
-        };
+        let bt = sample_backtest(Some(DataSource::Live), pbai_core::FxSource::Fetched);
         let bt_id = store.save_backtest_run(&bt).unwrap();
         let runs = store.list_backtest_runs(5).unwrap();
         assert_eq!(runs.len(), 1);
@@ -1754,5 +1767,121 @@ mod tests {
             .snapshot_before(DataSource::Mock, mock.captured_at)
             .unwrap()
             .is_none());
+    }
+
+    fn sample_backtest(
+        source: Option<DataSource>,
+        fx_source: pbai_core::FxSource,
+    ) -> BacktestResult {
+        BacktestResult {
+                schedule: pbai_core::RebalanceSchedule::Monthly,
+                start_date: "2026-01-01".to_string(),
+                end_date: "2026-06-01".to_string(),
+                trading_days: 100,
+                initial_capital_krw: Decimal::from(10_000_000),
+                total_contributed_krw: Decimal::from(10_000_000),
+                final_equity_krw: Decimal::from(10_850_000),
+                total_return_pct: Decimal::from(85) / Decimal::from(10),
+                cagr_pct: Decimal::from(22),
+                annualized_volatility_pct: Decimal::from(14),
+                sharpe_ratio: Decimal::from(13) / Decimal::from(10),
+                sortino_ratio: Decimal::from(18) / Decimal::from(10),
+                calmar_ratio: Decimal::from(21) / Decimal::from(10),
+                max_drawdown_pct: Decimal::from(-7),
+                rebalance_count: 4,
+                total_fees_krw: Decimal::from(4500),
+                turnover_pct: Decimal::from(18),
+                equity_curve: Vec::new(),
+            source,
+            fx_source,
+        }
+    }
+
+    fn insert_raw_backtest(store: &Storage, created_at: &str, run: serde_json::Value) {
+        store
+            .conn
+            .execute(
+                "INSERT INTO backtest_runs
+                 (id, created_at, schedule_label, start_date, end_date, cagr_pct, sharpe_ratio, max_drawdown_pct, payload_json)
+                 VALUES (?1, ?2, 'x', 'a', 'b', '0', '0', '0', ?3)",
+                params![Uuid::new_v4().to_string(), created_at, run.to_string()],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn backtest_without_source_or_with_estimated_fx_is_not_saved() {
+        let store = Storage::open_in_memory().unwrap();
+        for (source, fx) in [
+            (Some(DataSource::Live), pbai_core::FxSource::ConfigFallback),
+            (Some(DataSource::Live), pbai_core::FxSource::Unknown),
+            (None, pbai_core::FxSource::Fetched),
+        ] {
+            assert!(matches!(
+                store.save_backtest_run(&sample_backtest(source, fx)),
+                Err(StorageError::Rejected(_))
+            ));
+        }
+        assert!(store.list_backtest_runs(5).unwrap().is_empty());
+
+        store
+            .save_backtest_run(&sample_backtest(
+                Some(DataSource::Mock),
+                pbai_core::FxSource::Fetched,
+            ))
+            .unwrap();
+        let payload: String = store
+            .conn
+            .query_row("SELECT payload_json FROM backtest_runs", [], |r| r.get(0))
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(payload["source"], "mock");
+        assert_eq!(payload["fx_source"], "fetched");
+    }
+
+    #[test]
+    fn prompt_backtest_matches_source_and_needs_a_fetched_rate() {
+        let store = Storage::open_in_memory().unwrap();
+        // Legacy run: neither field present.
+        let mut legacy =
+            serde_json::to_value(sample_backtest(None, pbai_core::FxSource::Fetched)).unwrap();
+        legacy.as_object_mut().unwrap().remove("source");
+        legacy.as_object_mut().unwrap().remove("fx_source");
+        let legacy_read: BacktestResult = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(legacy_read.source, None);
+        assert_eq!(legacy_read.fx_source, pbai_core::FxSource::Unknown);
+        insert_raw_backtest(&store, "2026-12-19T00:01:00+00:00", legacy);
+        assert!(store.latest_backtest_for_prompt(DataSource::Live).unwrap().is_none());
+        assert!(store.latest_backtest_for_prompt(DataSource::Mock).unwrap().is_none());
+
+        // A MOCK run never reaches a LIVE prompt.
+        let mock = serde_json::to_value(sample_backtest(
+            Some(DataSource::Mock),
+            pbai_core::FxSource::Fetched,
+        ))
+        .unwrap();
+        insert_raw_backtest(&store, "2026-12-19T00:02:00+00:00", mock);
+        assert!(store.latest_backtest_for_prompt(DataSource::Live).unwrap().is_none());
+        assert!(store.latest_backtest_for_prompt(DataSource::Mock).unwrap().is_some());
+
+        // A LIVE run on an estimated rate (e.g. written by other code) is left out.
+        let estimated = serde_json::to_value(sample_backtest(
+            Some(DataSource::Live),
+            pbai_core::FxSource::ConfigFallback,
+        ))
+        .unwrap();
+        insert_raw_backtest(&store, "2026-12-19T00:03:00+00:00", estimated);
+        assert!(store.latest_backtest_for_prompt(DataSource::Live).unwrap().is_none());
+
+        // A matching, fetched LIVE run goes in.
+        store
+            .save_backtest_run(&sample_backtest(
+                Some(DataSource::Live),
+                pbai_core::FxSource::Fetched,
+            ))
+            .unwrap();
+        let got = store.latest_backtest_for_prompt(DataSource::Live).unwrap().unwrap();
+        assert_eq!(got.source, Some(DataSource::Live));
+        assert_eq!(got.fx_source, pbai_core::FxSource::Fetched);
     }
 }
