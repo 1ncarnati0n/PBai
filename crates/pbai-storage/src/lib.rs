@@ -1945,4 +1945,235 @@ mod tests {
             newer.id
         );
     }
+
+    /// `init_schema` SQL exactly as it was at db2c958, before any of the data-quality changes.
+    const SCHEMA_AT_DB2C958: &str = "
+        PRAGMA journal_mode = WAL;
+        PRAGMA foreign_keys = ON;
+
+        CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+            id TEXT PRIMARY KEY,
+            captured_at TEXT NOT NULL,
+            fx_usd_krw TEXT NOT NULL,
+            total_krw TEXT NOT NULL,
+            track_a_krw TEXT NOT NULL,
+            track_b_krw TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_snapshots_captured_at
+            ON portfolio_snapshots(captured_at DESC);
+
+        CREATE TABLE IF NOT EXISTS ips_policies (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            updated_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_routing_policies (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            updated_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ui_preferences (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            updated_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS asset_overrides (
+            symbol TEXT PRIMARY KEY,
+            track TEXT NOT NULL,
+            asset_class TEXT NOT NULL,
+            fx_exposure TEXT NOT NULL,
+            note TEXT,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS strategy_reports (
+            id TEXT PRIMARY KEY,
+            horizon TEXT NOT NULL,
+            period_key TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            model_used TEXT NOT NULL,
+            input_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            raw_markdown TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_reports_horizon_created
+            ON strategy_reports(horizon, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS strategy_actions (
+            id TEXT PRIMARY KEY,
+            report_id TEXT NOT NULL REFERENCES strategy_reports(id) ON DELETE CASCADE,
+            horizon TEXT NOT NULL,
+            track TEXT,
+            symbol TEXT,
+            action_kind TEXT NOT NULL,
+            suggested_amount_krw TEXT,
+            suggested_amount_usd TEXT,
+            rationale TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            status TEXT NOT NULL,
+            user_note TEXT,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_actions_status_updated
+            ON strategy_actions(status, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS watchlist_items (
+            symbol TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            track TEXT NOT NULL,
+            note TEXT,
+            added_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS rebalance_plans (
+            id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            new_cash_krw TEXT NOT NULL,
+            drift_before_pct TEXT NOT NULL,
+            drift_after_pct TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rebalance_created
+            ON rebalance_plans(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS backtest_runs (
+            id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            schedule_label TEXT NOT NULL,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            cagr_pct TEXT NOT NULL,
+            sharpe_ratio TEXT NOT NULL,
+            max_drawdown_pct TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_backtest_created
+            ON backtest_runs(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_task_runs (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            is_finished INTEGER NOT NULL,
+            is_error INTEGER NOT NULL,
+            started_at TEXT NOT NULL,
+            elapsed_ms INTEGER NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_tasks_started
+            ON agent_task_runs(started_at DESC);
+
+        CREATE TABLE IF NOT EXISTS investment_memories (
+            id TEXT PRIMARY KEY,
+            slug TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            category TEXT NOT NULL,
+            symbol TEXT,
+            content_md TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memories_updated
+            ON investment_memories(updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS advisor_threads (
+            thread_key TEXT PRIMARY KEY,
+            updated_at TEXT NOT NULL,
+            messages_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_advisor_threads_updated
+            ON advisor_threads(updated_at DESC);
+    ";
+
+    /// A snapshot payload in the pre-change format: no `source`, no `fx_source`, cash filled with 0.
+    fn legacy_snapshot_payload(id: Uuid, captured_at: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","captured_at":"{captured_at}","account_seq":1,"account_no_masked":"1234***8901","fx_usd_krw":"1400","holdings":[],"cash":[{{"currency":"KRW","buying_power":"0"}},{{"currency":"USD","buying_power":"0"}}]}}"#
+        )
+    }
+
+    fn schema_rows(conn: &Connection) -> Vec<(String, String, String, Option<String>)> {
+        let mut stmt = conn
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    fn payload_bytes(conn: &Connection, id: Uuid) -> Vec<u8> {
+        conn.query_row(
+            "SELECT CAST(payload_json AS BLOB) FROM portfolio_snapshots WHERE id = ?1",
+            params![id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn opening_an_old_database_keeps_its_schema_and_rows_byte_for_byte() {
+        let dir = std::env::temp_dir().join(format!("pbai-legacy-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pbai.db");
+
+        // An old database: old schema, old-format rows.
+        let legacy_ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let schema_before;
+        let payloads_before: Vec<Vec<u8>>;
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_AT_DB2C958).unwrap();
+            for (i, id) in legacy_ids.iter().enumerate() {
+                let at = format!("2026-12-1{}T00:00:00+00:00", i + 1);
+                let payload = legacy_snapshot_payload(*id, &at);
+                // The old format still parses with the new code.
+                let parsed: PortfolioSnapshot = serde_json::from_str(&payload).unwrap();
+                assert_eq!(parsed.source, None);
+                assert_eq!(parsed.fx_source, pbai_core::FxSource::Unknown);
+                assert_eq!(parsed.cash_for(Currency::Usd), Some(Decimal::ZERO));
+                conn.execute(
+                    "INSERT INTO portfolio_snapshots
+                     (id, captured_at, fx_usd_krw, total_krw, track_a_krw, track_b_krw, payload_json)
+                     VALUES (?1, ?2, '1400', '0', '0', '0', ?3)",
+                    params![id.to_string(), at, payload],
+                )
+                .unwrap();
+            }
+            schema_before = schema_rows(&conn);
+            payloads_before = legacy_ids.iter().map(|id| payload_bytes(&conn, *id)).collect();
+        }
+
+        // Open with the new code, run the source lookups, store one new snapshot.
+        {
+            let store = Storage::open(&path).unwrap();
+            for source in [DataSource::Live, DataSource::Mock] {
+                assert!(store.latest_snapshot(source).unwrap().is_none());
+                assert!(store.latest_complete_snapshot(source).unwrap().is_none());
+            }
+            store
+                .save_snapshot(&snap_at(10, Some(DataSource::Live), complete_cash()))
+                .unwrap();
+            assert!(store.latest_snapshot(DataSource::Live).unwrap().is_some());
+        }
+
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(schema_rows(&conn), schema_before, "table definitions changed");
+        for (id, before) in legacy_ids.iter().zip(&payloads_before) {
+            assert_eq!(&payload_bytes(&conn, *id), before, "legacy payload {id} changed");
+        }
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM portfolio_snapshots", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
