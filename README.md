@@ -138,26 +138,31 @@ cp .env.example .env
 ## 실행 방법
 
 ### 0. Rust 버전
-저장소 루트의 `rust-toolchain.toml`이 Rust **1.99.1**을 고정합니다. Rune(`crates/pbai-app/Cargo.toml`의 rev)이 같은 버전을 고정하기 때문입니다. `rustup`이 있으면 첫 `cargo` 실행 때 이 버전을 자동으로 설치하니 `+1.99.1`을 붙일 필요가 없습니다. 더 낮은 버전으로 빌드하면 cargo가 Rune의 매니페스트를 읽지 못해 `no matching package named rune`이라는 오류를 냅니다. Rune rev를 올릴 때는 이 파일의 버전도 Rune 쪽과 맞춥니다.
+저장소 루트의 `rust-toolchain.toml`이 Rust **1.100.1**을 고정합니다. `ely-gpui-component`의 `ely-*` 크레이트가 `rust-version = "1.100"`을 요구하기 때문입니다. `rustup`이 있으면 첫 `cargo` 실행 때 이 버전을 자동으로 설치합니다. 더 낮은 버전으로 빌드하면 cargo가 `requires rustc 1.100` 오류를 냅니다. `Cargo.lock`의 Ely 리비전을 올릴 때는 그쪽 `rust-version`을 확인해 이 파일을 함께 올립니다.
 
 ### 1. 데스크톱 앱 실행 (`pbai-app`)
 ```bash
 cargo run -p pbai-app
 ```
-> 앱은 `.env`를 읽지 않고 `MOCK` 모드로 시작하며, 토스나 Claude를 스스로 호출하지 않습니다. 지금은 Rune 최소 셸(탐색, 근거 패널, MOCK 배지)이며 각 화면은 자리 표시입니다(ARCHITECTURE.md §8의 1단계).
->
-> 화면 없이 확인하려면 `cargo run -p pbai-app -- --snap shell.png [--scene evidence|checklist|tasks|collapsed]`를 씁니다.
+> `.env` 키를 아직 입력하지 않은 상태에서도 자동으로 `MOCK` 모드로 시작해 2-Track 포트폴리오 화면을 바로 확인할 수 있습니다.
 
 #### macOS(맥북)에서 실행
-1. Xcode 명령줄 도구와 rustup을 설치합니다: `xcode-select --install`, 그리고 https://rustup.rs 의 설치 명령.
-2. 이 README가 있는 브랜치를 받아 앱을 실행합니다. 처음 실행할 때는 Rust 1.99.1과 Rune(공개 저장소)을 내려받아 빌드하므로 몇 분 걸립니다.
+1. Xcode와 Metal Toolchain, rustup을 설치합니다: Xcode 설치 뒤 `xcode-select --install`, 그리고 https://rustup.rs 의 설치 명령.
+2. 이 README가 있는 브랜치를 받아 앱을 실행합니다. 처음 실행할 때는 Rust 1.100.1과 GPUI · Ely(공개 저장소)를 내려받아 빌드하므로 몇 분 걸립니다.
    ```bash
    git clone -b <이 브랜치> https://github.com/1ncarnati0n/PBai.git && cd PBai
    cargo run -p pbai-app
    ```
 
 #### Windows(WSL2)에서 실행
-WSLg로 창이 뜹니다. 리눅스 쪽에 한글 글꼴이 없으면 글자가 네모로 나오니, 예를 들어 Windows 글꼴을 사용자 글꼴 폴더에 연결합니다.
+WSLg로 창이 뜹니다. GPUI는 빌드할 때 fontconfig · xkbcommon · wayland · vulkan 등의 개발 헤더가 필요합니다.
+```bash
+sudo apt install libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libxcb1-dev libx11-dev libx11-xcb-dev libwayland-dev libvulkan-dev libzstd-dev libasound2-dev
+```
+sudo를 쓸 수 없으면 같은 패키지를 `apt-get download`로 받아 `dpkg-deb -x`로 사용자 폴더에 풀고, `PKG_CONFIG_SYSROOT_DIR` · `PKG_CONFIG_PATH` · `LIBRARY_PATH`를 그 폴더로 지정해도 빌드됩니다. 이때 풀린 `*.so` 링크는 `/usr/lib/x86_64-linux-gnu`의 실제 라이브러리를 가리키게 고칩니다.
+
+리눅스 쪽에 한글 글꼴이 없으면 글자가 네모로 나오니, 예를 들어 Windows 글꼴을 사용자 글꼴 폴더에 연결합니다.
 ```bash
 mkdir -p ~/.local/share/fonts/windows-ko
 ln -sf /mnt/c/Windows/Fonts/malgun.ttf /mnt/c/Windows/Fonts/malgunbd.ttf ~/.local/share/fonts/windows-ko/
@@ -202,7 +207,7 @@ cargo test --workspace
 `main`에 바로 올리지 않고 `rev`를 staging으로 거칩니다.
 
 ```
-작업 브랜치(예: rune/advisor) ──PR──▶ rev ──확인 후 PR──▶ main
+작업 브랜치(예: gpui/restore) ──PR──▶ rev ──확인 후 PR──▶ main
 ```
 1. 작업은 `rev`에서 딴 브랜치에서 합니다.
 2. 끝나면 `rev`로 PR을 열고, `rev`에서 빌드 · 테스트(`cargo test --workspace`)와 앱 실행을 확인합니다.
