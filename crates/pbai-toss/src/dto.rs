@@ -206,30 +206,61 @@ pub struct CandleDto {
     pub currency: Option<String>,
 }
 
-/// Extracts USD/KRW FX rate from `/api/v1/exchange-rate` (prefers `midRate` if positive, else `rate`).
-/// Returns `None` when the response names another currency pair (e.g. KRW/USD).
+/// Lowest USD/KRW rate accepted as a real quote.
+///
+/// USD/KRW has traded roughly between 700 and 2,000 since the won floated in 1997 (about 1,960 at
+/// the December 1997 peak, about 900 in 2007). 500..=5000 leaves wide room either way while still
+/// rejecting the inverted KRW/USD quote (about 0.0007) and most other pairs read by mistake
+/// (USD/JPY about 150, EUR/USD about 1.1). Pairs that happen to fall inside the range, such as
+/// JPY(100)/KRW about 900, are caught by the pair check instead.
+pub const USD_KRW_PLAUSIBLE_MIN: Decimal = Decimal::from_parts(500, 0, 0, false, 0);
+/// Highest USD/KRW rate accepted as a real quote (see [`USD_KRW_PLAUSIBLE_MIN`]).
+pub const USD_KRW_PLAUSIBLE_MAX: Decimal = Decimal::from_parts(5000, 0, 0, false, 0);
+
+/// Keys that name the two currencies of a quote, as (base, quote).
+const PAIR_KEYS: [(&str, &str); 2] = [("baseCurrency", "quoteCurrency"), ("base", "quote")];
+
+/// Extracts the USD/KRW rate from `/api/v1/exchange-rate` (prefers `midRate`, then `rate`, ...).
+///
+/// At every depth, an object that names its currency pair is used (and searched further) only
+/// when the pair is USD/KRW, compared case-insensitively. The value finally found, with or without
+/// pair information, must lie in `USD_KRW_PLAUSIBLE_MIN..=USD_KRW_PLAUSIBLE_MAX`. Anything else
+/// returns `None`, which the caller turns into a marked fallback rate.
 pub fn extract_usd_krw_rate(value: &serde_json::Value) -> Option<Decimal> {
     let target = value.get("result").unwrap_or(value);
-    // Rejection of a reversed or foreign pair adapted from the Mac experiment patch (flow.patch).
-    if target.get("baseCurrency").is_some_and(|v| v != "USD")
-        || target.get("quoteCurrency").is_some_and(|v| v != "KRW")
-    {
-        return None;
-    }
-    if let Ok(dto) = serde_json::from_value::<ExchangeRateDto>(target.clone()) {
-        if let Some(mid) = dto.mid_rate.filter(|d| *d > Decimal::ZERO) {
-            return Some(mid);
-        }
-        if dto.rate > Decimal::ZERO {
-            return Some(dto.rate);
-        }
-    }
     find_rate_in_value(target)
+        .filter(|rate| (USD_KRW_PLAUSIBLE_MIN..=USD_KRW_PLAUSIBLE_MAX).contains(rate))
+}
+
+/// `Some(true)` for a USD/KRW pair, `Some(false)` for any other named pair, `None` when the object
+/// names no pair. Pair-checking was adapted from the Mac experiment patch (flow.patch) and extended
+/// to every depth and to `base`/`quote` keys.
+fn names_usd_krw_pair(map: &serde_json::Map<String, serde_json::Value>) -> Option<bool> {
+    let matches = |v: Option<&serde_json::Value>, want: &str| match v {
+        None => true,
+        Some(serde_json::Value::String(s)) => s.trim().eq_ignore_ascii_case(want),
+        Some(_) => false,
+    };
+    let mut named = false;
+    for (base_key, quote_key) in PAIR_KEYS {
+        let (base, quote) = (map.get(base_key), map.get(quote_key));
+        if base.is_none() && quote.is_none() {
+            continue;
+        }
+        named = true;
+        if !matches(base, "USD") || !matches(quote, "KRW") {
+            return Some(false);
+        }
+    }
+    named.then_some(true)
 }
 
 fn find_rate_in_value(val: &serde_json::Value) -> Option<Decimal> {
     match val {
         serde_json::Value::Object(map) => {
+            if names_usd_krw_pair(map) == Some(false) {
+                return None;
+            }
             for key in ["midRate", "rate", "baseRate", "exchangeRate", "usdKrw", "price"] {
                 if let Some(v) = map.get(key) {
                     if let Some(d) = parse_json_decimal(v) {
@@ -302,6 +333,48 @@ mod tests {
                 .cash_buying_power,
             Decimal::ZERO
         );
+    }
+
+    #[test]
+    fn plausible_range_constants_are_500_and_5000() {
+        assert_eq!(USD_KRW_PLAUSIBLE_MIN, dec!(500));
+        assert_eq!(USD_KRW_PLAUSIBLE_MAX, dec!(5000));
+    }
+
+    #[test]
+    fn pair_is_checked_at_every_depth_and_values_must_be_plausible() {
+        // The three inputs reproduced by the review: all must be rejected.
+        for bad in [
+            serde_json::json!({"result":{"items":[{"baseCurrency":"KRW","quoteCurrency":"USD","rate":0.00072}]}}),
+            serde_json::json!({"items":[{"base":"USD","quote":"JPY","rate":150}]}),
+            serde_json::json!({"rate":0.00072}),
+        ] {
+            assert_eq!(extract_usd_krw_rate(&bad), None, "{bad}");
+        }
+        // A wrong pair inside a list does not hide a correct one next to it.
+        assert_eq!(
+            extract_usd_krw_rate(&serde_json::json!({"result":{"items":[
+                {"baseCurrency":"KRW","quoteCurrency":"USD","rate":0.00072},
+                {"baseCurrency":"USD","quoteCurrency":"KRW","rate":"1452.3"}
+            ]}})),
+            Some(dec!(1452.3))
+        );
+        // Lower-case pair names are accepted.
+        assert_eq!(
+            extract_usd_krw_rate(&serde_json::json!({
+                "result": {"baseCurrency":"usd","quoteCurrency":"krw","rate":"1390"}
+            })),
+            Some(dec!(1390))
+        );
+        // No pair information but a plausible value is accepted.
+        assert_eq!(
+            extract_usd_krw_rate(&serde_json::json!({"rate":1450})),
+            Some(dec!(1450))
+        );
+        // Out of range on either side.
+        assert_eq!(extract_usd_krw_rate(&serde_json::json!({"rate":499.99})), None);
+        assert_eq!(extract_usd_krw_rate(&serde_json::json!({"rate":5000.01})), None);
+        assert_eq!(extract_usd_krw_rate(&serde_json::json!({"rate":5000})), Some(dec!(5000)));
     }
 
     #[test]

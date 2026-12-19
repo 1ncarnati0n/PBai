@@ -808,6 +808,24 @@ mod tests {
         assert_eq!(reversed, FxRate::fallback(dec!(1400)));
     }
 
+    #[test]
+    fn implausible_or_wrong_pair_fx_responses_become_fallback() {
+        for bad in [
+            serde_json::json!({"result":{"items":[{"baseCurrency":"KRW","quoteCurrency":"USD","rate":0.00072}]}}),
+            serde_json::json!({"items":[{"base":"USD","quote":"JPY","rate":150}]}),
+            serde_json::json!({"rate":0.00072}),
+        ] {
+            assert_eq!(
+                fx_rate_from_response(Ok(bad), dec!(1400)),
+                FxRate::fallback(dec!(1400))
+            );
+        }
+        assert_eq!(
+            fx_rate_from_response(Ok(serde_json::json!({"rate":1450})), dec!(1400)),
+            FxRate::fetched(dec!(1450))
+        );
+    }
+
     #[tokio::test]
     async fn mock_fx_failure_marks_the_snapshot_rate_as_fallback() {
         let normal = MockTossClient::default().fetch_portfolio_snapshot(&[]).await.unwrap();
