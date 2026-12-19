@@ -6,7 +6,7 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use pbai_core::{
     ActionKind, ActionPriority, ActionStatus, AgentRoutingPolicy, AgentTaskRun, AssetClass,
-    AssetClassificationOverride, BacktestResult, ChatMessage, Currency, FxExposure,
+    AssetClassificationOverride, BacktestResult, ChatMessage, Currency, DataSource, FxExposure,
     InvestmentMemory, IpsPolicy, MemoryCategory, PortfolioSnapshot, RebalancePlan, StrategyAction,
     StrategyHorizon, StrategyReport, Track, UiPreferences, WatchlistItem,
 };
@@ -27,6 +27,8 @@ pub enum StorageError {
     NotFound(String),
     #[error("ID 접두사가 모호합니다 ({0}건 일치)")]
     AmbiguousId(usize),
+    #[error("저장 거부: {0}")]
+    Rejected(String),
 }
 
 /// Summary row for listing stored strategy reports.
@@ -39,6 +41,12 @@ pub struct ReportSummary {
     pub model_used: String,
     pub summary: String,
 }
+
+/// Most rows `latest_complete_snapshot` reads before giving up. `portfolio` and a non-dry-run
+/// `analyze` each store one snapshot, so at one run a day 500 rows is more than a year of
+/// consecutive partial snapshots; past that the comparison base is reported as absent instead of
+/// scanning the whole table.
+pub const COMPLETE_SNAPSHOT_SCAN_LIMIT: usize = 500;
 
 /// SQLite-backed repository for PBai.
 pub struct Storage {
@@ -218,10 +226,22 @@ impl Storage {
     }
 
     /// Saves a `PortfolioSnapshot` along with precomputed total/track KRW summary columns.
+    ///
+    /// The summary columns are NOT NULL and read by nothing in this codebase. When a cash balance
+    /// is missing they hold a partial sum without it; `payload_json` keeps the cash entry absent,
+    /// so reloading the snapshot still reports the cash as missing.
+    ///
+    /// A snapshot without a recorded source (LIVE/MOCK) is rejected: it would be returned by
+    /// neither source's lookups and so could never serve as a comparison base.
     pub fn save_snapshot(&self, snapshot: &PortfolioSnapshot) -> Result<(), StorageError> {
+        if snapshot.source.is_none() {
+            return Err(StorageError::Rejected(
+                "출처(LIVE/MOCK)가 기록되지 않은 스냅샷은 저장하지 않습니다".to_string(),
+            ));
+        }
         let fx = snapshot.fx_usd_krw;
-        let mut track_a_krw = snapshot.cash_for(Currency::Krw);
-        let mut track_b_krw = snapshot.cash_for(Currency::Usd) * fx;
+        let mut track_a_krw = snapshot.cash_for(Currency::Krw).unwrap_or(Decimal::ZERO);
+        let mut track_b_krw = snapshot.cash_for(Currency::Usd).unwrap_or(Decimal::ZERO) * fx;
 
         for h in &snapshot.holdings {
             let val_krw = match h.currency {
@@ -253,13 +273,22 @@ impl Storage {
         Ok(())
     }
 
-    /// Fetches the most recent stored `PortfolioSnapshot`.
-    pub fn latest_snapshot(&self) -> Result<Option<PortfolioSnapshot>, StorageError> {
+    /// Fetches the most recent stored snapshot of `source`, complete or not.
+    ///
+    /// The source lives only inside `payload_json` (no column, no index), so opening an existing
+    /// database changes nothing. Rows stored before sources were recorded have no `$.source` and
+    /// are returned for neither LIVE nor MOCK.
+    pub fn latest_snapshot(
+        &self,
+        source: DataSource,
+    ) -> Result<Option<PortfolioSnapshot>, StorageError> {
         let row: Option<String> = self
             .conn
             .query_row(
-                "SELECT payload_json FROM portfolio_snapshots ORDER BY captured_at DESC LIMIT 1",
-                [],
+                "SELECT payload_json FROM portfolio_snapshots
+                 WHERE json_extract(payload_json, '$.source') = ?1
+                 ORDER BY captured_at DESC LIMIT 1",
+                params![source.as_str()],
                 |r| r.get(0),
             )
             .optional()?;
@@ -269,18 +298,45 @@ impl Storage {
         }
     }
 
-    /// Fetches the most recent snapshot captured strictly before `before_dt`.
+    /// Fetches the most recent snapshot of `source` that can serve as a comparison base: every
+    /// cash balance present and a fetched FX rate. A newer partial snapshot does not replace it.
+    /// Reads at most `COMPLETE_SNAPSHOT_SCAN_LIMIT` newest rows of that source.
+    pub fn latest_complete_snapshot(
+        &self,
+        source: DataSource,
+    ) -> Result<Option<PortfolioSnapshot>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT payload_json FROM portfolio_snapshots
+             WHERE json_extract(payload_json, '$.source') = ?1
+             ORDER BY captured_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![source.as_str(), COMPLETE_SNAPSHOT_SCAN_LIMIT as i64],
+            |r| r.get::<_, String>(0),
+        )?;
+        for row in rows {
+            let snap: PortfolioSnapshot = serde_json::from_str(&row?)?;
+            if snap.is_complete() {
+                return Ok(Some(snap));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Fetches the most recent snapshot of `source` captured strictly before `before_dt`.
     pub fn snapshot_before(
         &self,
+        source: DataSource,
         before_dt: DateTime<Utc>,
     ) -> Result<Option<PortfolioSnapshot>, StorageError> {
         let row: Option<String> = self
             .conn
             .query_row(
                 "SELECT payload_json FROM portfolio_snapshots
-                 WHERE captured_at < ?1
+                 WHERE json_extract(payload_json, '$.source') = ?1 AND captured_at < ?2
                  ORDER BY captured_at DESC LIMIT 1",
-                params![before_dt.to_rfc3339()],
+                params![source.as_str(), before_dt.to_rfc3339()],
                 |r| r.get(0),
             )
             .optional()?;
@@ -290,7 +346,8 @@ impl Storage {
         }
     }
 
-    /// Lists up to `limit` snapshots in reverse chronological order.
+    /// Lists up to `limit` snapshots in reverse chronological order, across all sources
+    /// (used only to count stored snapshots).
     pub fn list_snapshots(&self, limit: usize) -> Result<Vec<PortfolioSnapshot>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT payload_json FROM portfolio_snapshots ORDER BY captured_at DESC LIMIT ?1",
@@ -789,7 +846,16 @@ impl Storage {
     }
 
     /// Persists a simulated rebalancing plan and returns its generated UUID.
+    ///
+    /// Only plans computed with a fetched FX rate are stored; an estimated-rate plan is rejected
+    /// so it can never be reopened later as a confirmed plan.
     pub fn save_rebalance_plan(&self, plan: &RebalancePlan) -> Result<Uuid, StorageError> {
+        if !plan.fx_source.is_fetched() {
+            return Err(StorageError::Rejected(format!(
+                "USD/KRW 환율이 {}인 계획은 저장하지 않습니다",
+                plan.fx_source.label_ko()
+            )));
+        }
         let id = Uuid::new_v4();
         let now = Utc::now().to_rfc3339();
         let mode_json = serde_json::to_string(&plan.mode)?;
@@ -843,7 +909,13 @@ impl Storage {
     }
 
     /// Persists a completed backtest run and returns its generated UUID.
+    ///
+    /// Only runs with a recorded provider and a fetched FX rate are stored, so a stored run can
+    /// never be reopened later as if it were confirmed.
     pub fn save_backtest_run(&self, result: &BacktestResult) -> Result<Uuid, StorageError> {
+        if let Some(reason) = result.save_blocker() {
+            return Err(StorageError::Rejected(reason));
+        }
         let id = Uuid::new_v4();
         let now = Utc::now().to_rfc3339();
         let payload_json = serde_json::to_string(result)?;
@@ -866,7 +938,33 @@ impl Storage {
         Ok(id)
     }
 
-    /// Lists recent persisted backtest runs (`limit` newest first).
+    /// The newest stored backtest run of `source`, returned only when it may go into an AI prompt
+    /// for that source (`BacktestResult::usable_as_input_for`). Runs without a recorded source are
+    /// never returned. The source lives only inside `payload_json`; no column is added.
+    pub fn latest_backtest_for_prompt(
+        &self,
+        source: DataSource,
+    ) -> Result<Option<BacktestResult>, StorageError> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM backtest_runs
+                 WHERE json_extract(payload_json, '$.source') = ?1
+                 ORDER BY created_at DESC LIMIT 1",
+                params![source.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            Some(json) => {
+                let run: BacktestResult = serde_json::from_str(&json)?;
+                Ok(run.usable_as_input_for(source).then_some(run))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Lists recent persisted backtest runs (`limit` newest first), across all sources.
     pub fn list_backtest_runs(
         &self,
         limit: usize,
@@ -1158,13 +1256,13 @@ mod tests {
         );
 
         // Snapshot
-        let snap = PortfolioSnapshot {
-            id: Uuid::new_v4(),
-            captured_at: Utc::now(),
-            account_seq: 1,
-            account_no_masked: "1234***8901".to_string(),
-            fx_usd_krw: Decimal::from(1410),
-            holdings: vec![Holding {
+        let snap = PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "1234***8901".to_string(),
+            pbai_core::FxRate::fetched(Decimal::from(1410)),
+            vec![Holding {
                 symbol: "005930".to_string(),
                 name: "삼성전자".to_string(),
                 currency: Currency::Krw,
@@ -1179,13 +1277,20 @@ mod tests {
                 profit_loss: Decimal::from(50000),
                 profit_loss_rate: Decimal::from(7),
             }],
-            cash: vec![CashBalance {
-                currency: Currency::Krw,
-                buying_power: Decimal::from(1000000),
-            }],
-        };
+            vec![
+                CashBalance {
+                    currency: Currency::Krw,
+                    buying_power: Decimal::from(1000000),
+                },
+                CashBalance {
+                    currency: Currency::Usd,
+                    buying_power: Decimal::ZERO,
+                },
+            ],
+        )
+        .with_source(DataSource::Live);
         store.save_snapshot(&snap).expect("save snapshot");
-        let loaded_snap = store.latest_snapshot().expect("load latest").unwrap();
+        let loaded_snap = store.list_snapshots(1).expect("load latest").remove(0);
         assert_eq!(loaded_snap.id, snap.id);
 
         // Overrides
@@ -1347,33 +1452,15 @@ mod tests {
                 new_cash_krw: Decimal::from(1_000_000),
                 ..Default::default()
             },
-        );
+        )
+        .expect("complete snapshot yields a plan");
         let plan_id = store.save_rebalance_plan(&plan).unwrap();
         let plans = store.list_rebalance_plans(5).unwrap();
         assert_eq!(plans.len(), 1);
         assert_eq!(plans[0].0, plan_id);
         assert_eq!(plans[0].2.new_cash_krw, Decimal::from(1_000_000));
 
-        let bt = BacktestResult {
-            schedule: pbai_core::RebalanceSchedule::Monthly,
-            start_date: "2026-01-01".to_string(),
-            end_date: "2026-06-01".to_string(),
-            trading_days: 100,
-            initial_capital_krw: Decimal::from(10_000_000),
-            total_contributed_krw: Decimal::from(10_000_000),
-            final_equity_krw: Decimal::from(10_850_000),
-            total_return_pct: Decimal::from(85) / Decimal::from(10),
-            cagr_pct: Decimal::from(22),
-            annualized_volatility_pct: Decimal::from(14),
-            sharpe_ratio: Decimal::from(13) / Decimal::from(10),
-            sortino_ratio: Decimal::from(18) / Decimal::from(10),
-            calmar_ratio: Decimal::from(21) / Decimal::from(10),
-            max_drawdown_pct: Decimal::from(-7),
-            rebalance_count: 4,
-            total_fees_krw: Decimal::from(4500),
-            turnover_pct: Decimal::from(18),
-            equity_curve: Vec::new(),
-        };
+        let bt = sample_backtest(Some(DataSource::Live), pbai_core::FxSource::Fetched);
         let bt_id = store.save_backtest_run(&bt).unwrap();
         let runs = store.list_backtest_runs(5).unwrap();
         assert_eq!(runs.len(), 1);
@@ -1475,5 +1562,618 @@ mod tests {
         assert_eq!(loaded_threads[0].1.len(), 1);
         store.delete_advisor_thread("page:dashboard").unwrap();
         assert!(store.load_all_advisor_threads().unwrap().is_empty());
+    }
+
+    fn snapshot_with_cash(cash: Vec<CashBalance>) -> PortfolioSnapshot {
+        PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "1234***8901".to_string(),
+            pbai_core::FxRate::fetched(Decimal::from(1410)),
+            Vec::new(),
+            cash,
+        )
+        .with_source(DataSource::Live)
+    }
+
+    /// Writes a snapshot row the way an older build did, bypassing the source check.
+    fn insert_raw_snapshot(store: &Storage, captured_at: &str, payload: &serde_json::Value) {
+        store
+            .conn
+            .execute(
+                "INSERT INTO portfolio_snapshots
+                 (id, captured_at, fx_usd_krw, total_krw, track_a_krw, track_b_krw, payload_json)
+                 VALUES (?1, ?2, '1410', '0', '0', '0', ?3)",
+                params![payload["id"].as_str().unwrap(), captured_at, payload.to_string()],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn snapshot_without_source_is_rejected() {
+        let store = Storage::open_in_memory().unwrap();
+        let mut snap = snapshot_with_cash(complete_cash());
+        snap.source = None;
+        assert!(matches!(
+            store.save_snapshot(&snap),
+            Err(StorageError::Rejected(_))
+        ));
+        assert!(store.list_snapshots(5).unwrap().is_empty());
+    }
+
+    fn stored_payload(store: &Storage, id: Uuid) -> serde_json::Value {
+        let json: String = store
+            .conn
+            .query_row(
+                "SELECT payload_json FROM portfolio_snapshots WHERE id = ?1",
+                params![id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn missing_cash_survives_save_and_reload_while_real_zero_stays_zero() {
+        let store = Storage::open_in_memory().unwrap();
+        let snap = snapshot_with_cash(vec![CashBalance {
+            currency: Currency::Krw,
+            buying_power: Decimal::ZERO,
+        }]);
+        store.save_snapshot(&snap).unwrap();
+
+        let loaded = store.list_snapshots(1).unwrap().remove(0);
+        assert_eq!(loaded.cash_status(Currency::Usd), pbai_core::CashStatus::Missing);
+        assert_eq!(loaded.cash_for(Currency::Usd), None);
+        assert_eq!(loaded.cash_for(Currency::Krw), Some(Decimal::ZERO));
+
+        // Stored shape older builds can read: the missing entry is absent, never null.
+        let payload = stored_payload(&store, snap.id);
+        let cash = payload["cash"].as_array().unwrap();
+        assert_eq!(cash.len(), 1);
+        assert_eq!(cash[0]["currency"], "KRW");
+        assert!(!payload["cash"].to_string().contains("null"));
+    }
+
+    #[test]
+    fn fx_source_is_always_written_and_legacy_rows_read_as_unknown() {
+        let store = Storage::open_in_memory().unwrap();
+        let snap = snapshot_with_cash(Vec::new());
+        assert_eq!(snap.fx_source, pbai_core::FxSource::Fetched);
+        store.save_snapshot(&snap).unwrap();
+        assert_eq!(stored_payload(&store, snap.id)["fx_source"], "fetched");
+        assert_eq!(
+            store.list_snapshots(1).unwrap()[0].fx_source,
+            pbai_core::FxSource::Fetched
+        );
+
+        let mut fallback = snapshot_with_cash(Vec::new());
+        fallback.fx_source = pbai_core::FxSource::ConfigFallback;
+        store.save_snapshot(&fallback).unwrap();
+        assert_eq!(stored_payload(&store, fallback.id)["fx_source"], "config_fallback");
+
+        // A row written before the field existed.
+        let mut legacy = serde_json::to_value(snapshot_with_cash(Vec::new())).unwrap();
+        legacy.as_object_mut().unwrap().remove("fx_source");
+        let legacy: PortfolioSnapshot = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.fx_source, pbai_core::FxSource::Unknown);
+    }
+
+    #[test]
+    fn estimated_fx_plan_is_not_saved_and_legacy_plans_read_unknown() {
+        let store = Storage::open_in_memory().unwrap();
+        let snap = snapshot_with_cash(vec![
+            CashBalance {
+                currency: Currency::Krw,
+                buying_power: Decimal::from(1_000_000),
+            },
+            CashBalance {
+                currency: Currency::Usd,
+                buying_power: Decimal::from(100),
+            },
+        ]);
+        let ips = IpsPolicy::default();
+        let analytics = pbai_core::compute_analytics(&snap, &ips, None);
+        let mut plan =
+            pbai_core::simulate_rebalance(&analytics, &ips, &pbai_core::RebalanceRequest::default())
+                .unwrap();
+        plan.fx_source = pbai_core::FxSource::ConfigFallback;
+        assert!(matches!(
+            store.save_rebalance_plan(&plan),
+            Err(StorageError::Rejected(_))
+        ));
+        assert!(store.list_rebalance_plans(5).unwrap().is_empty());
+
+        plan.fx_source = pbai_core::FxSource::Fetched;
+        store.save_rebalance_plan(&plan).unwrap();
+        let mut legacy = serde_json::to_value(&plan).unwrap();
+        legacy.as_object_mut().unwrap().remove("fx_source");
+        let legacy: RebalancePlan = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.fx_source, pbai_core::FxSource::Unknown);
+    }
+
+    fn complete_cash() -> Vec<CashBalance> {
+        vec![
+            CashBalance {
+                currency: Currency::Krw,
+                buying_power: Decimal::from(1),
+            },
+            CashBalance {
+                currency: Currency::Usd,
+                buying_power: Decimal::from(1),
+            },
+        ]
+    }
+
+    fn snap_at(
+        minutes: i64,
+        source: Option<DataSource>,
+        cash: Vec<CashBalance>,
+    ) -> PortfolioSnapshot {
+        let mut snap = snapshot_with_cash(cash);
+        snap.captured_at = DateTime::parse_from_rfc3339("2026-12-19T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
+            + chrono::Duration::minutes(minutes);
+        snap.source = source;
+        snap
+    }
+
+    #[test]
+    fn bundled_sqlite_supports_json_extract() {
+        let store = Storage::open_in_memory().unwrap();
+        let v: String = store
+            .conn
+            .query_row(r#"SELECT json_extract('{"source":"live"}', '$.source')"#, [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(v, "live");
+    }
+
+    #[test]
+    fn latest_snapshot_never_crosses_sources_or_returns_unsourced_rows() {
+        let store = Storage::open_in_memory().unwrap();
+        let live = snap_at(1, Some(DataSource::Live), complete_cash());
+        let mock = snap_at(2, Some(DataSource::Mock), complete_cash());
+        // Newest row overall, stored before sources were recorded ("source": null).
+        let legacy = snap_at(3, None, complete_cash());
+        for s in [&live, &mock] {
+            store.save_snapshot(s).unwrap();
+        }
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        insert_raw_snapshot(&store, "2026-12-19T00:03:00+00:00", &legacy_json);
+        assert!(stored_payload(&store, legacy.id)["source"].is_null());
+
+        assert_eq!(store.latest_snapshot(DataSource::Live).unwrap().unwrap().id, live.id);
+        assert_eq!(store.latest_snapshot(DataSource::Mock).unwrap().unwrap().id, mock.id);
+        assert_eq!(
+            store.latest_complete_snapshot(DataSource::Live).unwrap().unwrap().id,
+            live.id
+        );
+
+        let only_legacy = Storage::open_in_memory().unwrap();
+        insert_raw_snapshot(&only_legacy, "2026-12-19T00:03:00+00:00", &legacy_json);
+        assert!(only_legacy.latest_snapshot(DataSource::Live).unwrap().is_none());
+        assert!(only_legacy.latest_snapshot(DataSource::Mock).unwrap().is_none());
+        assert!(only_legacy.latest_complete_snapshot(DataSource::Live).unwrap().is_none());
+
+        // A row whose JSON predates the field entirely (no "source" key).
+        let mut raw = serde_json::to_value(snap_at(4, None, complete_cash())).unwrap();
+        raw.as_object_mut().unwrap().remove("source");
+        insert_raw_snapshot(&only_legacy, "2026-12-19T00:04:00+00:00", &raw);
+        assert!(only_legacy.latest_snapshot(DataSource::Live).unwrap().is_none());
+    }
+
+    #[test]
+    fn latest_complete_snapshot_skips_newer_partial_rows() {
+        let store = Storage::open_in_memory().unwrap();
+        let complete = snap_at(1, Some(DataSource::Live), complete_cash());
+        let missing_cash = snap_at(2, Some(DataSource::Live), complete_cash()[..1].to_vec());
+        let mut fallback_fx = snap_at(3, Some(DataSource::Live), complete_cash());
+        fallback_fx.fx_source = pbai_core::FxSource::ConfigFallback;
+        let mock_complete = snap_at(4, Some(DataSource::Mock), complete_cash());
+        for s in [&complete, &missing_cash, &fallback_fx, &mock_complete] {
+            store.save_snapshot(s).unwrap();
+        }
+        assert_eq!(
+            store.latest_snapshot(DataSource::Live).unwrap().unwrap().id,
+            fallback_fx.id
+        );
+        assert_eq!(
+            store.latest_complete_snapshot(DataSource::Live).unwrap().unwrap().id,
+            complete.id
+        );
+    }
+
+    #[test]
+    fn snapshot_before_filters_by_source() {
+        let store = Storage::open_in_memory().unwrap();
+        let live = snap_at(1, Some(DataSource::Live), complete_cash());
+        let mock = snap_at(2, Some(DataSource::Mock), complete_cash());
+        store.save_snapshot(&live).unwrap();
+        store.save_snapshot(&mock).unwrap();
+        let cutoff = mock.captured_at + chrono::Duration::minutes(1);
+        assert_eq!(
+            store.snapshot_before(DataSource::Live, cutoff).unwrap().unwrap().id,
+            live.id
+        );
+        assert_eq!(
+            store.snapshot_before(DataSource::Mock, cutoff).unwrap().unwrap().id,
+            mock.id
+        );
+        assert!(store
+            .snapshot_before(DataSource::Mock, mock.captured_at)
+            .unwrap()
+            .is_none());
+    }
+
+    fn sample_backtest(
+        source: Option<DataSource>,
+        fx_source: pbai_core::FxSource,
+    ) -> BacktestResult {
+        BacktestResult {
+                schedule: pbai_core::RebalanceSchedule::Monthly,
+                start_date: "2026-01-01".to_string(),
+                end_date: "2026-06-01".to_string(),
+                trading_days: 100,
+                initial_capital_krw: Decimal::from(10_000_000),
+                total_contributed_krw: Decimal::from(10_000_000),
+                final_equity_krw: Decimal::from(10_850_000),
+                total_return_pct: Decimal::from(85) / Decimal::from(10),
+                cagr_pct: Decimal::from(22),
+                annualized_volatility_pct: Decimal::from(14),
+                sharpe_ratio: Decimal::from(13) / Decimal::from(10),
+                sortino_ratio: Decimal::from(18) / Decimal::from(10),
+                calmar_ratio: Decimal::from(21) / Decimal::from(10),
+                max_drawdown_pct: Decimal::from(-7),
+                rebalance_count: 4,
+                total_fees_krw: Decimal::from(4500),
+                turnover_pct: Decimal::from(18),
+                equity_curve: Vec::new(),
+            source,
+            fx_source,
+        }
+    }
+
+    fn insert_raw_backtest(store: &Storage, created_at: &str, run: serde_json::Value) {
+        store
+            .conn
+            .execute(
+                "INSERT INTO backtest_runs
+                 (id, created_at, schedule_label, start_date, end_date, cagr_pct, sharpe_ratio, max_drawdown_pct, payload_json)
+                 VALUES (?1, ?2, 'x', 'a', 'b', '0', '0', '0', ?3)",
+                params![Uuid::new_v4().to_string(), created_at, run.to_string()],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn backtest_without_source_or_with_estimated_fx_is_not_saved() {
+        let store = Storage::open_in_memory().unwrap();
+        for (source, fx) in [
+            (Some(DataSource::Live), pbai_core::FxSource::ConfigFallback),
+            (Some(DataSource::Live), pbai_core::FxSource::Unknown),
+            (None, pbai_core::FxSource::Fetched),
+        ] {
+            assert!(matches!(
+                store.save_backtest_run(&sample_backtest(source, fx)),
+                Err(StorageError::Rejected(_))
+            ));
+        }
+        assert!(store.list_backtest_runs(5).unwrap().is_empty());
+
+        store
+            .save_backtest_run(&sample_backtest(
+                Some(DataSource::Mock),
+                pbai_core::FxSource::Fetched,
+            ))
+            .unwrap();
+        let payload: String = store
+            .conn
+            .query_row("SELECT payload_json FROM backtest_runs", [], |r| r.get(0))
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(payload["source"], "mock");
+        assert_eq!(payload["fx_source"], "fetched");
+    }
+
+    #[test]
+    fn prompt_backtest_matches_source_and_needs_a_fetched_rate() {
+        let store = Storage::open_in_memory().unwrap();
+        // Legacy run: neither field present.
+        let mut legacy =
+            serde_json::to_value(sample_backtest(None, pbai_core::FxSource::Fetched)).unwrap();
+        legacy.as_object_mut().unwrap().remove("source");
+        legacy.as_object_mut().unwrap().remove("fx_source");
+        let legacy_read: BacktestResult = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(legacy_read.source, None);
+        assert_eq!(legacy_read.fx_source, pbai_core::FxSource::Unknown);
+        insert_raw_backtest(&store, "2026-12-19T00:01:00+00:00", legacy);
+        assert!(store.latest_backtest_for_prompt(DataSource::Live).unwrap().is_none());
+        assert!(store.latest_backtest_for_prompt(DataSource::Mock).unwrap().is_none());
+
+        // A MOCK run never reaches a LIVE prompt.
+        let mock = serde_json::to_value(sample_backtest(
+            Some(DataSource::Mock),
+            pbai_core::FxSource::Fetched,
+        ))
+        .unwrap();
+        insert_raw_backtest(&store, "2026-12-19T00:02:00+00:00", mock);
+        assert!(store.latest_backtest_for_prompt(DataSource::Live).unwrap().is_none());
+        assert!(store.latest_backtest_for_prompt(DataSource::Mock).unwrap().is_some());
+
+        // A LIVE run on an estimated rate (e.g. written by other code) is left out.
+        let estimated = serde_json::to_value(sample_backtest(
+            Some(DataSource::Live),
+            pbai_core::FxSource::ConfigFallback,
+        ))
+        .unwrap();
+        insert_raw_backtest(&store, "2026-12-19T00:03:00+00:00", estimated);
+        assert!(store.latest_backtest_for_prompt(DataSource::Live).unwrap().is_none());
+
+        // A matching, fetched LIVE run goes in.
+        store
+            .save_backtest_run(&sample_backtest(
+                Some(DataSource::Live),
+                pbai_core::FxSource::Fetched,
+            ))
+            .unwrap();
+        let got = store.latest_backtest_for_prompt(DataSource::Live).unwrap().unwrap();
+        assert_eq!(got.source, Some(DataSource::Live));
+        assert_eq!(got.fx_source, pbai_core::FxSource::Fetched);
+    }
+
+    #[test]
+    fn latest_complete_snapshot_reads_at_most_the_scan_limit() {
+        let store = Storage::open_in_memory().unwrap();
+        // The only complete row sits just past the limit, behind partial rows.
+        let complete = snap_at(0, Some(DataSource::Live), complete_cash());
+        store.save_snapshot(&complete).unwrap();
+        for i in 1..=COMPLETE_SNAPSHOT_SCAN_LIMIT as i64 {
+            let partial = snap_at(i, Some(DataSource::Live), complete_cash()[..1].to_vec());
+            store.save_snapshot(&partial).unwrap();
+        }
+        assert!(store.latest_complete_snapshot(DataSource::Live).unwrap().is_none());
+
+        // One more complete row inside the window is found.
+        let newer = snap_at(10_000, Some(DataSource::Live), complete_cash());
+        store.save_snapshot(&newer).unwrap();
+        assert_eq!(
+            store.latest_complete_snapshot(DataSource::Live).unwrap().unwrap().id,
+            newer.id
+        );
+    }
+
+    /// `init_schema` SQL exactly as it was at db2c958, before any of the data-quality changes.
+    const SCHEMA_AT_DB2C958: &str = "
+        PRAGMA journal_mode = WAL;
+        PRAGMA foreign_keys = ON;
+
+        CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+            id TEXT PRIMARY KEY,
+            captured_at TEXT NOT NULL,
+            fx_usd_krw TEXT NOT NULL,
+            total_krw TEXT NOT NULL,
+            track_a_krw TEXT NOT NULL,
+            track_b_krw TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_snapshots_captured_at
+            ON portfolio_snapshots(captured_at DESC);
+
+        CREATE TABLE IF NOT EXISTS ips_policies (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            updated_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_routing_policies (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            updated_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ui_preferences (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            updated_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS asset_overrides (
+            symbol TEXT PRIMARY KEY,
+            track TEXT NOT NULL,
+            asset_class TEXT NOT NULL,
+            fx_exposure TEXT NOT NULL,
+            note TEXT,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS strategy_reports (
+            id TEXT PRIMARY KEY,
+            horizon TEXT NOT NULL,
+            period_key TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            model_used TEXT NOT NULL,
+            input_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            raw_markdown TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_reports_horizon_created
+            ON strategy_reports(horizon, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS strategy_actions (
+            id TEXT PRIMARY KEY,
+            report_id TEXT NOT NULL REFERENCES strategy_reports(id) ON DELETE CASCADE,
+            horizon TEXT NOT NULL,
+            track TEXT,
+            symbol TEXT,
+            action_kind TEXT NOT NULL,
+            suggested_amount_krw TEXT,
+            suggested_amount_usd TEXT,
+            rationale TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            status TEXT NOT NULL,
+            user_note TEXT,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_actions_status_updated
+            ON strategy_actions(status, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS watchlist_items (
+            symbol TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            track TEXT NOT NULL,
+            note TEXT,
+            added_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS rebalance_plans (
+            id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            new_cash_krw TEXT NOT NULL,
+            drift_before_pct TEXT NOT NULL,
+            drift_after_pct TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rebalance_created
+            ON rebalance_plans(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS backtest_runs (
+            id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            schedule_label TEXT NOT NULL,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            cagr_pct TEXT NOT NULL,
+            sharpe_ratio TEXT NOT NULL,
+            max_drawdown_pct TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_backtest_created
+            ON backtest_runs(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_task_runs (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            is_finished INTEGER NOT NULL,
+            is_error INTEGER NOT NULL,
+            started_at TEXT NOT NULL,
+            elapsed_ms INTEGER NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_tasks_started
+            ON agent_task_runs(started_at DESC);
+
+        CREATE TABLE IF NOT EXISTS investment_memories (
+            id TEXT PRIMARY KEY,
+            slug TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            category TEXT NOT NULL,
+            symbol TEXT,
+            content_md TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memories_updated
+            ON investment_memories(updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS advisor_threads (
+            thread_key TEXT PRIMARY KEY,
+            updated_at TEXT NOT NULL,
+            messages_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_advisor_threads_updated
+            ON advisor_threads(updated_at DESC);
+    ";
+
+    /// A snapshot payload in the pre-change format: no `source`, no `fx_source`, cash filled with 0.
+    fn legacy_snapshot_payload(id: Uuid, captured_at: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","captured_at":"{captured_at}","account_seq":1,"account_no_masked":"1234***8901","fx_usd_krw":"1400","holdings":[],"cash":[{{"currency":"KRW","buying_power":"0"}},{{"currency":"USD","buying_power":"0"}}]}}"#
+        )
+    }
+
+    fn schema_rows(conn: &Connection) -> Vec<(String, String, String, Option<String>)> {
+        let mut stmt = conn
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    fn payload_bytes(conn: &Connection, id: Uuid) -> Vec<u8> {
+        conn.query_row(
+            "SELECT CAST(payload_json AS BLOB) FROM portfolio_snapshots WHERE id = ?1",
+            params![id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn opening_an_old_database_keeps_its_schema_and_rows_byte_for_byte() {
+        let dir = std::env::temp_dir().join(format!("pbai-legacy-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pbai.db");
+
+        // An old database: old schema, old-format rows.
+        let legacy_ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let schema_before;
+        let payloads_before: Vec<Vec<u8>>;
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_AT_DB2C958).unwrap();
+            for (i, id) in legacy_ids.iter().enumerate() {
+                let at = format!("2026-12-1{}T00:00:00+00:00", i + 1);
+                let payload = legacy_snapshot_payload(*id, &at);
+                // The old format still parses with the new code.
+                let parsed: PortfolioSnapshot = serde_json::from_str(&payload).unwrap();
+                assert_eq!(parsed.source, None);
+                assert_eq!(parsed.fx_source, pbai_core::FxSource::Unknown);
+                assert_eq!(parsed.cash_for(Currency::Usd), Some(Decimal::ZERO));
+                conn.execute(
+                    "INSERT INTO portfolio_snapshots
+                     (id, captured_at, fx_usd_krw, total_krw, track_a_krw, track_b_krw, payload_json)
+                     VALUES (?1, ?2, '1400', '0', '0', '0', ?3)",
+                    params![id.to_string(), at, payload],
+                )
+                .unwrap();
+            }
+            schema_before = schema_rows(&conn);
+            payloads_before = legacy_ids.iter().map(|id| payload_bytes(&conn, *id)).collect();
+        }
+
+        // Open with the new code, run the source lookups, store one new snapshot.
+        {
+            let store = Storage::open(&path).unwrap();
+            for source in [DataSource::Live, DataSource::Mock] {
+                assert!(store.latest_snapshot(source).unwrap().is_none());
+                assert!(store.latest_complete_snapshot(source).unwrap().is_none());
+            }
+            store
+                .save_snapshot(&snap_at(10, Some(DataSource::Live), complete_cash()))
+                .unwrap();
+            assert!(store.latest_snapshot(DataSource::Live).unwrap().is_some());
+        }
+
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(schema_rows(&conn), schema_before, "table definitions changed");
+        for (id, before) in legacy_ids.iter().zip(&payloads_before) {
+            assert_eq!(&payload_bytes(&conn, *id), before, "legacy payload {id} changed");
+        }
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM portfolio_snapshots", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

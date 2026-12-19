@@ -445,6 +445,18 @@ pub fn compute_portfolio_quant(
 
     // 5. Deterministic Korean risk warnings
     let mut warnings = Vec::new();
+    if !analytics.data_quality.totals_complete {
+        warnings.push(
+            "현금 빠짐으로 총자산이 불완전합니다: 원화 VaR/CVaR 금액은 불완전 값입니다 (비율 지표는 보유 종목 수익률만 사용)."
+                .to_string(),
+        );
+    }
+    if analytics.data_quality.fx_estimated {
+        warnings.push(format!(
+            "USD/KRW 환율이 {}입니다: 원화 VaR/CVaR 금액과 달러 종목 비중은 추정 값입니다.",
+            analytics.data_quality.fx_source.label_ko()
+        ));
+    }
     if let Some((a, b, c)) = &correlation.highest_pair {
         if *c >= dec!(0.85) {
             warnings.push(format!(
@@ -515,13 +527,13 @@ mod tests {
     }
 
     fn two_asset_analytics() -> PortfolioAnalytics {
-        let snap = PortfolioSnapshot {
-            id: Uuid::new_v4(),
-            captured_at: Utc::now(),
-            account_seq: 1,
-            account_no_masked: "111***222".to_string(),
-            fx_usd_krw: dec!(1400),
-            holdings: vec![
+        let snap = PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "111***222".to_string(),
+            crate::domain::FxRate::fetched(dec!(1400)),
+            vec![
                 Holding {
                     symbol: "AAA".to_string(),
                     name: "Asset A".to_string(),
@@ -553,11 +565,17 @@ mod tests {
                     profit_loss_rate: Decimal::ZERO,
                 },
             ],
-            cash: vec![CashBalance {
-                currency: Currency::Krw,
-                buying_power: dec!(500000),
-            }],
-        };
+            vec![
+                CashBalance {
+                    currency: Currency::Krw,
+                    buying_power: dec!(500000),
+                },
+                CashBalance {
+                    currency: Currency::Usd,
+                    buying_power: Decimal::ZERO,
+                },
+            ],
+        );
         compute_analytics(&snap, &IpsPolicy::default(), None)
     }
 
@@ -630,5 +648,17 @@ mod tests {
         assert_eq!(report.aligned_days, 0);
         assert_eq!(report.annualized_volatility_pct, Decimal::ZERO);
         assert!(!report.warnings.is_empty());
+    }
+
+    #[test]
+    fn estimated_fx_adds_a_quant_warning() {
+        let mut analytics = two_asset_analytics();
+        let empty = BTreeMap::new();
+        let fetched = compute_portfolio_quant(&analytics, &empty, dec!(3.5));
+        assert!(!fetched.warnings.iter().any(|w| w.contains("추정 값")));
+        analytics.data_quality.fx_source = crate::domain::FxSource::ConfigFallback;
+        analytics.data_quality.fx_estimated = true;
+        let report = compute_portfolio_quant(&analytics, &empty, dec!(3.5));
+        assert!(report.warnings.iter().any(|w| w.contains("추정 값")));
     }
 }

@@ -46,13 +46,18 @@ pub fn build_preanalysis_prompts(
                   3) Cash-First 리밸런싱 우선순위 및 메인 전략가가 짚어야 할 핵심 질문 3가지"
         .to_string();
 
-    let mut user = format!(
+    let mut user = String::new();
+    if let Some(dq) = crate::prompt::data_quality_section(&analytics.data_quality) {
+        user.push_str(&dq);
+        user.push('\n');
+    }
+    user.push_str(&format!(
         "대상 전략 주기: {} ({})\n\n[IPS]\n{}\n\n[정량 스냅샷]\n{}",
         horizon.label_ko(),
         horizon.as_str(),
         ips_json,
         analytics_json
-    );
+    ));
     if let Some(q) = quant {
         let q_json = serde_json::to_string_pretty(q).unwrap_or_default();
         user.push_str(&format!("\n\n[정량 리스크·상관계수]\n{q_json}"));
@@ -475,15 +480,15 @@ mod tests {
         };
 
         let dummy_ips = IpsPolicy::default();
-        let snap = pbai_core::PortfolioSnapshot {
-            id: uuid::Uuid::new_v4(),
-            captured_at: chrono::Utc::now(),
-            account_seq: 1,
-            account_no_masked: "1234***5678".to_string(),
-            fx_usd_krw: rust_decimal::dec!(1400),
-            holdings: vec![],
-            cash: vec![],
-        };
+        let snap = pbai_core::PortfolioSnapshot::new(
+            uuid::Uuid::new_v4(),
+            chrono::Utc::now(),
+            1,
+            "1234***5678".to_string(),
+            pbai_core::FxRate::fetched(rust_decimal::dec!(1400)),
+            vec![],
+            zero_cash(),
+        );
         let analytics = pbai_core::compute_analytics(&snap, &dummy_ips, None);
 
         let err = client
@@ -544,15 +549,15 @@ mod tests {
     #[test]
     fn shared_preanalysis_prompts_include_analytics_ips_and_optional_quant_rebalance() {
         let ips = IpsPolicy::default();
-        let snap = pbai_core::PortfolioSnapshot {
-            id: uuid::Uuid::new_v4(),
-            captured_at: chrono::Utc::now(),
-            account_seq: 1,
-            account_no_masked: "1234***5678".to_string(),
-            fx_usd_krw: rust_decimal::dec!(1400),
-            holdings: vec![],
-            cash: vec![],
-        };
+        let snap = pbai_core::PortfolioSnapshot::new(
+            uuid::Uuid::new_v4(),
+            chrono::Utc::now(),
+            1,
+            "1234***5678".to_string(),
+            pbai_core::FxRate::fetched(rust_decimal::dec!(1400)),
+            vec![],
+            zero_cash(),
+        );
         let analytics = pbai_core::compute_analytics(&snap, &ips, None);
         let quant = pbai_core::compute_portfolio_quant(
             &analytics,
@@ -563,7 +568,8 @@ mod tests {
             &analytics,
             &ips,
             &pbai_core::RebalanceRequest::default(),
-        );
+        )
+        .expect("complete snapshot yields a plan");
 
         let (sys, usr) = build_preanalysis_prompts(
             &analytics,
@@ -577,5 +583,16 @@ mod tests {
         assert!(usr.contains("[정량 스냅샷]"));
         assert!(usr.contains("[정량 리스크·상관계수]"));
         assert!(usr.contains("[Cash-First 리밸런싱]"));
+    }
+
+    /// Known zero balances; the fixtures used to pass no entries, which read as 0 before.
+    fn zero_cash() -> Vec<pbai_core::CashBalance> {
+        [pbai_core::Currency::Krw, pbai_core::Currency::Usd]
+            .into_iter()
+            .map(|currency| pbai_core::CashBalance {
+                currency,
+                buying_power: rust_decimal::Decimal::ZERO,
+            })
+            .collect()
     }
 }

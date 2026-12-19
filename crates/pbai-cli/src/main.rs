@@ -12,7 +12,7 @@ use pbai_claude::{
 use pbai_core::{
     compute_analytics, compute_portfolio_quant, compute_technicals, run_backtest,
     simulate_rebalance, ActionStatus, AgentPreset, AgentRole, AgentRoutingPolicy, AppConfig,
-    BacktestConfig, EffortLevel, OhlcBar, PipelineKind, PortfolioAnalytics, ProcessTracker,
+    BacktestConfig, DataSource, EffortLevel, OhlcBar, PipelineKind, PortfolioAnalytics, ProcessTracker,
     ProgressHook, ProgressSnapshot, RebalanceMode, RebalanceRequest, RebalanceSchedule,
     StrategyHorizon, StrategyReport, Track, WatchlistItem,
 };
@@ -472,6 +472,15 @@ async fn cmd_ip() -> Result<()> {
     Ok(())
 }
 
+/// Source whose history a command may compare against; MOCK and LIVE never mix.
+fn source_of(mock: bool) -> DataSource {
+    if mock {
+        DataSource::Mock
+    } else {
+        DataSource::Live
+    }
+}
+
 fn make_provider(cfg: &AppConfig, mock: bool) -> Result<Arc<dyn TossDataProvider>> {
     if mock {
         Ok(Arc::new(MockTossClient::new(cfg.toss.default_usd_krw_rate)))
@@ -513,7 +522,7 @@ async fn cmd_portfolio(cfg: &AppConfig, mock: bool) -> Result<()> {
     let store = Storage::open(&cfg.storage.db_path)?;
     let overrides = store.list_asset_overrides()?;
     let ips = store.get_ips_policy()?;
-    let prior = store.latest_snapshot()?;
+    let prior = store.latest_complete_snapshot(source_of(mock))?;
     tracker.complete_stage(0, None);
 
     tracker.start_stage(1, Some(if mock { "MOCK" } else { "LIVE" }.to_string()));
@@ -565,7 +574,7 @@ async fn cmd_analyze(
     let mut store = Storage::open(&cfg.storage.db_path)?;
     let overrides = store.list_asset_overrides()?;
     let ips = store.get_ips_policy()?;
-    let prior = store.latest_snapshot()?;
+    let prior = store.latest_complete_snapshot(source_of(mock))?;
 
     tracker.start_stage(0, Some(if mock { "MOCK" } else { "LIVE" }.to_string()));
     let provider = make_provider(cfg, mock)?;
@@ -596,7 +605,7 @@ async fn cmd_analyze(
     tracker.start_stage(1, None);
     let analytics = compute_analytics(&snapshot, &ips, prior.as_ref());
     let quant_report = compute_portfolio_quant(&analytics, &candles_map, dec!(3.5));
-    let rebalance_plan = simulate_rebalance(
+    let rebalance_result = simulate_rebalance(
         &analytics,
         &ips,
         &RebalanceRequest {
@@ -604,6 +613,7 @@ async fn cmd_analyze(
             ..Default::default()
         },
     );
+    let rebalance_plan = rebalance_result.as_ref().ok().cloned();
     tracker.complete_stage(1, Some(format!("Sharpe {}", quant_report.sharpe_ratio)));
 
     tracker.start_stage(2, None);
@@ -632,7 +642,7 @@ async fn cmd_analyze(
             upper_reports,
             latest_same_horizon_report: latest_same,
             quant_report: Some(quant_report.clone()),
-            rebalance_plan: Some(rebalance_plan.clone()),
+            rebalance_plan: rebalance_plan.clone(),
             subagent_brief: None,
             user_note: note,
         };
@@ -661,14 +671,27 @@ async fn cmd_analyze(
             quant_report.diversification_ratio,
             quant_report.warnings.len()
         );
-        println!(
-            "- 리밸런싱 주입: 예산 {}원, L1 괴리 {}%p -> {}%p, 제안 {}건",
-            fmt_num(rebalance_plan.total_deployable_krw),
-            rebalance_plan.drift_l1_before_pct,
-            rebalance_plan.drift_l1_after_pct,
-            rebalance_plan.suggestions.len()
-        );
+        match &rebalance_result {
+            Ok(plan) => println!(
+                "- 리밸런싱 주입: 예산 {}원, L1 괴리 {}%p -> {}%p, 제안 {}건",
+                fmt_num(plan.total_deployable_krw),
+                plan.drift_l1_before_pct,
+                plan.drift_l1_after_pct,
+                plan.suggestions.len()
+            ),
+            Err(withheld) => println!("- 리밸런싱 주입 안 함: {withheld}"),
+        }
+        for n in analytics.data_quality.notices() {
+            println!("- 자료 품질: {n}");
+        }
         return Ok(());
+    }
+
+    // Missing or estimated inputs: stop before any paid model call (subagent included).
+    if !analytics.data_quality.is_complete() {
+        let msg = incomplete_strategy_message(&analytics.data_quality);
+        tracker.fail_stage(3, msg.clone());
+        return Err(anyhow!(msg));
     }
 
     let subagent_brief = if cfg.claude.is_configured() || cfg.openai.is_configured() {
@@ -688,7 +711,7 @@ async fn cmd_analyze(
             &ips,
             horizon,
             Some(&quant_report),
-            Some(&rebalance_plan),
+            rebalance_plan.as_ref(),
         )
         .await
         {
@@ -720,7 +743,7 @@ async fn cmd_analyze(
         upper_reports,
         latest_same_horizon_report: latest_same,
         quant_report: Some(quant_report),
-        rebalance_plan: Some(rebalance_plan),
+        rebalance_plan,
         subagent_brief,
         user_note: note,
     };
@@ -1145,12 +1168,21 @@ async fn cmd_rebalance(
         ..Default::default()
     };
 
-    let plan = simulate_rebalance(&analytics, &ips, &req);
-
     println!(
         "=== PBai 2-Track 리밸런싱 시뮬레이션 ({}) ===",
         if mock { "MOCK" } else { "LIVE" }
     );
+    for n in analytics.data_quality.notices() {
+        println!("! 자료 품질: {n}");
+    }
+    let plan = match simulate_rebalance(&analytics, &ips, &req) {
+        Ok(plan) => plan,
+        Err(withheld) => {
+            println!("{withheld}");
+            println!("현금 사용 계획은 모든 현금 잔액이 확인될 때만 만듭니다. 저장하지 않았습니다.");
+            return Ok(());
+        }
+    };
     println!("- 방식: {}", plan.mode.label_ko());
     println!(
         "- 신규 예산: {}원 | 초과현금 활용: {}원 | 축소 매도: {}원 | 총 배분 가능: {}원",
@@ -1201,8 +1233,15 @@ async fn cmd_rebalance(
     }
 
     if save {
-        let id = store.save_rebalance_plan(&plan)?;
-        println!("\n저장 완료: rebalance_plans id={}", &id.to_string()[..8]);
+        if plan.fx_source.is_fetched() {
+            let id = store.save_rebalance_plan(&plan)?;
+            println!("\n저장 완료: rebalance_plans id={}", &id.to_string()[..8]);
+        } else {
+            println!(
+                "\n저장하지 않음: USD/KRW 환율이 {}이라 확정 계획으로 저장할 수 없습니다.",
+                plan.fx_source.label_ko()
+            );
+        }
     }
     Ok(())
 }
@@ -1224,6 +1263,14 @@ async fn cmd_backtest(
     let provider = make_provider(cfg, mock)?;
     let snapshot = provider.fetch_portfolio_snapshot(&overrides).await?;
     let analytics = compute_analytics(&snapshot, &ips, None);
+    // Target weights come from KRW-converted holdings, so only an estimated rate affects them;
+    // missing cash does not change the relative weights (run_backtest renormalises).
+    if analytics.data_quality.fx_estimated {
+        eprintln!(
+            "! 자료 품질: USD/KRW 환율이 {}입니다. 백테스트 목표 비중(달러 종목)은 추정 환율 기준입니다.",
+            analytics.data_quality.fx_source.label_ko()
+        );
+    }
 
     let mut candles_map: BTreeMap<String, Vec<OhlcBar>> = BTreeMap::new();
     let mut weights: BTreeMap<String, Decimal> = BTreeMap::new();
@@ -1258,8 +1305,11 @@ async fn cmd_backtest(
         risk_free_rate_pct: dec!(3.5),
     };
 
+    // Provenance travels with the result so a stored run is never mistaken for another source's
+    // or for one built on a fetched rate.
     let selected = run_backtest(&base_cfg, &candles_map)
-        .ok_or_else(|| anyhow!("공통 거래일이 부족하여 백테스트를 실행할 수 없습니다"))?;
+        .ok_or_else(|| anyhow!("공통 거래일이 부족하여 백테스트를 실행할 수 없습니다"))?
+        .with_provenance(source_of(mock), analytics.data_quality.fx_source);
     let baseline = run_backtest(
         &BacktestConfig {
             schedule: RebalanceSchedule::BuyAndHold,
@@ -1297,8 +1347,13 @@ async fn cmd_backtest(
     }
 
     if save {
-        let id = store.save_backtest_run(&selected)?;
-        println!("\n저장 완료: backtest_runs id={}", &id.to_string()[..8]);
+        match selected.save_blocker() {
+            None => {
+                let id = store.save_backtest_run(&selected)?;
+                println!("\n저장 완료: backtest_runs id={}", &id.to_string()[..8]);
+            }
+            Some(reason) => println!("\n저장하지 않음: {reason}"),
+        }
     }
     Ok(())
 }
@@ -1309,7 +1364,7 @@ async fn cmd_ask(cfg: &AppConfig, question: &str, mock: bool, dry_run: bool) -> 
     let ips = store.get_ips_policy()?;
     let provider = make_provider(cfg, mock)?;
     let snapshot = provider.fetch_portfolio_snapshot(&overrides).await?;
-    let prior = store.latest_snapshot()?;
+    let prior = store.latest_complete_snapshot(source_of(mock))?;
     let analytics = compute_analytics(&snapshot, &ips, prior.as_ref());
 
     let mut candles_map: BTreeMap<String, Vec<OhlcBar>> = BTreeMap::new();
@@ -1321,6 +1376,7 @@ async fn cmd_ask(cfg: &AppConfig, question: &str, mock: bool, dry_run: bool) -> 
         }
     }
     let quant = compute_portfolio_quant(&analytics, &candles_map, dec!(3.5));
+    // Withheld (missing cash) plans are left out of the prompt instead of being sent as zeros.
     let rebalance = simulate_rebalance(
         &analytics,
         &ips,
@@ -1328,7 +1384,8 @@ async fn cmd_ask(cfg: &AppConfig, question: &str, mock: bool, dry_run: bool) -> 
             new_cash_krw: ips.monthly_contribution_krw,
             ..Default::default()
         },
-    );
+    )
+    .ok();
 
     let mut active_reports = Vec::new();
     for h in [
@@ -1341,13 +1398,14 @@ async fn cmd_ask(cfg: &AppConfig, question: &str, mock: bool, dry_run: bool) -> 
             active_reports.push(rep);
         }
     }
-    let latest_bt = store.list_backtest_runs(1)?.into_iter().next().map(|(_, _, r)| r);
+    // Only a run of this source on a fetched rate; older runs without a source are "이전 기록".
+    let latest_bt = store.latest_backtest_for_prompt(source_of(mock))?;
 
     let system_prompt = build_advisor_system_prompt(
         Some(&analytics),
         &ips,
         Some(&quant),
-        Some(&rebalance),
+        rebalance.as_ref(),
         &active_reports,
         latest_bt.as_ref(),
     );
@@ -1364,14 +1422,20 @@ async fn cmd_ask(cfg: &AppConfig, question: &str, mock: bool, dry_run: bool) -> 
             system_prompt.chars().count() / 4
         );
         println!(
-            "- 포함 데이터: 2-Track 스냅샷({}종목), 퀀트({}거래일, Sharpe {}), Cash-First 리밸런싱({}건), 활성 전략({}건), 백테스트({}건)",
+            "- 포함 데이터: 2-Track 스냅샷({}종목), 퀀트({}거래일, Sharpe {}), Cash-First 리밸런싱({}), 활성 전략({}건), 백테스트({}건)",
             analytics.holdings.len(),
             quant.aligned_days,
             quant.sharpe_ratio,
-            rebalance.suggestions.len(),
+            rebalance
+                .as_ref()
+                .map(|p| format!("{}건", p.suggestions.len()))
+                .unwrap_or_else(|| "보류".to_string()),
             active_reports.len(),
             usize::from(latest_bt.is_some())
         );
+        for n in analytics.data_quality.notices() {
+            println!("- 자료 품질: {n}");
+        }
         return Ok(());
     }
 
@@ -1452,42 +1516,95 @@ fn cmd_watchlist_remove(cfg: &AppConfig, symbol: &str) -> Result<()> {
 }
 
 fn print_analytics_dashboard(a: &PortfolioAnalytics, is_mock: bool) {
-    println!(
+    print!("{}", render_analytics_dashboard(a, is_mock));
+}
+
+/// Formats an optional amount with its unit; a missing value prints as "빠짐", never as 0.
+fn fmt_opt_amount(d: Option<Decimal>, unit: &str) -> String {
+    match d {
+        Some(v) if unit == "$" => format!("${}", fmt_num(v)),
+        Some(v) => format!("{}{unit}", fmt_num(v)),
+        None => "빠짐".to_string(),
+    }
+}
+
+fn fmt_opt_pct(d: Option<Decimal>) -> String {
+    d.map(|v| format!("{v}%")).unwrap_or_else(|| "빠짐".to_string())
+}
+
+/// Builds the portfolio dashboard text. Missing cash prints as "빠짐" and partial totals carry
+/// an "불완전" tag; the same notices go to the AI prompts (`DataQuality::notices`).
+fn render_analytics_dashboard(a: &PortfolioAnalytics, is_mock: bool) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let q = &a.data_quality;
+    let mut partial = if q.totals_complete {
+        String::new()
+    } else {
+        format!(
+            " [불완전: {}]",
+            q.cash_withheld_reason().unwrap_or_else(|| "현금 빠짐".to_string())
+        )
+    };
+    if q.fx_estimated {
+        partial.push_str(" [원화 환산 추정]");
+    }
+
+    let _ = writeln!(
+        out,
         "=== PBai 2-Track 포트폴리오 현황 ({}) ===",
         if is_mock { "MOCK" } else { "LIVE" }
     );
-    println!(
-        "계좌: {} | 기준시각: {} | USD/KRW: {}원",
+    let notices = q.notices();
+    if !notices.is_empty() {
+        let _ = writeln!(out, "[자료 품질]");
+        for n in &notices {
+            let _ = writeln!(out, "  ! {n}");
+        }
+    }
+    let fx_tag = if q.fx_estimated {
+        format!(" [추정: {}]", q.fx_source.label_ko())
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "계좌: {} | 기준시각: {} | USD/KRW: {}원{fx_tag}",
         a.account_no_masked,
         a.captured_at.format("%Y-%m-%d %H:%M UTC"),
         a.fx_usd_krw
     );
-    println!(
-        "총 자산: {}원 (${}) | 총 평가손익: {}원 ({}%) | 총 현금: {}원 ({}%)",
+    let _ = writeln!(
+        out,
+        "총 자산: {}원 (${}){partial} | 총 평가손익: {}원 ({}%) | 총 현금: {} ({})",
         fmt_num(a.total_krw),
         fmt_num(a.total_usd_equivalent),
         fmt_num(a.total_profit_loss_krw),
         a.total_profit_loss_rate_pct,
-        fmt_num(a.total_cash_krw),
-        a.total_cash_pct
+        fmt_opt_amount(a.total_cash_krw, "원"),
+        fmt_opt_pct(a.total_cash_pct)
     );
 
-    println!("\n[트랙별 배분 & 괴리율]");
-    println!(
-        "- {}: {}원 | 현재 {}% (목표 {}%, 괴리 {}%p) | 손익 {}원 ({}%)",
+    let _ = writeln!(out, "\n[트랙별 배분 & 괴리율]{partial}");
+    let _ = writeln!(
+        out,
+        "- {}: {}원 (현금 {}) | 현재 {}% (목표 {}%, 괴리 {}%p) | 손익 {}원 ({}%)",
         a.track_a.track.label(),
         fmt_num(a.track_a.total_krw),
+        fmt_opt_amount(a.track_a.cash_krw, "원"),
         a.track_a.portfolio_weight_pct,
         a.track_a.target_weight_pct,
         a.track_a.drift_pct,
         fmt_num(a.track_a.profit_loss_krw),
         a.track_a.profit_loss_rate_pct
     );
-    println!(
-        "- {}: {}원 (${}) | 현재 {}% (목표 {}%, 괴리 {}%p) | 손익 {}원 ({}%)",
+    let _ = writeln!(
+        out,
+        "- {}: {}원 ({}) (현금 {}) | 현재 {}% (목표 {}%, 괴리 {}%p) | 손익 {}원 ({}%)",
         a.track_b.track.label(),
         fmt_num(a.track_b.total_krw),
-        fmt_num(a.track_b.total_usd.unwrap_or_default()),
+        fmt_opt_amount(a.track_b.total_usd, "$"),
+        fmt_opt_amount(a.track_b.cash_krw, "원"),
         a.track_b.portfolio_weight_pct,
         a.track_b.target_weight_pct,
         a.track_b.drift_pct,
@@ -1495,21 +1612,24 @@ fn print_analytics_dashboard(a: &PortfolioAnalytics, is_mock: bool) {
         a.track_b.profit_loss_rate_pct
     );
 
-    println!("\n[실질 기초자산 & 환노출 분해]");
-    println!(
-        "- 실질 지역 노출: 한국 {}% / 글로벌(미국 등) {}% / 현금 {}%",
+    let _ = writeln!(out, "\n[실질 기초자산 & 환노출 분해]{partial}");
+    let _ = writeln!(
+        out,
+        "- 실질 지역 노출: 한국 {}% / 글로벌(미국 등) {}% / 현금 {}",
         a.geography_exposure.kr_underlying_pct,
         a.geography_exposure.global_underlying_pct,
-        a.geography_exposure.cash_pct
+        fmt_opt_pct(a.geography_exposure.cash_pct)
     );
-    println!(
+    let _ = writeln!(
+        out,
         "- 실질 통화 노출: 원화/환헤지(H) {}% / 달러환노출(직접+UH) {}%",
         a.currency_exposure.krw_effective_pct, a.currency_exposure.usd_fx_effective_pct
     );
 
-    println!("\n[보유 종목 ({}건)]", a.holdings.len());
+    let _ = writeln!(out, "\n[보유 종목 ({}건)]{partial}", a.holdings.len());
     for h in &a.holdings {
-        println!(
+        let _ = writeln!(
+            out,
             "  {:<8} {:<24} | {:<14} | {:<20} | 비중 {:>5}% | 수익률 {:>6}% | 평가 {}원",
             h.symbol,
             h.name,
@@ -1521,21 +1641,46 @@ fn print_analytics_dashboard(a: &PortfolioAnalytics, is_mock: bool) {
         );
     }
 
-    println!("\n[월 신규 자금 배분 참고 ({})]", a.contribution_guidance.fx_regime);
-    println!(
-        "- 월 적립금 {}원 -> Track A: {}원 / Track B: {}원",
-        fmt_num(a.contribution_guidance.monthly_contribution_krw),
-        fmt_num(a.contribution_guidance.suggested_track_a_krw),
-        fmt_num(a.contribution_guidance.suggested_track_b_krw)
-    );
-    println!("  사유: {}", a.contribution_guidance.rationale);
-
-    if !a.rule_warnings.is_empty() {
-        println!("\n[정량 룰 경고]");
-        for w in &a.rule_warnings {
-            println!("  ! {w}");
+    match &a.contribution_guidance {
+        Some(g) => {
+            let _ = writeln!(out, "\n[월 신규 자금 배분 참고 ({})]", g.fx_regime);
+            let _ = writeln!(
+                out,
+                "- 월 적립금 {}원 -> Track A: {}원 / Track B: {}원",
+                fmt_num(g.monthly_contribution_krw),
+                fmt_num(g.suggested_track_a_krw),
+                fmt_num(g.suggested_track_b_krw)
+            );
+            let _ = writeln!(out, "  사유: {}", g.rationale);
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "\n[월 신규 자금 배분 참고]\n- 보류: {}",
+                q.incomplete_reason().unwrap_or_else(|| "자료 불완전".to_string())
+            );
         }
     }
+
+    if !a.rule_warnings.is_empty() {
+        let _ = writeln!(out, "\n[정량 룰 경고]");
+        for w in &a.rule_warnings {
+            let _ = writeln!(out, "  ! {w}");
+        }
+    }
+    out
+}
+
+/// Why `analyze` stops before calling a model, listing each missing or estimated input.
+fn incomplete_strategy_message(quality: &pbai_core::DataQuality) -> String {
+    let mut msg = String::from(
+        "자료가 불완전하여 전략 분석을 중단했습니다 (모델 호출 없음, 리포트 저장 없음):",
+    );
+    for n in quality.notices() {
+        msg.push_str(&format!("\n  - {n}"));
+    }
+    msg.push_str("\n  --dry-run으로 프롬프트 구성은 확인할 수 있습니다.");
+    msg
 }
 
 fn print_saved_report_summary(report: &StrategyReport) {
@@ -1577,4 +1722,156 @@ fn fmt_num(d: Decimal) -> String {
     }
     let formatted: String = out.chars().rev().collect();
     format!("{sign}{formatted}")
+}
+
+#[cfg(test)]
+mod tests {
+    use pbai_core::{Currency, IpsPolicy};
+
+    use super::*;
+
+    /// Mock snapshot -> save -> reload -> analytics -> dashboard text, all offline.
+    async fn dashboard_after_reload(client: MockTossClient) -> (String, pbai_core::PortfolioSnapshot) {
+        let store = Storage::open_in_memory().unwrap();
+        let snapshot = client.fetch_portfolio_snapshot(&[]).await.unwrap();
+        store.save_snapshot(&snapshot).unwrap();
+        let reloaded = store.list_snapshots(1).unwrap().remove(0);
+        assert_eq!(reloaded.id, snapshot.id);
+        let analytics = compute_analytics(&reloaded, &IpsPolicy::default(), None);
+        (render_analytics_dashboard(&analytics, true), reloaded)
+    }
+
+    #[tokio::test]
+    async fn failed_cash_lookup_prints_missing_after_save_and_reload() {
+        let (text, reloaded) =
+            dashboard_after_reload(MockTossClient::default().with_cash_lookup_failure(Currency::Usd))
+                .await;
+        assert_eq!(reloaded.cash_for(Currency::Usd), None);
+        assert!(text.contains("USD 매수 가능 금액 조회 실패: 빠짐"), "{text}");
+        assert!(text.contains("총 현금: 빠짐 (빠짐)"), "{text}");
+        assert!(text.contains("(현금 빠짐)"), "{text}");
+        assert!(text.contains("[불완전: USD 현금 빠짐]"), "{text}");
+        assert!(text.contains("- 보류: USD 현금 빠짐"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn real_zero_cash_prints_zero() {
+        let (text, reloaded) = dashboard_after_reload(
+            MockTossClient::default()
+                .with_cash(Currency::Usd, Decimal::ZERO)
+                .with_cash(Currency::Krw, Decimal::ZERO),
+        )
+        .await;
+        assert_eq!(reloaded.cash_for(Currency::Usd), Some(Decimal::ZERO));
+        assert!(text.contains("총 현금: 0원 (0%)"), "{text}");
+        assert!(!text.contains("빠짐"), "{text}");
+        assert!(!text.contains("불완전"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn fallback_fx_is_marked_after_save_and_reload() {
+        let (text, reloaded) =
+            dashboard_after_reload(MockTossClient::default().with_fx_lookup_failure()).await;
+        assert_eq!(reloaded.fx_source, pbai_core::FxSource::ConfigFallback);
+        assert!(text.contains("USD/KRW: 1415.50원 [추정: 대체값(기본 환율)]"), "{text}");
+        assert!(text.contains("[원화 환산 추정]"), "{text}");
+        assert!(text.contains("- 보류: USD/KRW 추정 환율"), "{text}");
+        let msg = incomplete_strategy_message(
+            &compute_analytics(&reloaded, &IpsPolicy::default(), None).data_quality,
+        );
+        assert!(msg.contains("USD/KRW 환율이 대체값"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn fetched_fx_has_no_estimate_mark() {
+        let (text, reloaded) = dashboard_after_reload(MockTossClient::default()).await;
+        assert_eq!(reloaded.fx_source, pbai_core::FxSource::Fetched);
+        assert!(!text.contains("추정"), "{text}");
+    }
+
+    /// Runs the same steps as `cmd_backtest` on the mock provider (no network).
+    async fn mock_backtest(client: MockTossClient) -> pbai_core::BacktestResult {
+        let snapshot = client.fetch_portfolio_snapshot(&[]).await.unwrap();
+        let analytics = compute_analytics(&snapshot, &IpsPolicy::default(), None);
+        let provider: Arc<dyn TossDataProvider> = Arc::new(client);
+        let mut candles = BTreeMap::new();
+        let mut weights = BTreeMap::new();
+        for h in analytics.holdings.iter().take(2) {
+            candles.insert(
+                h.symbol.clone(),
+                fetch_symbol_bars(&provider, &h.symbol, 60).await.unwrap(),
+            );
+            weights.insert(h.symbol.clone(), h.portfolio_weight_pct);
+        }
+        run_backtest(
+            &BacktestConfig {
+                initial_capital_krw: dec!(10_000_000),
+                monthly_contribution_krw: Decimal::ZERO,
+                target_weights_pct: weights,
+                schedule: RebalanceSchedule::Monthly,
+                fee_bps: dec!(10),
+                risk_free_rate_pct: dec!(3.5),
+            },
+            &candles,
+        )
+        .unwrap()
+        .with_provenance(source_of(true), analytics.data_quality.fx_source)
+    }
+
+    #[tokio::test]
+    async fn backtest_on_fallback_fx_is_not_saved_and_only_matching_runs_reach_the_prompt() {
+        let store = Storage::open_in_memory().unwrap();
+        let estimated = mock_backtest(MockTossClient::default().with_fx_lookup_failure()).await;
+        assert!(estimated.save_blocker().is_some());
+        assert!(store.save_backtest_run(&estimated).is_err());
+
+        let fetched = mock_backtest(MockTossClient::default()).await;
+        assert!(fetched.save_blocker().is_none());
+        store.save_backtest_run(&fetched).unwrap();
+
+        let ips = IpsPolicy::default();
+        let marker = "[최근 저장된 백테스트";
+        let for_mock = store.latest_backtest_for_prompt(source_of(true)).unwrap();
+        let prompt = build_advisor_system_prompt(None, &ips, None, None, &[], for_mock.as_ref());
+        assert!(prompt.contains(marker));
+
+        let for_live = store.latest_backtest_for_prompt(source_of(false)).unwrap();
+        assert!(for_live.is_none(), "a MOCK run must not reach a LIVE prompt");
+        let prompt = build_advisor_system_prompt(None, &ips, None, None, &[], for_live.as_ref());
+        assert!(!prompt.contains(marker));
+    }
+
+    #[tokio::test]
+    async fn live_comparison_base_ignores_mock_rows() {
+        let store = Storage::open_in_memory().unwrap();
+        let mock = MockTossClient::default().fetch_portfolio_snapshot(&[]).await.unwrap();
+        store.save_snapshot(&mock).unwrap();
+        assert!(store
+            .latest_complete_snapshot(source_of(false))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .latest_complete_snapshot(source_of(true))
+                .unwrap()
+                .unwrap()
+                .id,
+            mock.id
+        );
+    }
+
+    #[tokio::test]
+    async fn analyze_stop_message_names_each_problem_and_dry_run() {
+        let snapshot = MockTossClient::default()
+            .with_cash_lookup_failure(Currency::Krw)
+            .with_cash_lookup_failure(Currency::Usd)
+            .fetch_portfolio_snapshot(&[])
+            .await
+            .unwrap();
+        let analytics = compute_analytics(&snapshot, &IpsPolicy::default(), None);
+        let msg = incomplete_strategy_message(&analytics.data_quality);
+        assert!(msg.contains("KRW 매수 가능 금액 조회 실패"));
+        assert!(msg.contains("USD 매수 가능 금액 조회 실패"));
+        assert!(msg.contains("--dry-run"));
+    }
 }

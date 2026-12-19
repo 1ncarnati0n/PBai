@@ -5,18 +5,20 @@ use rust_decimal::{dec, Decimal};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    AssetClass, Currency, FxExposure, Holding, IpsPolicy, PortfolioSnapshot, Track,
+    AssetClass, CashStatus, Currency, DataSource, FxExposure, FxSource, Holding, IpsPolicy, PortfolioSnapshot,
+    Track, CASH_CURRENCIES,
 };
 
 /// Metric summary for a single asset class inside a track.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetClassMetric {
     pub asset_class: AssetClass,
-    pub value_krw: Decimal,
-    pub track_weight_pct: Decimal,
+    /// `None` for a cash class whose balance is missing.
+    pub value_krw: Option<Decimal>,
+    pub track_weight_pct: Option<Decimal>,
     pub target_track_weight_pct: Decimal,
-    pub drift_pct: Decimal,
-    pub total_portfolio_weight_pct: Decimal,
+    pub drift_pct: Option<Decimal>,
+    pub total_portfolio_weight_pct: Option<Decimal>,
 }
 
 /// Aggregated metrics for either Track A or Track B.
@@ -26,7 +28,8 @@ pub struct TrackAnalytics {
     pub total_krw: Decimal,
     pub total_usd: Option<Decimal>,
     pub invested_krw: Decimal,
-    pub cash_krw: Decimal,
+    /// `None` when this track's cash balance is missing.
+    pub cash_krw: Option<Decimal>,
     pub profit_loss_krw: Decimal,
     pub profit_loss_usd: Option<Decimal>,
     pub profit_loss_rate_pct: Decimal,
@@ -41,7 +44,8 @@ pub struct TrackAnalytics {
 pub struct GeographyExposureBreakdown {
     pub kr_underlying_pct: Decimal,
     pub global_underlying_pct: Decimal,
-    pub cash_pct: Decimal,
+    /// `None` when any cash balance is missing.
+    pub cash_pct: Option<Decimal>,
 }
 
 /// Effective currency exposure (treating unhedged KR-listed global ETFs as USD-exposed).
@@ -93,16 +97,124 @@ pub struct PeriodChange {
     pub fx_delta_pct: Decimal,
 }
 
+/// What the inputs of one analytics run are missing or estimating.
+///
+/// The same notices are printed by the CLI and placed in the AI prompt, so both apply one rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataQuality {
+    /// Provider of the analysed snapshot (`None` for rows stored before sources were recorded).
+    pub source: Option<DataSource>,
+    /// Currencies whose cash lookup failed.
+    pub missing_cash: Vec<Currency>,
+    /// Currencies with more than one cash entry, treated as missing.
+    pub duplicate_cash: Vec<Currency>,
+    /// False when totals, weights and exposures are partial sums that leave out missing cash.
+    pub totals_complete: bool,
+    /// Source of the USD/KRW rate actually used (a non-positive rate replaced by 1400 counts as
+    /// `ConfigFallback`).
+    pub fx_source: FxSource,
+    /// True when `fx_source` is not `Fetched`: every USD-to-KRW conversion is an estimate.
+    pub fx_estimated: bool,
+}
+
+impl DataQuality {
+    /// `fx_source` is the source of the rate actually used by the calculation.
+    pub fn from_snapshot(snapshot: &PortfolioSnapshot, fx_source: FxSource) -> Self {
+        let mut missing_cash = Vec::new();
+        let mut duplicate_cash = Vec::new();
+        for currency in CASH_CURRENCIES {
+            match snapshot.cash_status(currency) {
+                CashStatus::Known(_) => {}
+                CashStatus::Missing => missing_cash.push(currency),
+                CashStatus::Duplicate => duplicate_cash.push(currency),
+            }
+        }
+        let totals_complete = missing_cash.is_empty() && duplicate_cash.is_empty();
+        Self {
+            source: snapshot.source,
+            missing_cash,
+            duplicate_cash,
+            totals_complete,
+            fx_source,
+            fx_estimated: !fx_source.is_fetched(),
+        }
+    }
+
+    /// True when every cash balance is known.
+    pub fn cash_complete(&self) -> bool {
+        self.missing_cash.is_empty() && self.duplicate_cash.is_empty()
+    }
+
+    /// True when the analytics may be used for comparisons, plans and saved strategies.
+    pub fn is_complete(&self) -> bool {
+        self.cash_complete() && !self.fx_estimated
+    }
+
+    /// One line per problem, shared by the CLI dashboard and the AI prompts.
+    pub fn notices(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for c in &self.missing_cash {
+            out.push(format!(
+                "{c} 매수 가능 금액 조회 실패: 빠짐 (0원이 아님). 총액·비중은 이 현금을 뺀 불완전 값"
+            ));
+        }
+        for c in &self.duplicate_cash {
+            out.push(format!(
+                "{c} 매수 가능 금액 중복 항목: 빠짐으로 처리. 총액·비중은 이 현금을 뺀 불완전 값"
+            ));
+        }
+        if self.fx_estimated {
+            out.push(format!(
+                "USD/KRW 환율이 {}입니다: 달러 자산의 원화 환산·비중은 추정 값",
+                self.fx_source.label_ko()
+            ));
+        }
+        out
+    }
+
+    /// Every missing or estimated input in short form, or `None` when complete.
+    pub fn incomplete_reason(&self) -> Option<String> {
+        let mut parts: Vec<String> = self.cash_withheld_reason().into_iter().collect();
+        if self.fx_estimated {
+            parts.push("USD/KRW 추정 환율".to_string());
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(", "))
+        }
+    }
+
+    /// Short reason used when a cash-dependent calculation is withheld (cash only).
+    pub fn cash_withheld_reason(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        for c in &self.missing_cash {
+            parts.push(format!("{c} 현금 빠짐"));
+        }
+        for c in &self.duplicate_cash {
+            parts.push(format!("{c} 현금 중복 항목"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(", "))
+        }
+    }
+}
+
 /// Full deterministic quantitative analytics computed in Rust from a `PortfolioSnapshot` and `IpsPolicy`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortfolioAnalytics {
     pub captured_at: DateTime<Utc>,
     pub account_no_masked: String,
+    pub data_quality: DataQuality,
     pub fx_usd_krw: Decimal,
+    /// Partial sum when `data_quality.totals_complete` is false.
     pub total_krw: Decimal,
     pub total_usd_equivalent: Decimal,
-    pub total_cash_krw: Decimal,
-    pub total_cash_pct: Decimal,
+    /// `None` when any cash balance is missing.
+    pub total_cash_krw: Option<Decimal>,
+    pub total_cash_pct: Option<Decimal>,
     pub total_profit_loss_krw: Decimal,
     pub total_profit_loss_rate_pct: Decimal,
     pub track_a: TrackAnalytics,
@@ -110,7 +222,9 @@ pub struct PortfolioAnalytics {
     pub geography_exposure: GeographyExposureBreakdown,
     pub currency_exposure: CurrencyExposureBreakdown,
     pub holdings: Vec<HoldingMetric>,
-    pub contribution_guidance: ContributionGuidance,
+    /// `None` when withheld because of missing or estimated inputs (see `rule_warnings`).
+    pub contribution_guidance: Option<ContributionGuidance>,
+    /// `None` without a prior snapshot, or when either side is incomplete.
     pub period_change: Option<PeriodChange>,
     pub rule_warnings: Vec<String>,
 }
@@ -121,15 +235,20 @@ pub fn compute_analytics(
     ips: &IpsPolicy,
     prior_snapshot: Option<&PortfolioSnapshot>,
 ) -> PortfolioAnalytics {
-    let fx = if snapshot.fx_usd_krw > Decimal::ZERO {
-        snapshot.fx_usd_krw
+    let (fx, fx_source) = if snapshot.fx_usd_krw > Decimal::ZERO {
+        (snapshot.fx_usd_krw, snapshot.fx_source)
     } else {
-        dec!(1400)
+        // A substitute rate is an estimate whatever the snapshot claimed.
+        (dec!(1400), FxSource::ConfigFallback)
     };
 
-    let krw_cash = snapshot.cash_for(Currency::Krw);
-    let usd_cash = snapshot.cash_for(Currency::Usd);
-    let usd_cash_krw = round2(usd_cash * fx);
+    let quality = DataQuality::from_snapshot(snapshot, fx_source);
+
+    // `None` stays `None` in every cash field below. Totals use `known_part`, which leaves a
+    // missing balance out of the sum; `quality.totals_complete` marks those totals as partial.
+    let krw_cash: Option<Decimal> = snapshot.cash_for(Currency::Krw);
+    let usd_cash: Option<Decimal> = snapshot.cash_for(Currency::Usd);
+    let usd_cash_krw: Option<Decimal> = usd_cash.map(|v| round2(v * fx));
 
     let mut track_a_invested_krw = Decimal::ZERO;
     let mut track_a_purchase_krw = Decimal::ZERO;
@@ -142,8 +261,8 @@ pub fn compute_analytics(
     let mut class_totals_krw: BTreeMap<u8, (AssetClass, Decimal)> = BTreeMap::new();
     let mut kr_underlying_krw = Decimal::ZERO;
     let mut global_underlying_krw = Decimal::ZERO;
-    let mut krw_effective_krw = krw_cash;
-    let mut usd_effective_krw = usd_cash_krw;
+    let mut krw_effective_krw = known_part(krw_cash);
+    let mut usd_effective_krw = known_part(usd_cash_krw);
 
     for h in &snapshot.holdings {
         let eval_krw = to_krw(h.evaluation_amount, h.currency, fx);
@@ -184,8 +303,8 @@ pub fn compute_analytics(
         }
     }
 
-    let track_a_total_krw = round2(track_a_invested_krw + krw_cash);
-    let track_b_total_usd = round2(track_b_invested_usd + usd_cash);
+    let track_a_total_krw = round2(track_a_invested_krw + known_part(krw_cash));
+    let track_b_total_usd = round2(track_b_invested_usd + known_part(usd_cash));
     let track_b_total_krw = round2(track_b_total_usd * fx);
     let track_b_invested_krw = round2(track_b_invested_usd * fx);
     let track_b_purchase_krw = round2(track_b_purchase_usd * fx);
@@ -193,8 +312,11 @@ pub fn compute_analytics(
 
     let total_krw = round2(track_a_total_krw + track_b_total_krw);
     let total_usd_equivalent = safe_div_round2(total_krw, fx);
-    let total_cash_krw = round2(krw_cash + usd_cash_krw);
-    let total_cash_pct = pct(total_cash_krw, total_krw);
+    let total_cash_krw: Option<Decimal> = match (krw_cash, usd_cash_krw) {
+        (Some(k), Some(u)) => Some(round2(k + u)),
+        _ => None,
+    };
+    let total_cash_pct: Option<Decimal> = total_cash_krw.map(|c| pct(c, total_krw));
 
     let total_purchase_krw = track_a_purchase_krw + track_b_purchase_krw;
     let total_profit_loss_krw = round2(track_a_pl_krw + track_b_pl_krw);
@@ -203,27 +325,30 @@ pub fn compute_analytics(
     let track_a_weight = pct(track_a_total_krw, total_krw);
     let track_b_weight = pct(track_b_total_krw, total_krw);
 
-    let class_val = |c: AssetClass| -> Decimal {
+    let class_val = |c: AssetClass| -> Option<Decimal> {
         match c {
             AssetClass::KrwCash => krw_cash,
             AssetClass::UsdCash => usd_cash_krw,
-            _ => class_totals_krw
-                .get(&asset_class_sort_key(c))
-                .map(|(_, v)| *v)
-                .unwrap_or(Decimal::ZERO),
+            // An asset class with no holdings is a real zero, not a missing value.
+            _ => Some(
+                class_totals_krw
+                    .get(&asset_class_sort_key(c))
+                    .map(|(_, v)| *v)
+                    .unwrap_or(Decimal::ZERO),
+            ),
         }
     };
 
     let build_class_metric = |c: AssetClass, track_total: Decimal, target_in_track: Decimal| {
-        let val = round2(class_val(c));
-        let w_in_track = pct(val, track_total);
+        let val = class_val(c).map(round2);
+        let w_in_track = val.map(|v| pct(v, track_total));
         AssetClassMetric {
             asset_class: c,
             value_krw: val,
             track_weight_pct: w_in_track,
             target_track_weight_pct: target_in_track,
-            drift_pct: round2(w_in_track - target_in_track),
-            total_portfolio_weight_pct: pct(val, total_krw),
+            drift_pct: w_in_track.map(|w| round2(w - target_in_track)),
+            total_portfolio_weight_pct: val.map(|v| pct(v, total_krw)),
         }
     };
 
@@ -232,7 +357,7 @@ pub fn compute_analytics(
         total_krw: track_a_total_krw,
         total_usd: None,
         invested_krw: round2(track_a_invested_krw),
-        cash_krw: round2(krw_cash),
+        cash_krw: krw_cash.map(round2),
         profit_loss_krw: round2(track_a_pl_krw),
         profit_loss_usd: None,
         profit_loss_rate_pct: pct(track_a_pl_krw, track_a_purchase_krw),
@@ -287,29 +412,89 @@ pub fn compute_analytics(
         usd_fx_effective_pct: pct(usd_effective_krw, total_krw),
     };
 
-    let contribution_guidance =
-        compute_contribution_guidance(ips, fx, track_a.drift_pct, track_b.drift_pct);
+    let mut rule_warnings = quality.notices();
 
-    let period_change = prior_snapshot.map(|prior| compute_period_change(total_krw, fx, prior));
+    // Drift and FX regime drive the split; with partial totals the drift is inflated.
+    let contribution_guidance = if quality.is_complete() {
+        Some(compute_contribution_guidance(
+            ips,
+            fx,
+            track_a.drift_pct,
+            track_b.drift_pct,
+        ))
+    } else {
+        None
+    };
 
-    let mut rule_warnings = Vec::new();
+    // A partial current total against a complete prior one would show a fake loss, and an
+    // estimated rate must not be mixed with a fetched one in a performance comparison.
+    let period_change = match prior_snapshot {
+        Some(prior) if quality.is_complete() && prior_is_comparable(prior) => {
+            Some(compute_period_change(total_krw, fx, prior))
+        }
+        _ => None,
+    };
+
+    if let Some(reason) = quality.cash_withheld_reason() {
+        rule_warnings.push(format!(
+            "{reason}: 월 적립금 배분 제안, 기간 변화, 비중·현금·트랙 괴리 경고를 보류합니다"
+        ));
+        return PortfolioAnalytics {
+            captured_at: snapshot.captured_at,
+            account_no_masked: snapshot.account_no_masked.clone(),
+            data_quality: quality,
+            fx_usd_krw: round2(fx),
+            total_krw,
+            total_usd_equivalent,
+            total_cash_krw,
+            total_cash_pct,
+            total_profit_loss_krw,
+            total_profit_loss_rate_pct,
+            track_a,
+            track_b,
+            geography_exposure,
+            currency_exposure,
+            holdings,
+            contribution_guidance,
+            period_change,
+            rule_warnings,
+        };
+    }
+    if quality.fx_estimated {
+        rule_warnings.push(
+            "USD/KRW 추정 환율: 월 적립금 배분 제안과 기간 변화를 보류합니다".to_string(),
+        );
+    } else if prior_snapshot.is_some() && period_change.is_none() {
+        rule_warnings.push(
+            "비교 기준 스냅샷이 불완전하여 기간 변화를 계산하지 않습니다".to_string(),
+        );
+    }
+
+    // Weight warnings stay with an estimated rate, labelled so they are not read as confirmed.
+    let fx_tag = if quality.fx_estimated {
+        " (추정 환율)"
+    } else {
+        ""
+    };
     for hm in &holdings {
         if hm.portfolio_weight_pct > ips.max_single_holding_pct {
             rule_warnings.push(format!(
-                "단일 종목 비중 초과: {} ({}) 현재 {}% > 한도 {}%",
+                "단일 종목 비중 초과: {} ({}) 현재 {}% > 한도 {}%{fx_tag}",
                 hm.name, hm.symbol, hm.portfolio_weight_pct, ips.max_single_holding_pct
             ));
         }
     }
-    if total_krw > Decimal::ZERO && total_cash_pct < ips.min_total_cash_pct {
-        rule_warnings.push(format!(
-            "현금 비중 부족: 현재 {}% < 최소 권고 {}%",
-            total_cash_pct, ips.min_total_cash_pct
-        ));
+    if let Some(cash_pct) = total_cash_pct {
+        if total_krw > Decimal::ZERO && cash_pct < ips.min_total_cash_pct {
+            rule_warnings.push(format!(
+                "현금 비중 부족: 현재 {}% < 최소 권고 {}%{fx_tag}",
+                cash_pct, ips.min_total_cash_pct
+            ));
+        }
     }
     if track_a.drift_pct.abs() >= dec!(5) {
         rule_warnings.push(format!(
-            "트랙 비중 괴리 주의: Track A {}% (목표 {}%, 괴리 {}%p)",
+            "트랙 비중 괴리 주의: Track A {}% (목표 {}%, 괴리 {}%p){fx_tag}",
             track_a.portfolio_weight_pct, track_a.target_weight_pct, track_a.drift_pct
         ));
     }
@@ -317,6 +502,7 @@ pub fn compute_analytics(
     PortfolioAnalytics {
         captured_at: snapshot.captured_at,
         account_no_masked: snapshot.account_no_masked.clone(),
+        data_quality: quality,
         fx_usd_krw: round2(fx),
         total_krw,
         total_usd_equivalent,
@@ -427,6 +613,12 @@ fn compute_contribution_guidance(
     }
 }
 
+/// A prior snapshot is a valid comparison base only when its cash is complete and its FX rate
+/// was fetched (rows stored before `fx_source` existed read as `Unknown` and do not qualify).
+fn prior_is_comparable(prior: &PortfolioSnapshot) -> bool {
+    prior.is_complete()
+}
+
 fn compute_period_change(
     current_total_krw: Decimal,
     current_fx: Decimal,
@@ -443,8 +635,9 @@ fn compute_period_change(
         .iter()
         .map(|h| to_krw(h.evaluation_amount, h.currency, prior_fx))
         .sum();
-    let prior_cash_krw =
-        prior.cash_for(Currency::Krw) + (prior.cash_for(Currency::Usd) * prior_fx);
+    // Callers check `prior_is_comparable` first, so both balances are present here.
+    let prior_cash_krw = known_part(prior.cash_for(Currency::Krw))
+        + known_part(prior.cash_for(Currency::Usd)) * prior_fx;
     let prior_total_krw = round2(prior_holdings_krw + prior_cash_krw);
 
     let delta_krw = round2(current_total_krw - prior_total_krw);
@@ -496,6 +689,12 @@ fn safe_div_round2(numerator: Decimal, denominator: Decimal) -> Decimal {
     }
 }
 
+/// Contribution of an optional amount to a partial sum. Use only where the result is marked
+/// partial by `DataQuality::totals_complete`; never to display or store the amount itself.
+fn known_part(val: Option<Decimal>) -> Decimal {
+    val.unwrap_or(Decimal::ZERO)
+}
+
 fn round2(val: Decimal) -> Decimal {
     val.round_dp(2)
 }
@@ -515,13 +714,26 @@ mod tests {
     use crate::domain::CashBalance;
 
     fn sample_snapshot() -> PortfolioSnapshot {
-        PortfolioSnapshot {
-            id: Uuid::new_v4(),
-            captured_at: Utc::now(),
-            account_seq: 1,
-            account_no_masked: "1234***8901".to_string(),
-            fx_usd_krw: dec!(1400),
-            holdings: vec![
+        sample_snapshot_with_cash(vec![
+            CashBalance {
+                currency: Currency::Krw,
+                buying_power: dec!(250000),
+            },
+            CashBalance {
+                currency: Currency::Usd,
+                buying_power: dec!(500),
+            },
+        ])
+    }
+
+    fn sample_snapshot_with_cash(cash: Vec<CashBalance>) -> PortfolioSnapshot {
+        PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "1234***8901".to_string(),
+            crate::domain::FxRate::fetched(dec!(1400)),
+            vec![
                 Holding {
                     symbol: "005930".to_string(),
                     name: "삼성전자".to_string(),
@@ -568,17 +780,8 @@ mod tests {
                     profit_loss_rate: dec!(11.11),
                 },
             ],
-            cash: vec![
-                CashBalance {
-                    currency: Currency::Krw,
-                    buying_power: dec!(250000),
-                },
-                CashBalance {
-                    currency: Currency::Usd,
-                    buying_power: dec!(500),
-                },
-            ],
-        }
+            cash,
+        )
     }
 
     #[test]
@@ -600,5 +803,136 @@ mod tests {
 
         // Single holding concentration: VOO is 2.8M / 6.5M = 43.08% > 20%
         assert!(!a.rule_warnings.is_empty());
+    }
+
+    #[test]
+    fn missing_cash_stays_missing_and_withholds_dependent_metrics() {
+        let full = sample_snapshot();
+        let snap = sample_snapshot_with_cash(vec![CashBalance {
+            currency: Currency::Krw,
+            buying_power: dec!(250000),
+        }]);
+        let ips = IpsPolicy::default();
+        let a = compute_analytics(&snap, &ips, Some(&full));
+
+        assert_eq!(a.data_quality.missing_cash, vec![Currency::Usd]);
+        assert!(!a.data_quality.totals_complete);
+        assert_eq!(a.track_b.cash_krw, None);
+        assert_eq!(a.track_a.cash_krw, Some(dec!(250000.00)));
+        assert_eq!(a.total_cash_krw, None);
+        assert_eq!(a.total_cash_pct, None);
+        assert_eq!(a.geography_exposure.cash_pct, None);
+        let usd_cash_class = a
+            .track_b
+            .asset_classes
+            .iter()
+            .find(|m| m.asset_class == AssetClass::UsdCash)
+            .unwrap();
+        assert_eq!(usd_cash_class.value_krw, None);
+        assert_eq!(usd_cash_class.drift_pct, None);
+        // Partial total leaves the missing USD cash out instead of counting it as 0 silently.
+        assert_eq!(a.total_krw, dec!(5800000.00));
+        assert!(a.contribution_guidance.is_none());
+        assert!(a.period_change.is_none(), "partial vs complete must not show a fake loss");
+        assert!(a.rule_warnings.iter().any(|w| w.contains("USD 매수 가능 금액 조회 실패: 빠짐")));
+        assert!(!a.rule_warnings.iter().any(|w| w.starts_with("단일 종목 비중 초과")));
+    }
+
+    #[test]
+    fn real_zero_cash_is_a_known_value() {
+        let snap = sample_snapshot_with_cash(vec![
+            CashBalance {
+                currency: Currency::Krw,
+                buying_power: Decimal::ZERO,
+            },
+            CashBalance {
+                currency: Currency::Usd,
+                buying_power: Decimal::ZERO,
+            },
+        ]);
+        let a = compute_analytics(&snap, &IpsPolicy::default(), None);
+        assert!(a.data_quality.totals_complete);
+        assert_eq!(a.total_cash_krw, Some(Decimal::ZERO));
+        assert_eq!(a.track_b.cash_krw, Some(Decimal::ZERO));
+        assert!(a.contribution_guidance.is_some());
+    }
+
+    #[test]
+    fn duplicate_cash_entries_are_reported_apart_from_lookup_failure() {
+        let usd = CashBalance {
+            currency: Currency::Usd,
+            buying_power: dec!(500),
+        };
+        let snap = sample_snapshot_with_cash(vec![
+            CashBalance {
+                currency: Currency::Krw,
+                buying_power: dec!(250000),
+            },
+            usd.clone(),
+            usd,
+        ]);
+        let a = compute_analytics(&snap, &IpsPolicy::default(), None);
+        assert_eq!(a.data_quality.duplicate_cash, vec![Currency::Usd]);
+        assert!(a.data_quality.missing_cash.is_empty());
+        assert_eq!(a.track_b.cash_krw, None);
+        assert!(a.rule_warnings.iter().any(|w| w.contains("중복 항목")));
+        assert!(!a.rule_warnings.iter().any(|w| w.contains("조회 실패")));
+    }
+
+    #[test]
+    fn complete_prior_and_current_produce_period_change() {
+        let prior = sample_snapshot();
+        let a = compute_analytics(&sample_snapshot(), &IpsPolicy::default(), Some(&prior));
+        assert_eq!(a.period_change.unwrap().delta_krw, Decimal::ZERO);
+    }
+
+    fn with_fx(mut snap: PortfolioSnapshot, value: Decimal, source: FxSource) -> PortfolioSnapshot {
+        snap.fx_usd_krw = value;
+        snap.fx_source = source;
+        snap
+    }
+
+    #[test]
+    fn fallback_fx_is_flagged_and_withholds_comparison_but_keeps_weight_warnings() {
+        let prior = sample_snapshot();
+        let snap = with_fx(sample_snapshot(), dec!(1400), FxSource::ConfigFallback);
+        let a = compute_analytics(&snap, &IpsPolicy::default(), Some(&prior));
+        assert!(a.data_quality.fx_estimated);
+        assert_eq!(a.data_quality.fx_source, FxSource::ConfigFallback);
+        assert!(a.data_quality.totals_complete, "cash is complete");
+        assert!(!a.data_quality.is_complete());
+        assert!(a.period_change.is_none());
+        assert!(a.contribution_guidance.is_none());
+        assert!(a
+            .rule_warnings
+            .iter()
+            .any(|w| w.starts_with("단일 종목 비중 초과") && w.ends_with("(추정 환율)")));
+        assert!(a.rule_warnings.iter().any(|w| w.contains("USD/KRW 환율이 대체값")));
+    }
+
+    #[test]
+    fn fetched_fx_has_no_estimate_flag() {
+        let a = compute_analytics(&sample_snapshot(), &IpsPolicy::default(), None);
+        assert!(!a.data_quality.fx_estimated);
+        assert_eq!(a.data_quality.fx_source, FxSource::Fetched);
+        assert!(!a.rule_warnings.iter().any(|w| w.contains("추정")));
+    }
+
+    #[test]
+    fn non_positive_fx_replaced_by_1400_is_flagged_as_fallback() {
+        let snap = with_fx(sample_snapshot(), Decimal::ZERO, FxSource::Fetched);
+        let a = compute_analytics(&snap, &IpsPolicy::default(), None);
+        assert_eq!(a.fx_usd_krw, dec!(1400.00));
+        assert_eq!(a.data_quality.fx_source, FxSource::ConfigFallback);
+        assert!(a.data_quality.fx_estimated);
+    }
+
+    #[test]
+    fn prior_with_unknown_or_fallback_fx_is_not_a_comparison_base() {
+        for source in [FxSource::Unknown, FxSource::ConfigFallback] {
+            let prior = with_fx(sample_snapshot(), dec!(1400), source);
+            let a = compute_analytics(&sample_snapshot(), &IpsPolicy::default(), Some(&prior));
+            assert!(a.period_change.is_none(), "{source:?}");
+        }
     }
 }

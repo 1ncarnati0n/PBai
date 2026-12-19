@@ -160,6 +160,109 @@ pub struct CashBalance {
     pub buying_power: Decimal,
 }
 
+/// Read state of one currency's cash buying power inside a snapshot.
+///
+/// A currency whose lookup failed is stored by leaving its entry out, so the stored JSON keeps the
+/// shape older builds can read. Consumers go through this type (or [`PortfolioSnapshot::cash_for`])
+/// and never see the storage form, so it can later become an explicit per-item status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CashStatus {
+    /// Exactly one entry was fetched. A real zero balance is `Known(0)`.
+    Known(Decimal),
+    /// No entry: the lookup or its parsing failed.
+    Missing,
+    /// More than one entry for the currency: ambiguous, treated as missing.
+    Duplicate,
+}
+
+impl CashStatus {
+    pub fn value(self) -> Option<Decimal> {
+        match self {
+            CashStatus::Known(v) => Some(v),
+            CashStatus::Missing | CashStatus::Duplicate => None,
+        }
+    }
+}
+
+/// Which provider produced a snapshot. Set by the provider itself, never inferred from the
+/// account number or sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataSource {
+    Live,
+    Mock,
+}
+
+impl DataSource {
+    /// The value stored in `payload_json` (`$.source`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DataSource::Live => "live",
+            DataSource::Mock => "mock",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DataSource::Live => "LIVE",
+            DataSource::Mock => "MOCK",
+        }
+    }
+}
+
+/// Where a USD/KRW rate came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FxSource {
+    /// Read from the exchange-rate API (or the mock provider's equivalent response).
+    Fetched,
+    /// The lookup failed or was unusable, so a configured/default rate was substituted.
+    ConfigFallback,
+    /// Not recorded: rows stored before this field existed. Treated as not fetched.
+    #[default]
+    Unknown,
+}
+
+impl FxSource {
+    pub fn is_fetched(self) -> bool {
+        self == FxSource::Fetched
+    }
+
+    pub fn label_ko(self) -> &'static str {
+        match self {
+            FxSource::Fetched => "조회값",
+            FxSource::ConfigFallback => "대체값(기본 환율)",
+            FxSource::Unknown => "출처 미상(이전 기록)",
+        }
+    }
+}
+
+/// A USD/KRW rate together with where it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FxRate {
+    pub value: Decimal,
+    pub source: FxSource,
+}
+
+impl FxRate {
+    pub fn fetched(value: Decimal) -> Self {
+        Self {
+            value,
+            source: FxSource::Fetched,
+        }
+    }
+
+    pub fn fallback(value: Decimal) -> Self {
+        Self {
+            value,
+            source: FxSource::ConfigFallback,
+        }
+    }
+}
+
+/// Settlement currencies whose cash buying power a snapshot is expected to carry.
+pub const CASH_CURRENCIES: [Currency; 2] = [Currency::Krw, Currency::Usd];
+
 /// Point-in-time snapshot of the user's Toss Securities account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortfolioSnapshot {
@@ -167,18 +270,74 @@ pub struct PortfolioSnapshot {
     pub captured_at: DateTime<Utc>,
     pub account_seq: i64,
     pub account_no_masked: String,
+    /// Provider that produced the snapshot. Rows stored before this field existed read as `None`
+    /// and are returned by neither LIVE nor MOCK lookups.
+    #[serde(default)]
+    pub source: Option<DataSource>,
     pub fx_usd_krw: Decimal,
+    /// Always written for new rows; rows stored before it existed read as `Unknown`.
+    #[serde(default)]
+    pub fx_source: FxSource,
     pub holdings: Vec<Holding>,
-    pub cash: Vec<CashBalance>,
+    /// Private so every reader goes through [`PortfolioSnapshot::cash_status`].
+    cash: Vec<CashBalance>,
 }
 
 impl PortfolioSnapshot {
-    pub fn cash_for(&self, currency: Currency) -> Decimal {
-        self.cash
+    /// Builds a snapshot. Pass only the cash entries that were actually fetched; leave a currency
+    /// out when its lookup failed.
+    pub fn new(
+        id: Uuid,
+        captured_at: DateTime<Utc>,
+        account_seq: i64,
+        account_no_masked: String,
+        fx: FxRate,
+        holdings: Vec<Holding>,
+        cash: Vec<CashBalance>,
+    ) -> Self {
+        Self {
+            id,
+            captured_at,
+            account_seq,
+            account_no_masked,
+            source: None,
+            fx_usd_krw: fx.value,
+            fx_source: fx.source,
+            holdings,
+            cash,
+        }
+    }
+
+    /// Stamps the provider that produced this snapshot.
+    pub fn with_source(mut self, source: DataSource) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    pub fn cash_status(&self, currency: Currency) -> CashStatus {
+        let mut found = self.cash.iter().filter(|c| c.currency == currency);
+        match (found.next(), found.next()) {
+            (None, _) => CashStatus::Missing,
+            (Some(c), None) => CashStatus::Known(c.buying_power),
+            (Some(_), Some(_)) => CashStatus::Duplicate,
+        }
+    }
+
+    /// Cash buying power for `currency`, or `None` when it is missing or ambiguous.
+    pub fn cash_for(&self, currency: Currency) -> Option<Decimal> {
+        self.cash_status(currency).value()
+    }
+
+    /// True when every settlement currency has exactly one fetched cash entry.
+    pub fn cash_complete(&self) -> bool {
+        CASH_CURRENCIES
             .iter()
-            .filter(|c| c.currency == currency)
-            .map(|c| c.buying_power)
-            .sum()
+            .all(|c| matches!(self.cash_status(*c), CashStatus::Known(_)))
+    }
+
+    /// True when cash is complete and the FX rate was fetched (a usable comparison base).
+    pub fn is_complete(&self) -> bool {
+        self.cash_complete() && self.fx_source.is_fetched() && self.fx_usd_krw > Decimal::ZERO
     }
 }
 

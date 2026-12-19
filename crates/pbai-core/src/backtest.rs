@@ -4,6 +4,7 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::domain::{DataSource, FxSource};
 use crate::quant::{dec0, dec2, normalize_daily_closes};
 use crate::technicals::OhlcBar;
 
@@ -71,6 +72,45 @@ pub struct BacktestResult {
     pub total_fees_krw: Decimal,
     pub turnover_pct: Decimal,
     pub equity_curve: Vec<EquityPoint>,
+    /// Provider whose holdings set the target weights. `None` until the caller stamps it, and for
+    /// runs stored before this field existed.
+    #[serde(default)]
+    pub source: Option<DataSource>,
+    /// Source of the USD/KRW rate used to turn holdings into target weights. Always written for
+    /// new runs; stored runs from before this field read as `Unknown`.
+    #[serde(default)]
+    pub fx_source: FxSource,
+}
+
+impl BacktestResult {
+    /// Records which provider and which kind of FX rate produced the target weights.
+    pub fn with_provenance(mut self, source: DataSource, fx_source: FxSource) -> Self {
+        self.source = Some(source);
+        self.fx_source = fx_source;
+        self
+    }
+
+    /// Why this run may not be saved, or `None` when it may: it needs a provider and a fetched
+    /// rate, the same rule as rebalance plans.
+    pub fn save_blocker(&self) -> Option<String> {
+        if self.source.is_none() {
+            return Some("출처(LIVE/MOCK)가 기록되지 않은 백테스트는 저장하지 않습니다".to_string());
+        }
+        if !self.fx_source.is_fetched() {
+            return Some(format!(
+                "USD/KRW 환율이 {}인 백테스트는 저장하지 않습니다",
+                self.fx_source.label_ko()
+            ));
+        }
+        None
+    }
+
+    /// True when a stored run may go into an AI prompt for a question about `source`. Runs of
+    /// another provider, runs without a recorded provider ("이전 기록") and runs built on an
+    /// estimated rate are left out.
+    pub fn usable_as_input_for(&self, source: DataSource) -> bool {
+        self.source == Some(source) && self.fx_source.is_fetched()
+    }
 }
 
 /// Runs a deterministic multi-asset backtest over intersecting daily close series of target assets.
@@ -346,6 +386,8 @@ pub fn run_backtest(
         total_fees_krw: dec0(total_fees),
         turnover_pct: dec2(turnover_pct),
         equity_curve,
+        source: None,
+        fx_source: FxSource::Unknown,
     })
 }
 
