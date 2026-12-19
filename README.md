@@ -137,11 +137,32 @@ cp .env.example .env
 
 ## 실행 방법
 
+### 0. Rust 버전
+저장소 루트의 `rust-toolchain.toml`이 Rust **1.99.1**을 고정합니다. Rune(`crates/pbai-app/Cargo.toml`의 rev)이 같은 버전을 고정하기 때문입니다. `rustup`이 있으면 첫 `cargo` 실행 때 이 버전을 자동으로 설치하니 `+1.99.1`을 붙일 필요가 없습니다. 더 낮은 버전으로 빌드하면 cargo가 Rune의 매니페스트를 읽지 못해 `no matching package named rune`이라는 오류를 냅니다. Rune rev를 올릴 때는 이 파일의 버전도 Rune 쪽과 맞춥니다.
+
 ### 1. 데스크톱 앱 실행 (`pbai-app`)
 ```bash
 cargo run -p pbai-app
 ```
-> `.env` 키를 아직 입력하지 않은 상태에서도 자동으로 `MOCK` 모드로 시작해 2-Track 포트폴리오 화면을 바로 확인할 수 있습니다.
+> 앱은 `.env`를 읽지 않고 `MOCK` 모드로 시작하며, 토스나 Claude를 스스로 호출하지 않습니다. 지금은 Rune 최소 셸(탐색, 근거 패널, MOCK 배지)이며 각 화면은 자리 표시입니다(ARCHITECTURE.md §8의 1단계).
+>
+> 화면 없이 확인하려면 `cargo run -p pbai-app -- --snap shell.png [--scene evidence|checklist|tasks|collapsed]`를 씁니다.
+
+#### macOS(맥북)에서 실행
+1. Xcode 명령줄 도구와 rustup을 설치합니다: `xcode-select --install`, 그리고 https://rustup.rs 의 설치 명령.
+2. 이 README가 있는 브랜치를 받아 앱을 실행합니다. 처음 실행할 때는 Rust 1.99.1과 Rune(공개 저장소)을 내려받아 빌드하므로 몇 분 걸립니다.
+   ```bash
+   git clone -b <이 브랜치> https://github.com/1ncarnati0n/PBai.git && cd PBai
+   cargo run -p pbai-app
+   ```
+
+#### Windows(WSL2)에서 실행
+WSLg로 창이 뜹니다. 리눅스 쪽에 한글 글꼴이 없으면 글자가 네모로 나오니, 예를 들어 Windows 글꼴을 사용자 글꼴 폴더에 연결합니다.
+```bash
+mkdir -p ~/.local/share/fonts/windows-ko
+ln -sf /mnt/c/Windows/Fonts/malgun.ttf /mnt/c/Windows/Fonts/malgunbd.ttf ~/.local/share/fonts/windows-ko/
+fc-cache -f ~/.local/share/fonts
+```
 
 ### 2. CLI 실행 (`pbai-cli`)
 ```bash

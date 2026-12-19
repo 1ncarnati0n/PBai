@@ -1,0 +1,6 @@
+# Rune (anomalyco/rune, the rev pinned in crates/pbai-app/Cargo.toml) pins Rust 1.99.1.
+# An older toolchain cannot read its manifests and cargo reports "no matching package named `rune`".
+# Keep this channel equal to Rune's rust-toolchain.toml whenever the Rune rev moves.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
