@@ -27,6 +27,8 @@ pub enum StorageError {
     NotFound(String),
     #[error("ID 접두사가 모호합니다 ({0}건 일치)")]
     AmbiguousId(usize),
+    #[error("저장 거부: {0}")]
+    Rejected(String),
 }
 
 /// Summary row for listing stored strategy reports.
@@ -793,7 +795,16 @@ impl Storage {
     }
 
     /// Persists a simulated rebalancing plan and returns its generated UUID.
+    ///
+    /// Only plans computed with a fetched FX rate are stored; an estimated-rate plan is rejected
+    /// so it can never be reopened later as a confirmed plan.
     pub fn save_rebalance_plan(&self, plan: &RebalancePlan) -> Result<Uuid, StorageError> {
+        if !plan.fx_source.is_fetched() {
+            return Err(StorageError::Rejected(format!(
+                "USD/KRW 환율이 {}인 계획은 저장하지 않습니다",
+                plan.fx_source.label_ko()
+            )));
+        }
         let id = Uuid::new_v4();
         let now = Utc::now().to_rfc3339();
         let mode_json = serde_json::to_string(&plan.mode)?;
@@ -1167,7 +1178,7 @@ mod tests {
             Utc::now(),
             1,
             "1234***8901".to_string(),
-            Decimal::from(1410),
+            pbai_core::FxRate::fetched(Decimal::from(1410)),
             vec![Holding {
                 symbol: "005930".to_string(),
                 name: "삼성전자".to_string(),
@@ -1494,7 +1505,7 @@ mod tests {
             Utc::now(),
             1,
             "1234***8901".to_string(),
-            Decimal::from(1410),
+            pbai_core::FxRate::fetched(Decimal::from(1410)),
             Vec::new(),
             cash,
         )
@@ -1532,5 +1543,62 @@ mod tests {
         assert_eq!(cash.len(), 1);
         assert_eq!(cash[0]["currency"], "KRW");
         assert!(!payload.to_string().contains("null"));
+    }
+
+    #[test]
+    fn fx_source_is_always_written_and_legacy_rows_read_as_unknown() {
+        let store = Storage::open_in_memory().unwrap();
+        let snap = snapshot_with_cash(Vec::new());
+        assert_eq!(snap.fx_source, pbai_core::FxSource::Fetched);
+        store.save_snapshot(&snap).unwrap();
+        assert_eq!(stored_payload(&store, snap.id)["fx_source"], "fetched");
+        assert_eq!(
+            store.list_snapshots(1).unwrap()[0].fx_source,
+            pbai_core::FxSource::Fetched
+        );
+
+        let mut fallback = snapshot_with_cash(Vec::new());
+        fallback.fx_source = pbai_core::FxSource::ConfigFallback;
+        store.save_snapshot(&fallback).unwrap();
+        assert_eq!(stored_payload(&store, fallback.id)["fx_source"], "config_fallback");
+
+        // A row written before the field existed.
+        let mut legacy = serde_json::to_value(snapshot_with_cash(Vec::new())).unwrap();
+        legacy.as_object_mut().unwrap().remove("fx_source");
+        let legacy: PortfolioSnapshot = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.fx_source, pbai_core::FxSource::Unknown);
+    }
+
+    #[test]
+    fn estimated_fx_plan_is_not_saved_and_legacy_plans_read_unknown() {
+        let store = Storage::open_in_memory().unwrap();
+        let snap = snapshot_with_cash(vec![
+            CashBalance {
+                currency: Currency::Krw,
+                buying_power: Decimal::from(1_000_000),
+            },
+            CashBalance {
+                currency: Currency::Usd,
+                buying_power: Decimal::from(100),
+            },
+        ]);
+        let ips = IpsPolicy::default();
+        let analytics = pbai_core::compute_analytics(&snap, &ips, None);
+        let mut plan =
+            pbai_core::simulate_rebalance(&analytics, &ips, &pbai_core::RebalanceRequest::default())
+                .unwrap();
+        plan.fx_source = pbai_core::FxSource::ConfigFallback;
+        assert!(matches!(
+            store.save_rebalance_plan(&plan),
+            Err(StorageError::Rejected(_))
+        ));
+        assert!(store.list_rebalance_plans(5).unwrap().is_empty());
+
+        plan.fx_source = pbai_core::FxSource::Fetched;
+        store.save_rebalance_plan(&plan).unwrap();
+        let mut legacy = serde_json::to_value(&plan).unwrap();
+        legacy.as_object_mut().unwrap().remove("fx_source");
+        let legacy: RebalancePlan = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.fx_source, pbai_core::FxSource::Unknown);
     }
 }

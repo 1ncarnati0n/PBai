@@ -184,6 +184,56 @@ impl CashStatus {
     }
 }
 
+/// Where a USD/KRW rate came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FxSource {
+    /// Read from the exchange-rate API (or the mock provider's equivalent response).
+    Fetched,
+    /// The lookup failed or was unusable, so a configured/default rate was substituted.
+    ConfigFallback,
+    /// Not recorded: rows stored before this field existed. Treated as not fetched.
+    #[default]
+    Unknown,
+}
+
+impl FxSource {
+    pub fn is_fetched(self) -> bool {
+        self == FxSource::Fetched
+    }
+
+    pub fn label_ko(self) -> &'static str {
+        match self {
+            FxSource::Fetched => "조회값",
+            FxSource::ConfigFallback => "대체값(기본 환율)",
+            FxSource::Unknown => "출처 미상(이전 기록)",
+        }
+    }
+}
+
+/// A USD/KRW rate together with where it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FxRate {
+    pub value: Decimal,
+    pub source: FxSource,
+}
+
+impl FxRate {
+    pub fn fetched(value: Decimal) -> Self {
+        Self {
+            value,
+            source: FxSource::Fetched,
+        }
+    }
+
+    pub fn fallback(value: Decimal) -> Self {
+        Self {
+            value,
+            source: FxSource::ConfigFallback,
+        }
+    }
+}
+
 /// Settlement currencies whose cash buying power a snapshot is expected to carry.
 pub const CASH_CURRENCIES: [Currency; 2] = [Currency::Krw, Currency::Usd];
 
@@ -195,6 +245,9 @@ pub struct PortfolioSnapshot {
     pub account_seq: i64,
     pub account_no_masked: String,
     pub fx_usd_krw: Decimal,
+    /// Always written for new rows; rows stored before it existed read as `Unknown`.
+    #[serde(default)]
+    pub fx_source: FxSource,
     pub holdings: Vec<Holding>,
     /// Private so every reader goes through [`PortfolioSnapshot::cash_status`].
     cash: Vec<CashBalance>,
@@ -208,7 +261,7 @@ impl PortfolioSnapshot {
         captured_at: DateTime<Utc>,
         account_seq: i64,
         account_no_masked: String,
-        fx_usd_krw: Decimal,
+        fx: FxRate,
         holdings: Vec<Holding>,
         cash: Vec<CashBalance>,
     ) -> Self {
@@ -217,7 +270,8 @@ impl PortfolioSnapshot {
             captured_at,
             account_seq,
             account_no_masked,
-            fx_usd_krw,
+            fx_usd_krw: fx.value,
+            fx_source: fx.source,
             holdings,
             cash,
         }
@@ -242,6 +296,11 @@ impl PortfolioSnapshot {
         CASH_CURRENCIES
             .iter()
             .all(|c| matches!(self.cash_status(*c), CashStatus::Known(_)))
+    }
+
+    /// True when cash is complete and the FX rate was fetched (a usable comparison base).
+    pub fn is_complete(&self) -> bool {
+        self.cash_complete() && self.fx_source.is_fetched() && self.fx_usd_krw > Decimal::ZERO
     }
 }
 

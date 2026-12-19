@@ -207,8 +207,15 @@ pub struct CandleDto {
 }
 
 /// Extracts USD/KRW FX rate from `/api/v1/exchange-rate` (prefers `midRate` if positive, else `rate`).
+/// Returns `None` when the response names another currency pair (e.g. KRW/USD).
 pub fn extract_usd_krw_rate(value: &serde_json::Value) -> Option<Decimal> {
     let target = value.get("result").unwrap_or(value);
+    // Rejection of a reversed or foreign pair adapted from the Mac experiment patch (flow.patch).
+    if target.get("baseCurrency").is_some_and(|v| v != "USD")
+        || target.get("quoteCurrency").is_some_and(|v| v != "KRW")
+    {
+        return None;
+    }
     if let Ok(dto) = serde_json::from_value::<ExchangeRateDto>(target.clone()) {
         if let Some(mid) = dto.mid_rate.filter(|d| *d > Decimal::ZERO) {
             return Some(mid);
@@ -295,6 +302,18 @@ mod tests {
                 .cash_buying_power,
             Decimal::ZERO
         );
+    }
+
+    #[test]
+    fn reversed_fx_pair_is_rejected() {
+        assert!(extract_usd_krw_rate(&serde_json::json!({
+            "baseCurrency": "KRW", "quoteCurrency": "USD", "rate": 0.001
+        }))
+        .is_none());
+        assert!(extract_usd_krw_rate(&serde_json::json!({
+            "result": { "baseCurrency": "USD", "quoteCurrency": "JPY", "rate": "150" }
+        }))
+        .is_none());
     }
 
     #[test]

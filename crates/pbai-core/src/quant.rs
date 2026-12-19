@@ -526,7 +526,7 @@ mod tests {
             Utc::now(),
             1,
             "111***222".to_string(),
-            dec!(1400),
+            crate::domain::FxRate::fetched(dec!(1400)),
             vec![
                 Holding {
                     symbol: "AAA".to_string(),

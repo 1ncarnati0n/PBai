@@ -1224,8 +1224,15 @@ async fn cmd_rebalance(
     }
 
     if save {
-        let id = store.save_rebalance_plan(&plan)?;
-        println!("\n저장 완료: rebalance_plans id={}", &id.to_string()[..8]);
+        if plan.fx_source.is_fetched() {
+            let id = store.save_rebalance_plan(&plan)?;
+            println!("\n저장 완료: rebalance_plans id={}", &id.to_string()[..8]);
+        } else {
+            println!(
+                "\n저장하지 않음: USD/KRW 환율이 {}이라 확정 계획으로 저장할 수 없습니다.",
+                plan.fx_source.label_ko()
+            );
+        }
     }
     Ok(())
 }
@@ -1505,14 +1512,17 @@ fn render_analytics_dashboard(a: &PortfolioAnalytics, is_mock: bool) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let q = &a.data_quality;
-    let partial = if q.totals_complete {
+    let mut partial = if q.totals_complete {
         String::new()
     } else {
         format!(
             " [불완전: {}]",
-            q.withheld_reason().unwrap_or_else(|| "현금 빠짐".to_string())
+            q.cash_withheld_reason().unwrap_or_else(|| "현금 빠짐".to_string())
         )
     };
+    if q.fx_estimated {
+        partial.push_str(" [원화 환산 추정]");
+    }
 
     let _ = writeln!(
         out,
@@ -1526,9 +1536,14 @@ fn render_analytics_dashboard(a: &PortfolioAnalytics, is_mock: bool) -> String {
             let _ = writeln!(out, "  ! {n}");
         }
     }
+    let fx_tag = if q.fx_estimated {
+        format!(" [추정: {}]", q.fx_source.label_ko())
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         out,
-        "계좌: {} | 기준시각: {} | USD/KRW: {}원",
+        "계좌: {} | 기준시각: {} | USD/KRW: {}원{fx_tag}",
         a.account_no_masked,
         a.captured_at.format("%Y-%m-%d %H:%M UTC"),
         a.fx_usd_krw
@@ -1616,7 +1631,7 @@ fn render_analytics_dashboard(a: &PortfolioAnalytics, is_mock: bool) -> String {
             let _ = writeln!(
                 out,
                 "\n[월 신규 자금 배분 참고]\n- 보류: {}",
-                q.withheld_reason().unwrap_or_else(|| "자료 불완전".to_string())
+                q.incomplete_reason().unwrap_or_else(|| "자료 불완전".to_string())
             );
         }
     }
@@ -1725,6 +1740,27 @@ mod tests {
         assert!(text.contains("총 현금: 0원 (0%)"), "{text}");
         assert!(!text.contains("빠짐"), "{text}");
         assert!(!text.contains("불완전"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn fallback_fx_is_marked_after_save_and_reload() {
+        let (text, reloaded) =
+            dashboard_after_reload(MockTossClient::default().with_fx_lookup_failure()).await;
+        assert_eq!(reloaded.fx_source, pbai_core::FxSource::ConfigFallback);
+        assert!(text.contains("USD/KRW: 1415.50원 [추정: 대체값(기본 환율)]"), "{text}");
+        assert!(text.contains("[원화 환산 추정]"), "{text}");
+        assert!(text.contains("- 보류: USD/KRW 추정 환율"), "{text}");
+        let msg = incomplete_strategy_message(
+            &compute_analytics(&reloaded, &IpsPolicy::default(), None).data_quality,
+        );
+        assert!(msg.contains("USD/KRW 환율이 대체값"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn fetched_fx_has_no_estimate_mark() {
+        let (text, reloaded) = dashboard_after_reload(MockTossClient::default()).await;
+        assert_eq!(reloaded.fx_source, pbai_core::FxSource::Fetched);
+        assert!(!text.contains("추정"), "{text}");
     }
 
     #[tokio::test]

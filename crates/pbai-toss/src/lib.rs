@@ -10,8 +10,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use pbai_core::{
-    classify_holding, AssetClassificationOverride, CashBalance, ConfigError, Currency, Holding,
-    PortfolioSnapshot, TossConfig,
+    classify_holding, AssetClassificationOverride, CashBalance, ConfigError, Currency, FxRate,
+    Holding, PortfolioSnapshot, TossConfig,
 };
 use reqwest::{Client, Method, StatusCode};
 use rust_decimal::{dec, Decimal};
@@ -54,7 +54,8 @@ pub trait TossDataProvider: Send + Sync {
         &self,
         overrides: &[AssetClassificationOverride],
     ) -> Result<PortfolioSnapshot, TossError>;
-    async fn get_exchange_rate_usd_krw(&self) -> Result<Decimal, TossError>;
+    /// The rate and where it came from; a substituted default is marked `ConfigFallback`.
+    async fn get_exchange_rate_usd_krw(&self) -> Result<FxRate, TossError>;
     async fn get_candles(&self, symbol: &str, count: usize) -> Result<Vec<CandleDto>, TossError>;
 }
 
@@ -276,6 +277,30 @@ pub fn buying_power_from_response(
     Some(dto.cash_buying_power)
 }
 
+/// Turns one `/api/v1/exchange-rate` response into a fetched rate, or `default_rate` marked
+/// `ConfigFallback` when the call failed or no positive USD/KRW rate could be read (including a
+/// reversed KRW/USD pair).
+pub fn fx_rate_from_response(
+    response: Result<serde_json::Value, TossError>,
+    default_rate: Decimal,
+) -> FxRate {
+    match response {
+        Ok(val) => match dto::extract_usd_krw_rate(&val) {
+            Some(rate) => FxRate::fetched(rate),
+            None => {
+                warn!(
+                    "환율 응답에서 USD/KRW 값을 추출하지 못해 기본값({default_rate})을 대체값으로 표시해 사용합니다: {val}"
+                );
+                FxRate::fallback(default_rate)
+            }
+        },
+        Err(e) => {
+            warn!("환율 API 조회 실패({e}), 기본값({default_rate})을 대체값으로 표시해 사용합니다");
+            FxRate::fallback(default_rate)
+        }
+    }
+}
+
 /// Cash entries for the currencies whose lookup succeeded; failed ones are left out (missing).
 fn fetched_cash(results: [(Currency, Option<Decimal>); 2]) -> Vec<CashBalance> {
     results
@@ -312,7 +337,7 @@ impl TossDataProvider for LiveTossClient {
 
         let krw_cash = self.fetch_buying_power(account.account_seq, Currency::Krw).await;
         let usd_cash = self.fetch_buying_power(account.account_seq, Currency::Usd).await;
-        let fx_usd_krw = self.get_exchange_rate_usd_krw().await?;
+        let fx = self.get_exchange_rate_usd_krw().await?;
 
         let holdings = holdings_env
             .result
@@ -326,40 +351,24 @@ impl TossDataProvider for LiveTossClient {
             Utc::now(),
             account.account_seq,
             mask_account_no(&account.account_no),
-            fx_usd_krw,
+            fx,
             holdings,
             fetched_cash([(Currency::Krw, krw_cash), (Currency::Usd, usd_cash)]),
         ))
     }
 
-    async fn get_exchange_rate_usd_krw(&self) -> Result<Decimal, TossError> {
-        match self
+    async fn get_exchange_rate_usd_krw(&self) -> Result<FxRate, TossError> {
+        let response = self
             .get_json_with_retry(
                 "/api/v1/exchange-rate",
                 None,
                 &[("baseCurrency", "USD"), ("quoteCurrency", "KRW")],
             )
-            .await
-        {
-            Ok(val) => {
-                if let Some(rate) = dto::extract_usd_krw_rate(&val) {
-                    Ok(rate)
-                } else {
-                    warn!(
-                        "환율 응답에서 USD/KRW 값을 추출하지 못해 기본값({})을 사용합니다: {}",
-                        self.config.default_usd_krw_rate, val
-                    );
-                    Ok(self.config.default_usd_krw_rate)
-                }
-            }
-            Err(e) => {
-                warn!(
-                    "환율 API 조회 실패({e}), 기본값({}) 사용",
-                    self.config.default_usd_krw_rate
-                );
-                Ok(self.config.default_usd_krw_rate)
-            }
-        }
+            .await;
+        Ok(fx_rate_from_response(
+            response,
+            self.config.default_usd_krw_rate,
+        ))
     }
 
     async fn get_candles(&self, symbol: &str, count: usize) -> Result<Vec<CandleDto>, TossError> {
@@ -429,6 +438,7 @@ fn mask_account_no(raw: &str) -> String {
 /// below exercise the real missing-value path without any network call.
 pub struct MockTossClient {
     fx_usd_krw: Decimal,
+    fx_lookup_fails: bool,
     krw_cash: MockCash,
     usd_cash: MockCash,
 }
@@ -444,9 +454,34 @@ impl MockTossClient {
     pub fn new(fx_usd_krw: Decimal) -> Self {
         Self {
             fx_usd_krw,
+            fx_lookup_fails: false,
             krw_cash: MockCash::Amount(dec!(3500000)),
             usd_cash: MockCash::Amount(dec!(2200.00)),
         }
+    }
+
+    /// Simulates a failed exchange-rate lookup: the mock's rate is then used as the fallback.
+    pub fn with_fx_lookup_failure(mut self) -> Self {
+        self.fx_lookup_fails = true;
+        self
+    }
+
+    fn mock_fx_rate(&self) -> FxRate {
+        let response = if self.fx_lookup_fails {
+            Err(TossError::Api {
+                status: 500,
+                body: "mock exchange-rate failure".to_string(),
+            })
+        } else {
+            Ok(serde_json::json!({
+                "result": {
+                    "baseCurrency": "USD",
+                    "quoteCurrency": "KRW",
+                    "rate": self.fx_usd_krw.to_string()
+                }
+            }))
+        };
+        fx_rate_from_response(response, self.fx_usd_krw)
     }
 
     /// Simulates a failed buying-power lookup for `currency`.
@@ -557,7 +592,7 @@ impl TossDataProvider for MockTossClient {
             Utc::now(),
             1,
             "1234***8901".to_string(),
-            self.fx_usd_krw,
+            self.mock_fx_rate(),
             holdings,
             fetched_cash([
                 (Currency::Krw, self.mock_buying_power(Currency::Krw)),
@@ -566,8 +601,8 @@ impl TossDataProvider for MockTossClient {
         ))
     }
 
-    async fn get_exchange_rate_usd_krw(&self) -> Result<Decimal, TossError> {
-        Ok(self.fx_usd_krw)
+    async fn get_exchange_rate_usd_krw(&self) -> Result<FxRate, TossError> {
+        Ok(self.mock_fx_rate())
     }
 
     async fn get_candles(&self, symbol: &str, count: usize) -> Result<Vec<CandleDto>, TossError> {
@@ -737,5 +772,50 @@ mod tests {
         assert_eq!(snap.cash_status(Currency::Usd), pbai_core::CashStatus::Missing);
         assert_eq!(snap.cash_for(Currency::Krw), Some(Decimal::ZERO));
         assert!(!snap.cash_complete());
+    }
+
+    #[test]
+    fn fx_response_marks_fallback_only_when_the_rate_is_not_read() {
+        let ok = fx_rate_from_response(
+            Ok(serde_json::json!({
+                "result": { "baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1380.5" }
+            })),
+            dec!(1400),
+        );
+        assert_eq!(ok, FxRate::fetched(dec!(1380.5)));
+
+        let failed = fx_rate_from_response(
+            Err(TossError::Api {
+                status: 503,
+                body: String::new(),
+            }),
+            dec!(1400),
+        );
+        assert_eq!(failed, FxRate::fallback(dec!(1400)));
+
+        let unreadable = fx_rate_from_response(Ok(serde_json::json!({ "result": {} })), dec!(1400));
+        assert_eq!(unreadable.source, pbai_core::FxSource::ConfigFallback);
+
+        let reversed = fx_rate_from_response(
+            Ok(serde_json::json!({
+                "result": { "baseCurrency": "KRW", "quoteCurrency": "USD", "rate": "0.0007" }
+            })),
+            dec!(1400),
+        );
+        assert_eq!(reversed, FxRate::fallback(dec!(1400)));
+    }
+
+    #[tokio::test]
+    async fn mock_fx_failure_marks_the_snapshot_rate_as_fallback() {
+        let normal = MockTossClient::default().fetch_portfolio_snapshot(&[]).await.unwrap();
+        assert_eq!(normal.fx_source, pbai_core::FxSource::Fetched);
+
+        let snap = MockTossClient::default()
+            .with_fx_lookup_failure()
+            .fetch_portfolio_snapshot(&[])
+            .await
+            .unwrap();
+        assert_eq!(snap.fx_source, pbai_core::FxSource::ConfigFallback);
+        assert_eq!(snap.fx_usd_krw, dec!(1415.50));
     }
 }

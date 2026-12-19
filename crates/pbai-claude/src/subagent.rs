@@ -485,7 +485,7 @@ mod tests {
             chrono::Utc::now(),
             1,
             "1234***5678".to_string(),
-            rust_decimal::dec!(1400),
+            pbai_core::FxRate::fetched(rust_decimal::dec!(1400)),
             vec![],
             zero_cash(),
         );
@@ -554,7 +554,7 @@ mod tests {
             chrono::Utc::now(),
             1,
             "1234***5678".to_string(),
-            rust_decimal::dec!(1400),
+            pbai_core::FxRate::fetched(rust_decimal::dec!(1400)),
             vec![],
             zero_cash(),
         );

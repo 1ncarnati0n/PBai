@@ -76,6 +76,11 @@ pub fn data_quality_section(quality: &DataQuality) -> Option<String> {
              - totals_complete가 false이므로 총액·비중·환노출은 빠진 현금을 뺀 불완전 값이라고 밝히십시오.\n",
         );
     }
+    if quality.fx_estimated {
+        s.push_str(
+            "- fx_estimated가 true입니다. 달러 자산의 원화 환산값을 확정 값처럼 인용하지 말고 추정이라고 밝히십시오. 확정 환율과 섞은 기간 성과 비교와 확정 매수·환전 계획을 제시하지 마십시오.\n",
+        );
+    }
     Some(s)
 }
 
@@ -342,7 +347,7 @@ mod tests {
             Utc::now(),
             1,
             "1234***8901".to_string(),
-            dec!(1410),
+            pbai_core::FxRate::fetched(dec!(1410)),
             vec![Holding {
                 symbol: "360750".to_string(),
                 name: "TIGER 미국S&P500".to_string(),
@@ -416,7 +421,7 @@ mod tests {
             Utc::now(),
             1,
             "1234***8901".to_string(),
-            dec!(1400),
+            pbai_core::FxRate::fetched(dec!(1400)),
             vec![Holding {
                 symbol: "360750".to_string(),
                 name: "TIGER 미국S&P500".to_string(),
@@ -496,7 +501,7 @@ mod tests {
             Utc::now(),
             1,
             "1234***8901".to_string(),
-            dec!(1400),
+            pbai_core::FxRate::fetched(dec!(1400)),
             Vec::new(),
             vec![CashBalance {
                 currency: Currency::Krw,
@@ -530,5 +535,39 @@ mod tests {
         let (_, sub_user) =
             crate::build_preanalysis_prompts(&analytics, &ips, StrategyHorizon::Daily, None, None);
         assert!(sub_user.contains(notice));
+    }
+
+    #[test]
+    fn fallback_fx_reaches_the_prompts_and_fetched_fx_adds_nothing() {
+        let ips = IpsPolicy::default();
+        let mut snap = PortfolioSnapshot::new(
+            Uuid::new_v4(),
+            Utc::now(),
+            1,
+            "1234***8901".to_string(),
+            pbai_core::FxRate::fetched(dec!(1400)),
+            Vec::new(),
+            vec![
+                CashBalance {
+                    currency: Currency::Krw,
+                    buying_power: dec!(1),
+                },
+                CashBalance {
+                    currency: Currency::Usd,
+                    buying_power: dec!(1),
+                },
+            ],
+        );
+        let fetched = compute_analytics(&snap, &ips, None);
+        assert!(data_quality_section(&fetched.data_quality).is_none());
+
+        snap.fx_source = pbai_core::FxSource::ConfigFallback;
+        let estimated = compute_analytics(&snap, &ips, None);
+        let advisor = build_advisor_system_prompt(Some(&estimated), &ips, None, None, &[], None);
+        assert!(advisor.contains("USD/KRW 환율이 대체값"));
+        assert!(advisor.contains("fx_estimated가 true"));
+        let json = serde_json::to_value(&estimated).unwrap();
+        assert_eq!(json["data_quality"]["fx_source"], "config_fallback");
+        assert_eq!(json["data_quality"]["fx_estimated"], true);
     }
 }

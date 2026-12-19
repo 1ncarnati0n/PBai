@@ -4,7 +4,7 @@ use rust_decimal::{dec, Decimal};
 use serde::{Deserialize, Serialize};
 
 use crate::analytics::{HoldingMetric, PortfolioAnalytics};
-use crate::domain::{AssetClass, Currency, IpsPolicy, Track};
+use crate::domain::{AssetClass, Currency, FxSource, IpsPolicy, Track};
 
 fn target_class_pct(ips: &IpsPolicy, class: AssetClass) -> Decimal {
     match class {
@@ -101,6 +101,10 @@ pub struct RebalanceOrderSuggestion {
 pub struct RebalancePlan {
     pub mode: RebalanceMode,
     pub fx_usd_krw: Decimal,
+    /// Source of `fx_usd_krw`. Always written for new plans; stored plans from before this field
+    /// read as `Unknown`. Only `Fetched` plans may be saved.
+    #[serde(default)]
+    pub fx_source: FxSource,
     pub new_cash_krw: Decimal,
     pub excess_cash_deployed_krw: Decimal,
     pub total_deployable_krw: Decimal,
@@ -160,7 +164,7 @@ pub fn simulate_rebalance(
     ips: &IpsPolicy,
     req: &RebalanceRequest,
 ) -> Result<RebalancePlan, RebalanceWithheld> {
-    if let Some(reason) = analytics.data_quality.withheld_reason() {
+    if let Some(reason) = analytics.data_quality.cash_withheld_reason() {
         return Err(RebalanceWithheld { reason });
     }
     let (Some(total_cash_krw), Some(cash_a_before), Some(before_cash_pct)) = (
@@ -173,11 +177,18 @@ pub fn simulate_rebalance(
         });
     };
 
-    let fx = if analytics.fx_usd_krw > Decimal::ZERO {
-        analytics.fx_usd_krw
+    let (fx, fx_source) = if analytics.fx_usd_krw > Decimal::ZERO {
+        (analytics.fx_usd_krw, analytics.data_quality.fx_source)
     } else {
-        dec!(1400)
+        (dec!(1400), FxSource::ConfigFallback)
     };
+    let fx_note = (!fx_source.is_fetched()).then(|| {
+        format!(
+            "USD/KRW {}원은 {}입니다: 추정 환율 기준 계획이며 저장하지 않습니다.",
+            fx,
+            fx_source.label_ko()
+        )
+    });
     let new_cash_krw = req.new_cash_krw.max(Decimal::ZERO);
     let v_post = (analytics.total_krw + new_cash_krw).max(Decimal::ZERO);
 
@@ -190,6 +201,7 @@ pub fn simulate_rebalance(
         return Ok(RebalancePlan {
             mode: req.mode,
             fx_usd_krw: fx,
+            fx_source,
             new_cash_krw,
             excess_cash_deployed_krw: Decimal::ZERO,
             total_deployable_krw: Decimal::ZERO,
@@ -208,7 +220,9 @@ pub fn simulate_rebalance(
             drift_l1_before_pct,
             drift_l1_after_pct: drift_l1_before_pct,
             suggestions: Vec::new(),
-            notes: vec!["시뮬레이션할 보유 종목 또는 자산 규모가 없습니다.".to_string()],
+            notes: std::iter::once("시뮬레이션할 보유 종목 또는 자산 규모가 없습니다.".to_string())
+                .chain(fx_note)
+                .collect(),
         });
     }
 
@@ -221,7 +235,7 @@ pub fn simulate_rebalance(
         Decimal::ZERO
     };
 
-    let mut notes = Vec::new();
+    let mut notes: Vec<String> = fx_note.into_iter().collect();
     let mut suggestions = Vec::new();
     let mut holding_deltas_krw: BTreeMap<String, Decimal> = BTreeMap::new();
     let mut total_trim_krw = Decimal::ZERO;
@@ -528,6 +542,7 @@ pub fn simulate_rebalance(
     Ok(RebalancePlan {
         mode: req.mode,
         fx_usd_krw: fx,
+        fx_source,
         new_cash_krw,
         excess_cash_deployed_krw,
         total_deployable_krw,
@@ -587,7 +602,7 @@ mod tests {
             Utc::now(),
             1,
             "123***789".to_string(),
-            dec!(1400),
+            crate::domain::FxRate::fetched(dec!(1400)),
             vec![
                 Holding {
                     symbol: "005930".to_string(),
@@ -722,5 +737,28 @@ mod tests {
         )
         .expect_err("plan must be withheld");
         assert!(withheld.reason.contains("USD 현금 빠짐"));
+    }
+
+    #[test]
+    fn plan_carries_fx_source_and_marks_estimates() {
+        let ips = IpsPolicy::default();
+        let req = RebalanceRequest::default();
+        let fetched = simulate_rebalance(&sample_analytics(5_600_000, 2000, 2_000_000), &ips, &req)
+            .expect("plan");
+        assert_eq!(fetched.fx_source, FxSource::Fetched);
+        assert!(!fetched.notes.iter().any(|n| n.contains("추정 환율")));
+
+        let mut estimated = sample_analytics(5_600_000, 2000, 2_000_000);
+        estimated.data_quality.fx_source = FxSource::ConfigFallback;
+        estimated.data_quality.fx_estimated = true;
+        let plan = simulate_rebalance(&estimated, &ips, &req).expect("plan");
+        assert_eq!(plan.fx_source, FxSource::ConfigFallback);
+        assert!(plan.notes.iter().any(|n| n.contains("추정 환율 기준 계획")));
+
+        let mut zero_fx = sample_analytics(5_600_000, 2000, 2_000_000);
+        zero_fx.fx_usd_krw = Decimal::ZERO;
+        let plan = simulate_rebalance(&zero_fx, &ips, &req).expect("plan");
+        assert_eq!(plan.fx_usd_krw, dec!(1400));
+        assert_eq!(plan.fx_source, FxSource::ConfigFallback);
     }
 }
