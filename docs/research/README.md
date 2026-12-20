@@ -26,5 +26,6 @@ PBai 화면 · 구조를 정하려고 모은 조사 보고서입니다. 각 보�
 | [allocation-theory-notes.md](allocation-theory-notes.md) | Nagel *Machine Learning in Asset Pricing* · Palomar *Portfolio Optimization* 온라인판: 견고한 배분, 공분산 기간, 무작위 다중 백테스트 (2026-12-20, Nagel 보강 2026-12-21) | 평균 쓰는 MV 기각, 위험 기반 배분은 참고 배분으로. HRP 보류. 공분산 T≈10N + 축소(Ledoit–Wolf 강도 1/T²). 반감기 63일(K^h=½)이면 N≥19에서 `estimated`. 결정 대기 |
 | [tutor-learning.md](tutor-learning.md) | AI 튜터 · 학습과학 근거, 튜터 역할 허용 · 금지, 학습 기록, 커리큘럼 초안, 강의 채택 확인 (2026-12-20, 원문 대조 보강 2026-12-21) | 먼저 예측 · 단계적 풀이 예제, 튜터 숫자는 Go 계산값에서만, 학습 기록은 원시 시도 단위. 간격 반복 · 풀이 예제 근거에 단서 추가, 자본시장법 제7조 제3항은 2024-08-14부터 "개별성 없는 조언" 문구. 결정 대기 |
 | [quant-trends-2026.md](quant-trends-2026.md) | 2025-01 이후 퀀트 경향: 방법론(백테스트 · 비용 · 큰 모형 반박) · AI 에이전트 · 한국 시장 · 규제 (2026-12-21) | 기존 판정을 뒤집은 자료 없음. 시점 일치 자료를 DSR과 별개 관문으로, 비용은 엔진 기본값, 에이전트 숫자에 기간 · 단위 · 기준 일치 검사. LLM 수익 예측은 `withheld`. 토스에 전 종목 · 상장폐지 항목 있음. 결정 대기 |
+| [trading-costs-kr.md](trading-costs-kr.md) | 한국 투자자의 거래 비용 · 세금: 국내 트랙(수수료 · 증권거래세 · ETF 과세 · 호가 단위)과 미국 트랙(수수료 · SEC Fee · 환전 · 양도세 · 배당) (2026-12-21) | 비용은 날짜 붙은 설정 표로. 국내는 매도 거래세 0.20%(2026 환원)가 대부분, 미국은 수수료(토스 약 10bp · KIS 25bp)가 대부분, 환전은 입출금 흐름에만. 해외 양도세는 연 단위 정산 · 세후는 `estimated`. 결정 대기 |
 
 Knowns UI 무료 컴포넌트는 MIT License, Copyright (c) 2026 Knowns Lab입니다. Pro 항목은 소스를 보지 않았고 공개 페이지 설명만 인용했습니다.
