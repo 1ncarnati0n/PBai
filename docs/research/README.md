@@ -1,4 +1,4 @@
-# 조사 기록 (2026-12-19)
+# 조사 기록 (2026-12-19 ~ 20)
 
 PBai 화면 · 구조를 정하려고 모은 조사 보고서입니다. 각 보고서는 항목마다 출처와 확인 여부(원문 확인 / 검색 요약 / 미확인)를 적었습니다. 결정 근거로 쓸 때는 그 표시를 함께 봅니다.
 
@@ -10,5 +10,12 @@ PBai 화면 · 구조를 정하려고 모은 조사 보고서입니다. 각 보�
 | [bundle-update.md](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/docs/research/bundle-update.md) (태그 `legacy-rust`에만 있음, 더는 쓰지 않음) | macOS .app/.dmg 번들과 자동 업데이트 후보, 서명 없는 맥 동작 | 추천: cargo-packager + `gpui-updater-pre`(검증 정책 `Signature` 이상), 맥에서 시험 후 채택 |
 | [broker-apis.md](broker-apis.md) | 토스증권 · KIS Open API 비교 (2026-12-20) | 토스 1순위, KIS 보완. 백엔드 한 대가 토스 토큰을 독점 |
 | [stack-versions.md](stack-versions.md) | Go · Svelte 스택 버전과 라이선스 (2026-12-20) | 버전 고정 목록, 미확인 항목은 뼈대에서 확인 |
+| [architecture-spine.md](architecture-spine.md) | 뼈대 대안: 판단 일지, 출처 추적, 포트폴리오 시스템, AI 근거 모델, 알림 상태 (2026-12-20) | 권장: 실행(Run) 중심 출처 뼈대. 결정 대기 |
+| [quant-evidence.md](quant-evidence.md) | 퀀트 교과서와 과학적 근거, PBai 규칙 후보 (2026-12-20) | 근거 강함은 "평균-분산으로 비중 정하지 않기", "백테스트 시도 횟수 기록" 둘. 결정 대기 |
+| [paleologo-notes.md](paleologo-notes.md) | Paleologo 두 권 원문 정독 (2026-12-20) | 노출과 환위험 기여를 함께 보이기. 단일 종목 상한 CPR²/N은 개별주 묶음에만 해당하며 CPR을 재기 전에는 균등 비중과 같다. 결정 대기 |
+| [price-adjustment.md](price-adjustment.md) | 수정주가 · 기업 행위 처리, 토스 · KIS가 주는 것 (2026-12-20) | 당시 값 먼저 보이기, 조정가와 원가격 묶음을 함께 고정. 결정 대기 |
+| [ai-critique.md](ai-critique.md) | ACH · LLM 비판의 근거, 경쟁 설명을 낼 시점 (2026-12-20) | 기간 · 누락 검사는 코드로, 경쟁 설명은 요청할 때만. 결정 대기 |
+| [judgment-record.md](judgment-record.md) | 판단 노트의 확신도 · 대안 · 재검토 기록 (2026-12-20) | 확신도는 선택, 대안은 "변경"일 때만 필수, 재검토 기록은 별도. 결정 대기 |
+| [practitioner-books-notes.md](practitioner-books-notes.md) | Hilpisch 3권 · Karasan 실무서 선별 (2026-12-20) | 시연서라 결과 숫자는 근거로 안 씀. EWMA 변동성, VaR 사후검증, t+1 체결, 단순 기준 비교를 가져옴. RL 책은 범위 밖. 결정 대기 |
 
 Knowns UI 무료 컴포넌트는 MIT License, Copyright (c) 2026 Knowns Lab입니다. Pro 항목은 소스를 보지 않았고 공개 페이지 설명만 인용했습니다.

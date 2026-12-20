@@ -27,3 +27,6 @@ data/
 .LSOverride
 .idea/
 .vscode/
+
+# Reference books (copyrighted, local only)
+docs/ref/

@@ -107,6 +107,44 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
 
 ## 6. 다음 할 일
 
+> **2026-12-20 방향 전환 (사용자 결정). 아래 내용보다 이것이 우선한다.**
+> - Rust의 **공식 · 휴리스틱**(분류 키워드, 대체 환율 1400, 반올림 기준, 적립금 배분식, 리밸런싱 수식, 대조 기댓값)은 **옮기지 않는다**.
+> - **도메인 개념**(두 트랙, 자산군, IPS)과 **기능**(리밸런싱, 퀀트, 백테스트, 기간 전략)은 유지한다. 규칙은 교과서와 과학적 근거에 기대어 새로 정한다.
+> - 완료 기준은 "Rust 대조 기댓값 통과"에서 새로 정한다(제품 시나리오 등).
+> - 조사 완료(2026-12-20), 사용자 결정 대기: architecture-spine · quant-evidence · paleologo-notes · price-adjustment · ai-critique · judgment-record (`docs/research/README.md`). 결정이 나면 ARCHITECTURE §2 · §7 · §9와 CLAUDE.md를 한 번에 고친다.
+> - 보고서 사이에서 바로잡은 것:
+>   - 토스 OpenAPI 1.2.32에 `GET /api/v1/transactions`(BUY · SELL · DEPOSIT · WITHDRAWAL · DIVIDEND)가 있다(직접 확인). broker-apis.md에는 빠져 있다.
+>   - 백테스트는 시도 횟수만이 아니라 모든 변형의 수익 시계열을 남겨야 한다(paleologo-notes가 quant-evidence A5를 고침).
+>   - architecture-spine의 판단 일지 출처 일부(Kahneman 일지 권고, GJ Open 해소 기준 사전 고정, Mellers 수치)는 judgment-record에서 확인되지 않았다.
+> - 실무서 4권(Hilpisch 3권, Karasan) 조사도 끝났다: `practitioner-books-notes.md`. 결과 숫자는 근거로 쓰지 않고, EWMA 변동성 · VaR 사후검증 · t+1 체결 · 단순 기준 비교를 가져온다.
+> - **새 방향(사용자, 2026-12-20):** 에이전트가 개인 재무 자문만이 아니라 퀀트 투자와 금융수학을 **가르친다**(앱 안의 튜터 역할 + 개발하면서 배우기).
+> - **WSL2로 옮기느라 멈춘 조사 (2026-12-20). 다시 띄워야 한다. 보고서는 아직 하나도 쓰이지 않았다.**
+>   - `afml-notes.md`: López de Prado AFML. 백테스트 엔진이 강제 · 저장할 것(DSR · PBO · CPCV · 엠바고)과 RAS의 관계, HRP 대 1/N, 메타 라벨링의 범위.
+>   - `factor-ml-notes.md`: Bali–Engle–Murray EAP · Coqueret–Guida MLFI · Grinold–Kahn(책 없음, 2차 자료). 포트폴리오 정렬 · Fama–MacBeth를 작은 유니버스에서 쓸 수 있는지, 기본 법칙의 breadth, 종목 선정 연구 플랫폼으로 범위를 넓힐지.
+>   - `allocation-theory-notes.md`: Nagel(PDF) · Palomar(온라인 무료 전문). 10~30종목 롱온리에서 표본 밖으로 견고한 배분법, 공분산 추정에 필요한 기간, 무작위 다중 백테스트.
+>   - `tutor-learning.md`: AI 튜터 · 학습과학 근거(Bastani, Kestin, 풀이 예제 효과, 인출 연습, 전문성 역전), 튜터 역할의 허용 · 금지, 학습 기록, 커리큘럼 초안.
+>   - 공통 질문: 그대로 쓸 것 / 범위 확장이 필요한 것(자료 · 인프라) / 앞선 조사를 고치는 것 / 계산 종류와 자료가 없을 때의 관문 동작 / 학습 모듈로 쓸 만한가(선수 수학, 대응 모듈, 읽을 절).
+>   - 붙여 준 추천 목록의 주장(NYU · EPFL FIN-607 · HKUST · 베이징대 · FIU · Stevens 강의 채택, 한국어판)은 미확인이다. 조사하던 에이전트가 FIU 채택은 확인했다고 남겼지만, 본 세션이 직접 보지 않았다.
+>   - 책 원본은 `docs/ref/`에 있고 git에서 뺐다(저작권). **새 컴퓨터로 직접 복사해야 한다.** 본문 텍스트 변환은 세션 임시 폴더에서 했으므로 다시 해야 한다. EPUB은 압축을 풀어 xhtml을 텍스트로 바꾸고, PDF는 `pdftotext`(poppler)를 쓰면 된다.
+> - 그 전까지 아래 "단계 1" 목록과 [이전 목록](port-inventory.md)은 **참고용**이다. port-inventory §7의 버그 목록은 반복하지 말아야 할 교훈으로 유지한다.
+
+**2026-12-20 진행 (커밋 전):**
+- 백엔드 내부 구조를 [ARCHITECTURE §9](../ARCHITECTURE.md)로 정했다. 사용자 결정은 세 가지다.
+  - 수집과 읽기를 나눈다.
+  - 계좌를 지금부터 키로 둔다.
+  - 관문은 `allowed` · `estimated` · `withheld`와 사유로 낸다.
+- 단계 1 첫 조각을 만들었다.
+  - `internal/domain`, `internal/classify`(규칙은 `rules.json`), `internal/analytics`(Rust 대조 기댓값 통과), `internal/marketdata/mock`(실패 시나리오 3개), `internal/app`, `GET /api/v1/portfolio`.
+  - 모의 환율을 1400으로 바꿨다. 과제 A의 38,883,100원 · 70.58%가 테스트로 맞는다.
+- 아직 남은 것:
+  - `app.Gate`는 §9-5 모양(세 상태와 사유)이지만 규칙이 비어 있어 모두 `withheld`로 막는다.
+  - `GET /portfolio`는 매번 공급자를 부른다. §9-9 2단계에서 수집 · 저장 · 읽기로 바꾼다.
+- 아래 단계 1 목록에서 아직 옮기지 않은 것:
+  - IPS(목표 비중 · 괴리), 경고 3종, 월 적립금 배분, 기간 변화.
+  - 수동 분류 저장소.
+  - 스냅샷 저장. 5번 항목은 §9-2의 API 안으로 대체한다.
+- 다음은 §9-9의 2~5단계다.
+
 **단계 1 · 모의 포트폴리오** ([ARCHITECTURE §7](../ARCHITECTURE.md)):
 
 1. 대조 기댓값을 먼저 Go 테스트로 옮긴다([이전 목록](port-inventory.md) §2).
