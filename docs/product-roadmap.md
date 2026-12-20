@@ -82,7 +82,7 @@ VOO와 SPY는 과제용 예시다. 현재 조회 인터페이스에서 확인한
 | 어드바이저 | 질문과 각 역할의 결과 | 합의점, 이견, 확인 불가 항목, 사용자가 선택할 다음 행동 |
 | 사용자 | 근거 노트와 비교표 | 판단·보류·추가 조사 및 다시 볼 조건 |
 
-이는 제안하는 업무 분담이다. 현재 [모델 역할](../crates/pbai-core/src/domain.rs#L552)은 기간별 4종과 대화·사전분석이다. 초기에는 기존 역할로 두 검토 작업을 나눌 수 있는지 확인하고, 별도 모델을 추가할 필요는 오류 발견률과 비용을 비교해 결정한다.
+이는 제안하는 업무 분담이다. 현재 [모델 역할](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/domain.rs#L552)은 기간별 4종과 대화·사전분석이다. 초기에는 기존 역할로 두 검토 작업을 나눌 수 있는지 확인하고, 별도 모델을 추가할 필요는 오류 발견률과 비용을 비교해 결정한다.
 
 **협업 검증은 과제 B에 포함한다.** 첫 시안에는 고정된 모의 응답을 쓴다. 리서치 담당이 서로 다른 시작일의 가격 변화를 비교한 결과를 낸 뒤, 검토 담당이 기간 불일치를 지적하도록 한다. 사용자는 두 근거를 열어 공통 기간으로 다시 계산할 수 있어야 한다. 검토가 실패하면 ‘검토 미완료’와 재시도 동작을 보여준다. 실제 모델 연결 뒤에는 같은 자료로 단독 답변과 교차 검토의 오류 발견 수, 지연 시간, 호출 비용을 비교한다.
 
@@ -103,8 +103,8 @@ VOO와 SPY는 과제용 예시다. 현재 조회 인터페이스에서 확인한
 
 | 관찰 또는 가설 | 근거 세기 | 판정과 확인 방법 |
 |---|---|---|
-| 분류 변경이 당시 조회 기록까지 바꾼다 | 모의 화면과 저장 전후 DB에서 직접 재현 | 수정. [앱 저장](../crates/pbai-app/src/state.rs#L2292)과 [동일 ID 교체](../crates/pbai-storage/src/lib.rs#L259)를 분리한다. 원본과 가정의 재열람을 시험한다. |
-| 달러 직접투자 목표와 실질 환노출을 같은 목표선으로 비교한다 | 구현 확인 | 수정. [목표선](../crates/pbai-app/src/views/dashboard.rs#L850)과 [정책 항목](../crates/pbai-core/src/domain.rs#L346)을 대조한다. 별도 노출 목표가 없으면 구성만 보인다. |
+| 분류 변경이 당시 조회 기록까지 바꾼다 | 모의 화면과 저장 전후 DB에서 직접 재현 | 수정. [앱 저장](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-app/src/state.rs#L2292)과 [동일 ID 교체](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-storage/src/lib.rs#L259)를 분리한다. 원본과 가정의 재열람을 시험한다. |
+| 달러 직접투자 목표와 실질 환노출을 같은 목표선으로 비교한다 | 구현 확인 | 수정. [목표선](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-app/src/views/dashboard.rs#L850)과 [정책 항목](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/domain.rs#L346)을 대조한다. 별도 노출 목표가 없으면 구성만 보인다. |
 | 근거 노트를 먼저 보여주면 오류를 더 잘 찾는다 | 미검증 가설 | 두 시안에서 틀린 종목·시점·숫자를 찾는 과제를 비교한다. |
 | 관측·계산·해석·확인 불가 표시가 도움이 된다 | 미검증 가설 | 구역별 표시와 문장별 표시를 같은 난이도의 자료로 비교한다. 계산 항목은 앱이 지정한다. |
 
@@ -112,7 +112,7 @@ VOO와 SPY는 과제용 예시다. 현재 조회 인터페이스에서 확인한
 
 ## 5. 기술 설계와 개발 착수 순서
 
-[기존 설계](../ARCHITECTURE.md#L3)의 계좌 범위·근거 보존·부분 실패 원칙을 사용한다. [이전 단계표](../ARCHITECTURE.md#L226)의 Rune 전환 부분은 종료됐다. [현재 앱](../crates/pbai-app/Cargo.toml)은 GPUI와 Ely를 사용한다. 아래는 설계가 끝난 뒤의 구현 순서다.
+[기존 설계](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/ARCHITECTURE.md#L3)의 계좌 범위·근거 보존·부분 실패 원칙을 사용한다. [이전 단계표](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/ARCHITECTURE.md#L226)의 Rune 전환 부분은 종료됐다. [현재 앱](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-app/Cargo.toml)은 GPUI와 Ely를 사용한다. 아래는 설계가 끝난 뒤의 구현 순서다.
 
 | 순서 | 작업과 변경 모듈 | 인수 시험 |
 |---|---|---|
@@ -127,6 +127,6 @@ VOO와 SPY는 과제용 예시다. 현재 조회 인터페이스에서 확인한
 
 ### 설계 근거와 한계
 
-- [첫 흐름과 실패 사례](../ARCHITECTURE.md#L224), [모의 종목](../crates/pbai-toss/src/lib.rs#L578), [환노출 계산](../crates/pbai-core/src/analytics.rs#L299)을 대조했다. 모의 종목 가격과 [생성 일봉](../crates/pbai-toss/src/lib.rs#L610)은 별개이므로 시안 시험 전 동일 기준일의 자료로 맞춘다.
-- [대화 복원](../crates/pbai-app/src/state.rs#L805)과 [모델 입력 구성](../crates/pbai-app/src/state.rs#L3627)은 별도 점검 대상이다. 화면에서 선택한 자료와 실제 전송 자료가 일치하는지 테스트한다.
-- [UI 사례](research/ui-references.md#L144), [UX 시험 후보](research/ux-evidence.md#L95), [Knowns 구성 요소](research/knowns-components.md#L240)는 시안 후보를 만드는 데 사용했다. [설치·업데이트 조사](research/bundle-update.md#L98)는 Mac에서 검증 전까지 후보로 둔다.
+- [첫 흐름과 실패 사례](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/ARCHITECTURE.md#L224), [모의 종목](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-toss/src/lib.rs#L578), [환노출 계산](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/analytics.rs#L299)을 대조했다. 모의 종목 가격과 [생성 일봉](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-toss/src/lib.rs#L610)은 별개이므로 시안 시험 전 동일 기준일의 자료로 맞춘다.
+- [대화 복원](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-app/src/state.rs#L805)과 [모델 입력 구성](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-app/src/state.rs#L3627)은 별도 점검 대상이다. 화면에서 선택한 자료와 실제 전송 자료가 일치하는지 테스트한다.
+- [UI 사례](research/ui-references.md#L144), [UX 시험 후보](research/ux-evidence.md#L95), [Knowns 구성 요소](research/knowns-components.md#L240)는 시안 후보를 만드는 데 사용했다. [설치·업데이트 조사](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/docs/research/bundle-update.md#L98)는 GPUI 번들용이었고 웹 전환으로 쓰지 않는다.

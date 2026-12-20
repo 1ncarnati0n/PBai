@@ -59,4 +59,4 @@
 
 ### 검토할 결정
 
-[현재 앱](../crates/pbai-app/src/state.rs#L617)은 자산 개요로 열리고 [기존 설계](../ARCHITECTURE.md#L17)는 최근 대화 복원을 제안한다. ‘오늘의 점검’을 기본으로 두는 안은 제품 가설이다. 화면 비교 때는 [로드맵의 두 시안](product-roadmap.md#4-ux와-화면을-정하는-방법)으로 근거를 찾는 시간, 오류 발견과 기록 재열람 성공을 비교한다.
+[현재 앱](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-app/src/state.rs#L617)은 자산 개요로 열리고 [기존 설계](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/ARCHITECTURE.md#L17)는 최근 대화 복원을 제안한다. ‘오늘의 점검’을 기본으로 두는 안은 제품 가설이다. 화면 비교 때는 [로드맵의 두 시안](product-roadmap.md#4-ux와-화면을-정하는-방법)으로 근거를 찾는 시간, 오류 발견과 기록 재열람 성공을 비교한다.

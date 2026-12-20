@@ -14,20 +14,20 @@
 | 정기 실행 | 대상, 보고 주제, 반복 주기, 시각과 시간대, AI 포함 여부 | 변화가 없어도 지정한 시점의 점검표를 보관하고 누락을 표시 | 규칙을 켜야 실행. 앱 내 요약으로 제공 |
 | 조건 감시 | 대상, 조건, 확인 주기, 알림 방식, AI 포함 여부 | 하한 아래로 내려간 시점과 근거, 직전 정상 값, 원래 판단으로 가는 링크 | 규칙을 켜야 실행. 같은 문제가 지속되면 기존 알림 갱신 |
 
-**보고 대상 기간과 실행 주기를 따로 둔다.** 예를 들어 매주 금요일에 이번 달 누적 변화를 볼 수 있다. [기존 일·주·월·분기 전략](../crates/pbai-core/src/domain.rs#L387)은 분석 기간을 표현한다. 반복 실행에는 별도 일정이 필요하다.
+**보고 대상 기간과 실행 주기를 따로 둔다.** 예를 들어 매주 금요일에 이번 달 누적 변화를 볼 수 있다. [기존 일·주·월·분기 전략](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/domain.rs#L387)은 분석 기간을 표현한다. 반복 실행에는 별도 일정이 필요하다.
 
 ## 2. 기존 기능을 어디에 쓸까
 
 | 기능 | 판정 | 첫 구현에서 사용자가 할 수 있어야 하는 일 | 근거와 선행 조건 |
 |---|---|---|---|
-| 계좌·보유·정량 계산 | 유지 | 원화 종목, 달러 종목, 예수금을 분리해 총액과 노출을 확인한다. | [계좌 조회](../crates/pbai-toss/src/lib.rs#L51)와 [계산 엔진](../crates/pbai-core/src/analytics.rs#L233) 재사용 |
-| 오늘의 점검 | 수정 | 같은 계좌의 정상 조회끼리 비교하고 확인 불가 항목을 구별한다. | [출처별 조회](../crates/pbai-app/src/state.rs#L708)에 계좌 구분과 당시 기준 보존 추가 |
-| 가정 비교 | 수정 | 환헤지 분류나 적립액만 바꿔 비교하고 원본을 다시 연다. | [분류 저장](../crates/pbai-app/src/state.rs#L2292)과 일시적 계산 분리 |
-| 종목 조사 | 수정 | 계좌 없이 두 종목의 공통 기간 가격을 비교하고 특정 행에서 차트를 연다. | [관심 목록](../crates/pbai-core/src/domain.rs#L1346)과 [일봉 조회](../crates/pbai-toss/src/lib.rs#L375) 활용. 초기 후보는 모의 목록에서 선택 |
-| AI 해석과 검토 | 수정 | 사용할 자료를 확인하고 이견과 누락을 원본에서 검토한다. | [사전분석](../crates/pbai-app/src/state.rs#L1996)과 [대화 입력](../crates/pbai-app/src/state.rs#L3627)의 자료 범위를 질문별로 제한 |
-| 근거 노트 | 추가 | 표와 대화에서 같은 판단을 열고 이유와 재검토 조건을 남긴다. | [보고서 저장](../crates/pbai-storage/src/lib.rs#L502) 시 생성되는 제안과 사용자가 등록한 체크 항목을 구별 |
+| 계좌·보유·정량 계산 | 유지 | 원화 종목, 달러 종목, 예수금을 분리해 총액과 노출을 확인한다. | [계좌 조회](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-toss/src/lib.rs#L51)와 [계산 엔진](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/analytics.rs#L233) 재사용 |
+| 오늘의 점검 | 수정 | 같은 계좌의 정상 조회끼리 비교하고 확인 불가 항목을 구별한다. | [출처별 조회](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-app/src/state.rs#L708)에 계좌 구분과 당시 기준 보존 추가 |
+| 가정 비교 | 수정 | 환헤지 분류나 적립액만 바꿔 비교하고 원본을 다시 연다. | [분류 저장](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-app/src/state.rs#L2292)과 일시적 계산 분리 |
+| 종목 조사 | 수정 | 계좌 없이 두 종목의 공통 기간 가격을 비교하고 특정 행에서 차트를 연다. | [관심 목록](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/domain.rs#L1346)과 [일봉 조회](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-toss/src/lib.rs#L375) 활용. 초기 후보는 모의 목록에서 선택 |
+| AI 해석과 검토 | 수정 | 사용할 자료를 확인하고 이견과 누락을 원본에서 검토한다. | [사전분석](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-app/src/state.rs#L1996)과 [대화 입력](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-app/src/state.rs#L3627)의 자료 범위를 질문별로 제한 |
+| 근거 노트 | 추가 | 표와 대화에서 같은 판단을 열고 이유와 재검토 조건을 남긴다. | [보고서 저장](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-storage/src/lib.rs#L502) 시 생성되는 제안과 사용자가 등록한 체크 항목을 구별 |
 | 정기 실행·조건 감시 | 추가 | 다음 실행과 마지막 성공을 확인하고 규칙별로 일시 중지한다. | 계좌 분리, 자료 품질 판정, 실행 중복 방지를 먼저 검증 |
-| 알림함·작업 내역 | 수정 | 다시 볼 판단을 알림함에서 열고 개별 실행 경위는 작업 내역에서 확인한다. | [실행 기록](../crates/pbai-core/src/progress.rs#L70)에 실행 이유와 결과 노트 연결 |
+| 알림함·작업 내역 | 수정 | 다시 볼 판단을 알림함에서 열고 개별 실행 경위는 작업 내역에서 확인한다. | [실행 기록](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/progress.rs#L70)에 실행 이유와 결과 노트 연결 |
 | 실시간 감시·신규 자료원 | 보류 | 초기에 제공하는 조회 범위와 지연을 명시한다. | 앱 종료 중 실행, 체결가 수신, 재무·공시·뉴스는 제공 방식 확인 후 확장 |
 
 ## 3. 어떤 근거로 판단할까
@@ -36,9 +36,9 @@
 
 | 질문 | 자료와 계산 | 부족할 때 |
 |---|---|---|
-| 왜 직투와 달러 노출이 다를까? | 모의 총액 38,883,100원 기준. 미국 종목 17,757,600원에 달러 예수금 2,200달러 × 1,400원과 원화 환노출 ETF 320주 × 20,650원을 차례로 더한다. 누적 비중은 45.7% → 53.6% → 70.6%다. [모의 자료](../crates/pbai-toss/src/lib.rs#L578) · [분류별 합산](../crates/pbai-core/src/analytics.rs#L299) | 실제 통화 구성이 불명확한 상품은 분류 추정 표시. 사용자가 가정한 분류는 감시 대상에서 제외 |
-| 현금 비중이 하한 아래인가? | 원화 예수금과 환산한 달러 예수금의 합을 전체 평가액으로 나눠 투자정책서의 현금 하한과 비교한다. [기존 판정](../crates/pbai-core/src/analytics.rs#L488) | 실제 0원은 유효하다. 총액이 0이거나 잔액 누락·대체 환율이면 확정 알림 보류 |
-| 종목이 한도를 넘었나? | 종목별 원화 평가액을 총액으로 나눠 [사용자 한도](../crates/pbai-core/src/analytics.rs#L480)와 비교한다. | 평가액이나 총액이 불완전하면 새 초과·해소 판정을 모두 보류 |
+| 왜 직투와 달러 노출이 다를까? | 모의 총액 38,883,100원 기준. 미국 종목 17,757,600원에 달러 예수금 2,200달러 × 1,400원과 원화 환노출 ETF 320주 × 20,650원을 차례로 더한다. 누적 비중은 45.7% → 53.6% → 70.6%다. [모의 자료](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-toss/src/lib.rs#L578) · [분류별 합산](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/analytics.rs#L299) | 실제 통화 구성이 불명확한 상품은 분류 추정 표시. 사용자가 가정한 분류는 감시 대상에서 제외 |
+| 현금 비중이 하한 아래인가? | 원화 예수금과 환산한 달러 예수금의 합을 전체 평가액으로 나눠 투자정책서의 현금 하한과 비교한다. [기존 판정](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/analytics.rs#L488) | 실제 0원은 유효하다. 총액이 0이거나 잔액 누락·대체 환율이면 확정 알림 보류 |
+| 종목이 한도를 넘었나? | 종목별 원화 평가액을 총액으로 나눠 [사용자 한도](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/analytics.rs#L480)와 비교한다. | 평가액이나 총액이 불완전하면 새 초과·해소 판정을 모두 보류 |
 | VOO와 SPY는 같은 기간에 얼마나 변했나? | 같은 통화·가격 기준으로 공통 거래일의 시작·종료 종가를 표와 차트에 함께 쓴다. 가격 변화율은 (종료가 ÷ 시작가 − 1) × 100이다. | 두 날짜가 없거나 시작가가 0이면 계산하지 않는다. 가격 조정 기준 미확인은 따로 표시하고 배당 포함 성과 판단은 보류 |
 | 지난 판단의 전제가 바뀌었나? | 노트에 저장한 조건과 최신 정상 자료를 대조한다. ‘예수금 조회 복구’처럼 기계로 확인할 수 있는 조건만 자동 판정한다. | ‘상품 설명 확인’ 같은 일은 사용자 확인을 기다린다. 가격 변화로 완료 처리하지 않는다. |
 
@@ -58,12 +58,12 @@
 2. **실행 범위** · 초기에는 앱을 실행하는 동안 설정한 간격으로 확인한다. 종료·절전으로 놓친 구간은 ‘확인하지 못함’으로 표시한다. 복귀하면 다음 예정 시각과 ‘지금 점검’을 제공한다. 밀린 유료 분석을 한꺼번에 실행하지 않는다.
 3. **중복 방지** · 같은 출처·계좌·시점·자료 범위의 조회는 공유한다. 예약 재시도는 같은 회차로 취급한다. 보고서와 조건 알림은 같은 근거를 가리키고, 같은 사건을 두 번 알리지 않는다.
 4. **발생과 해소** · 최초 확인부터 조건을 벗어나면 ‘첫 확인 시 이미 해당’으로 표시한다. 이후 정상에서 위반으로 바뀔 때 한 건을 연다. 같은 상태가 이어지면 해당 건을 갱신하고, 정상 복귀 뒤 다시 위반하면 새 건을 연다. 자료 누락은 상태를 해소하지 않는다. 사용자가 기준을 고치면 새 기준임을 표시한다.
-5. **비용** · 자동 AI 호출의 기본 허용량은 0회다. 사용자가 허용하면 규칙별 회차당 한도와 전체 자동 호출의 일일 한도를 적용한다. 재시도와 검토 요청도 포함한다. 한도는 전송 전에 확인하고 실행 내역에 호출 수와 [토큰 사용량](../crates/pbai-core/src/progress.rs#L159)을 남긴다. 요금 근거가 없으면 원화 비용은 미확인으로 둔다. 호출 수만으로 금액 상한을 보장할 수 없다.
+5. **비용** · 자동 AI 호출의 기본 허용량은 0회다. 사용자가 허용하면 규칙별 회차당 한도와 전체 자동 호출의 일일 한도를 적용한다. 재시도와 검토 요청도 포함한다. 한도는 전송 전에 확인하고 실행 내역에 호출 수와 [토큰 사용량](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/progress.rs#L159)을 남긴다. 요금 근거가 없으면 원화 비용은 미확인으로 둔다. 호출 수만으로 금액 상한을 보장할 수 없다.
 6. **실패와 중지** · 모델 키가 없거나 한도가 부족해도 로컬 점검은 남기고 AI 생략 사유를 표시한다. 규칙을 끄면 다음 조회와 추가 전송을 막는다. 이미 보낸 요청은 비용이 발생할 수 있다. 뒤늦은 응답은 새 알림이나 완료 항목을 만들지 않는다.
 
 ## 5. 다음 UX 설계에서 재현할 장면
 
-**모의 월요일 오전 9시**에 주간 점검과 현금 하한 감시가 겹친다. 같은 모의 계좌를 한 번 조회하고 주간 보고서와 알림에서 같은 근거를 연다. 하한은 예시로 [기본 정책](../crates/pbai-core/src/domain.rs#L375)의 5%를 사용한다.
+**모의 월요일 오전 9시**에 주간 점검과 현금 하한 감시가 겹친다. 같은 모의 계좌를 한 번 조회하고 주간 보고서와 알림에서 같은 근거를 연다. 하한은 예시로 [기본 정책](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/domain.rs#L375)의 5%를 사용한다.
 
 | 입력 순서 | 예상 결과 | 누적 하한 알림 수 |
 |---|---|---:|

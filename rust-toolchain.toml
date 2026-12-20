@@ -1,6 +1,0 @@
-# The GPUI app depends on Ely-GPUI-Components, whose ely-* crates declare rust-version = "1.100".
-# An older toolchain fails with "package `ely-...` cannot be built because it requires rustc 1.100".
-# Keep this at or above the highest rust-version in Cargo.lock.
-[toolchain]
-channel = "1.100.1"
-components = ["clippy", "rustfmt"]
