@@ -487,7 +487,8 @@ impl PbaiApp {
             }
         });
 
-        let data_source = if config.toss.is_configured() {
+        // PBAI_MOCK=1: design loop never shows the real account.
+        let data_source = if config.toss.is_configured() && std::env::var_os("PBAI_MOCK").is_none() {
             DataSource::Live
         } else {
             DataSource::Mock
@@ -614,7 +615,16 @@ impl PbaiApp {
             reports_by_horizon: HashMap::new(),
             report_history: Vec::new(),
             actions: Vec::new(),
-            active_page: ActivePage::Dashboard,
+            // PBAI_PAGE=charts etc: open straight on the screen being designed.
+            active_page: match std::env::var("PBAI_PAGE").as_deref() {
+                Ok("charts") => ActivePage::Charts,
+                Ok("portfolio") => ActivePage::Portfolio,
+                Ok("quant") => ActivePage::QuantLab,
+                Ok("strategy") => ActivePage::Strategy,
+                Ok("memory") => ActivePage::Memory,
+                Ok("settings") => ActivePage::Settings,
+                _ => ActivePage::Dashboard,
+            },
             track_filter: TrackFilter::All,
             data_source,
             dashboard_map_mode: DashboardMapMode::Heatmap,
