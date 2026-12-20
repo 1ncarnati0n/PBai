@@ -1,0 +1,126 @@
+# 작업 기록 · 다음 세션 인계
+
+마지막 갱신: 2026-12-20. 새 세션은 이 문서와 [ARCHITECTURE.md](../ARCHITECTURE.md)부터 읽는다.
+
+## 1. 지금 상태 (한눈에)
+
+| 저장소 | 브랜치 | 뼈대 커밋 | 상태 |
+|---|---|---|---|
+| [PBai_backEnd](https://github.com/1ncarnati0n/PBai_backEnd) | `main` | `5318c08` | Go API 뼈대. `make verify` 통과 |
+| [PBai_front](https://github.com/1ncarnati0n/PBai_front) | `main` | `47e67b0` | Svelte SPA 뼈대. check · test · build · e2e 통과 |
+
+- **단계 0(뼈대)을 끝냈다.** 동작하는 기능은 다음과 같다.
+  - 서버 연결 화면
+  - dockview 작업공간(자리 표시 패널 3개)
+  - 레이아웃 저장 · 복원
+  - Bearer 인증, CORS, Problem Details 오류
+- **다음은 단계 1(모의 포트폴리오)이다.** §6에 첫 작업을 적었다.
+- Rust · GPUI 앱은 태그 `legacy-rust`(`e14f896`)에만 남아 있다. 원격 브랜치 `rev`, `rune/*`도 Rust 시절 것이다.
+
+## 2. 새 폴더에서 시작하기
+
+두 저장소를 **같은 부모 폴더에 나란히** 클론한다. 프론트의 계약 복사(`pnpm sync:api`)와 e2e가 `../PBai_backEnd`를 찾는다.
+
+```bash
+mkdir -p ~/dev/pbai && cd ~/dev/pbai
+git clone https://github.com/1ncarnati0n/PBai_backEnd.git
+git clone https://github.com/1ncarnati0n/PBai_front.git
+git -C PBai_backEnd fetch --tags          # legacy-rust 태그 (이전 목록의 줄 번호 기준)
+
+cd PBai_backEnd && make setup && make verify
+cp .env.example .env                      # PBAI_API_TOKEN 채우기
+cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnpm verify
+```
+
+- **필요한 도구:** Go 1.27, sqlc 1.31, goose 3.30, Node 22 이상, pnpm 10, GNU make.
+  - Mac은 `brew install go sqlc goose pnpm`으로 설치한다.
+  - WSL 설치 절차는 백엔드 README에 있다.
+- **WSL에서는 아직 한 번도 돌려 보지 않았다.** 처음 돌릴 때는 Playwright 시스템 라이브러리(`playwright install-deps chromium`)부터 확인한다.
+- **원래 Mac에서는 백엔드 로컬 폴더 이름이 `xDev/PBai`다.** 그 폴더에서 프론트를 돌릴 때는 `PBAI_BACKEND_DIR=../PBai`를 준다.
+
+## 3. 어떻게 여기까지 왔나
+
+1. **Rust 앱 리뷰.** 구조와 UX를 점검해 고칠 점을 찾았다. 새 구현에서 반복하면 안 될 것들이다.
+   - 앱의 전략 분석에 자료 품질 관문이 없었다(CLI에만 있었다).
+   - 캔들의 출처(LIVE/MOCK)를 검사하지 않았다.
+   - 분류를 바꾸면 같은 ID의 스냅샷을 덮어썼다.
+   - 메모 `.md` 파일을 읽을 때 덮어썼다.
+   - 스키마 버전이 없었다.
+   - 보조 텍스트 대비가 3.36:1이었다.
+   - 미국 장 판정이 UTC-5로 고정되어 있었다.
+   - 삭제와 `/clear`에 확인 단계가 없었다.
+
+   상세는 [이전 목록](port-inventory.md) §7에 있다.
+2. **제품 방향.** 사용자가 원하는 것은 "Zed처럼 빠르고, TradingView처럼 시각화가 자유롭고, 블룸버그 터미널처럼 분석이 통합된" 금융 소프트웨어다.
+   - 처음에는 Rust 네이티브 + GPUI + 자체 차트 엔진을 검토했다.
+   - gpui 0.3.0으로 옮기는 PR #4까지 만들었으나 닫았다.
+3. **기술 기반 교체 결정.** 사용자가 준 명세(Quant-Terminal-SPEC)를 바탕으로 정했다. 명세 원본은 저장소에 없고, 핵심은 다음과 같다.
+   - 스택: Svelte 5 + SvelteKit SPA, Go + Chi v5 + Huma v2, SQLite + sqlc + Goose.
+   - SvelteKit은 UI만 맡고, 지표 · 전략 계산은 Go가 맡는다.
+   - REST는 `/api/v1`(Huma), WS는 `/ws/v1/...`이다.
+   - 봉 시각은 UTC 초로 다루고, 지표 워밍업 구간은 `null`이다.
+   - sqlc와 Goose는 같은 migrations 디렉터리를 쓴다.
+   - 명세의 단계: 모의 데이터 + 도킹 + 관심종목 + 차트 + 지표 → 실데이터 → 리서치 · 백테스트 → 모의 매매.
+4. **사용자 결정** (이 순서로 나왔다):
+   - Rust를 완전히 지우고 다시 구현한다.
+   - 데이터는 토스증권 API와 한국투자증권(KIS) API를 쓴다. 읽기 전용이다.
+   - PR #4는 닫는다.
+   - 축은 "국내 트랙 · 미국 트랙 · 투자 에이전트"이고, 아키텍처와 뼈대부터 만든다.
+   - 에이전트 루프는 Go 서버가 Messages API로 직접 돌린다(Managed Agents 아님).
+   - 실행은 Mac에서 먼저 하고, 이어서 WSL에서 동시 개발, 나중에 상시 서버로 간다. 인증과 원격 접속은 처음부터 고려한다.
+   - 프론트와 백엔드를 완전히 분리한다. 백엔드는 로직과 기능, 프론트는 UI · UX, 고품질 차트, 포트폴리오 구성, 퀀트 UX를 맡는다. 배포도 따로 한다.
+   - 저장소를 PBai_backEnd(기존 PBai 이름 변경)와 PBai_front(신규)로 나눈다.
+   - 둘 다 `main`에 올린다.
+5. **조사.** 결과는 `docs/`에 저장했다.
+   - [증권사 API](research/broker-apis.md): 토스와 KIS가 각각 무엇을 주는지, 제약, 역할 분담.
+   - [스택 버전](research/stack-versions.md)
+   - [Rust 이전 목록](port-inventory.md): 옮길 규칙 · 공식 · 대조 기댓값.
+6. **설계 승인 → 뼈대 → 저장소 분리 → main 반영.**
+
+## 4. 꼭 지킬 제약
+
+- **실주문은 없다.** 주문 · 정정 · 취소 API는 구현하지도 호출하지도 않는다.
+- **키와 토큰은 백엔드 환경 변수에만 둔다.** 브라우저, 로그, 저장소에 두지 않는다. `.env`, `data/`, DB · WAL · SHM 파일은 커밋하지 않는다.
+- **LIVE 백엔드는 한 대만 띄운다.**
+  - 토스는 클라이언트당 유효 토큰이 1개라서 다시 발급하면 이전 토큰이 죽는다.
+  - 허용 IP를 등록해야 하고, 등록하지 않은 IP는 403을 받는다.
+  - 개발은 MOCK으로 한다.
+- **기존 데이터를 지우거나 덮어쓰지 않는다.** 원래 Mac의 `data/pbai.db`와 `data/memory/`는 Rust 시절 사용자 데이터다. 옮기는 일은 나중 단계에서 원본을 보존한 채 한다.
+- 커밋과 push는 사용자가 요청할 때만 한다.
+- 모델 기본값은 `claude-opus-5-5`, 적응형 thinking, effort는 명시한다. Claude만 쓰고 GPT 서브에이전트는 옮기지 않는다.
+
+## 5. 뼈대를 만들며 알게 된 것 (함정)
+
+| 항목 | 내용 |
+|---|---|
+| TypeScript | 프론트는 **TS 6.0.3**이다. TS 7(네이티브)에는 `ts.factory` JS API가 없어서 openapi-typescript 7.13이 바로 죽는다. pnpm override로는 peer 의존성을 바꿀 수 없다 |
+| dockview | `dockview-core` 8.11.1 배포본에는 CSS가 없다. 같은 버전의 `dockview` 패키지에서 `dockview/dist/styles/dockview.css`만 가져온다. 둘의 버전을 같이 올린다. CSS가 없어도 e2e는 통과했기 때문에, 패널이 좌우로 나란한지 검사하는 단계를 테스트에 넣었다 |
+| SvelteKit 3 | `svelte.config.js`를 읽지 않는다. 설정은 `vite.config.ts`의 `sveltekit({ adapter: ... })`에 둔다. `$lib`는 없어졌고 `#lib/...`(package.json `imports`)를 쓴다. `.ts` 파일은 확장자까지 적는다. tsconfig는 `"extends": "$app/tsconfig"`다 |
+| shadcn-svelte | 1.8.2가 Kit 3의 tsconfig 형식을 읽지 못해 init이 실패한다. 아직 넣지 않았고, 화면은 Tailwind만 쓴다. 첫 실제 컴포넌트가 필요할 때 다시 시도하거나 bits-ui를 직접 쓴다 |
+| Huma | 임베드한 구조체의 path 파라미터를 읽지 않는다(`putWorkspaceInput`에 필드를 반복해 적었다). chi 미들웨어가 내는 401은 Huma가 서식을 맞춰 주지 않으므로 `writeProblem`으로 같은 RFC 9457 모양을 만든다. 500 응답에는 내부 오류 문구가 `errors`에 들어간다(단일 사용자라 허용했지만 원격 배포 전에 다시 볼 것) |
+| CORS | preflight는 인증보다 먼저 처리한다. 브라우저는 preflight에 `Authorization`을 보내지 않는다 |
+| SQLite | modernc DSN은 `_pragma`를 하나씩 반복해 쓴다(WAL, foreign_keys, busy_timeout). 테스트가 실제 적용 여부를 확인한다. 연결은 하나(`SetMaxOpenConns(1)`)로 시작했다 |
+| sqlc sqlite | `RETURNING` 별칭, 다중 `ON CONFLICT`, `LIMIT ? OFFSET ?` 이름 추론에 문제가 있어 이런 문법은 피한다. `STRICT` 테이블은 문제없다 |
+| Go 모듈 | `github.com/1ncarnati0n/PBai_backEnd`(대문자 포함) |
+| 레이아웃 저장 | 프론트는 저장된 레이아웃을 읽기 전에는 저장하지 않는다(`canSave`). 읽기에 실패했을 때 기본 레이아웃이 사용자 레이아웃을 덮어쓰지 않게 하기 위해서다 |
+| lightweight-charts | 차트를 붙일 때 NOTICE 문구와 `attributionLogo`를 반드시 표시한다(라이선스 조건) |
+
+## 6. 다음 할 일
+
+**단계 1 · 모의 포트폴리오** ([ARCHITECTURE §7](../ARCHITECTURE.md)):
+
+1. 대조 기댓값을 먼저 Go 테스트로 옮긴다([이전 목록](port-inventory.md) §2).
+   - 예: 국내 트랙 3,000,000.00, 미국 트랙 원화 환산 3,500,000.00, 전체 6,500,000.00, USD 실효 노출 84.62%.
+   - 은행가 반올림(`RoundBank`)으로 맞춘다.
+2. `internal/domain`에 트랙 · 자산군 · 통화 노출 · 자료 품질을 둔다. 결측은 `null`이고 실제 0원과 구분한다.
+3. `internal/classify`를 만든다. 분류 규칙은 데이터 테이블로 두고 수동 지정이 먼저다. 분류는 읽을 때 적용하고 스냅샷은 바꾸지 않는다.
+4. `internal/marketdata/mock`을 만든다. 모의 종목 8개와 현금 · 환율 실패 시나리오 3개를 옮긴다.
+5. 스냅샷 · 포트폴리오 API를 만든다. 응답마다 `source`, `asOf`, `quality`를 붙인다. 서비스 계층 한 곳에서 자료 품질 관문을 적용한다.
+6. 프론트에서는 `pnpm sync:api`를 돌린 뒤 보유 패널과 트랙 · 환노출 화면을 만든다. 금융 계산은 하지 않고 서식만 한다.
+
+**아직 하지 않은 것**
+- GitHub Actions CI(백엔드 `make verify`, 프론트 `pnpm verify`), `main` 브랜치 보호.
+- WSL에서 실행해 보기.
+- 원격 브랜치 `rewrite/go-svelte` 정리. 지금은 `main`과 같은 커밋이라 지워도 된다.
+- 원래 Mac의 `target/` 폴더(6.9GB, Rust 빌드 결과). 사용자가 직접 지운다.
+- 원래 Mac의 `data/mock/pbai.db`에 수동 확인 때 남긴 `manual-check` 레이아웃 행. 지워도 영향이 없다.

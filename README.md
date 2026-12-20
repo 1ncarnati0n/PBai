@@ -68,6 +68,7 @@ API를 바꾸면 `make generate` 결과를 함께 커밋합니다. 프론트는 
 
 ## 문서
 
+- [작업 기록 · 인계](docs/history.md): 지금 상태, 결정, 함정, 다음 할 일
 - [아키텍처](ARCHITECTURE.md)
 - [제품 정체성](docs/product-identity.md) · [핵심 기능](docs/core-features.md) · [사용 흐름](docs/user-flows.md) · [로드맵](docs/product-roadmap.md)
 - [Rust 이전 목록](docs/port-inventory.md) · [조사 기록](docs/research/README.md)
