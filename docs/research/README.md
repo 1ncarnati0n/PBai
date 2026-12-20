@@ -17,5 +17,9 @@ PBai 화면 · 구조를 정하려고 모은 조사 보고서입니다. 각 보�
 | [ai-critique.md](ai-critique.md) | ACH · LLM 비판의 근거, 경쟁 설명을 낼 시점 (2026-12-20) | 기간 · 누락 검사는 코드로, 경쟁 설명은 요청할 때만. 결정 대기 |
 | [judgment-record.md](judgment-record.md) | 판단 노트의 확신도 · 대안 · 재검토 기록 (2026-12-20) | 확신도는 선택, 대안은 "변경"일 때만 필수, 재검토 기록은 별도. 결정 대기 |
 | [practitioner-books-notes.md](practitioner-books-notes.md) | Hilpisch 3권 · Karasan 실무서 선별 (2026-12-20) | 시연서라 결과 숫자는 근거로 안 씀. EWMA 변동성, VaR 사후검증, t+1 체결, 단순 기준 비교를 가져옴. RL 책은 범위 밖. 결정 대기 |
+| [afml-notes.md](afml-notes.md) | López de Prado AFML(읽은 범위는 §2): 백테스트 엔진이 강제 · 저장할 것, DSR · PBO와 RAS, HRP 대 1/N, 메타 라벨링 (2026-12-20) | 기본은 워크포워드 + 시도 기록, CPCV는 모수 적합 변형에만. RAS + Lo 구간 기본, PSR/DSR 펼침, PBO 선택. HRP 가중치 기각 · 군집 표시 채택. 메타 라벨링 범위 밖. 결정 대기 |
+| [factor-ml-notes.md](factor-ml-notes.md) | Bali–Engle–Murray EAP · Coqueret–Guida MLFI(읽은 범위는 각 Part §2), Grinold–Kahn 기본 법칙(2차 자료) (2026-12-20) | 보유 10~30종목으로 정렬 · FM · ML 팩터 모형은 `withheld`. 넓은 시장 추정 + 보유 종목은 노출만. 종목 선정 연구 플랫폼 확장은 지금은 권하지 않음. 결정 대기 |
+| [allocation-theory-notes.md](allocation-theory-notes.md) | Nagel *Machine Learning in Asset Pricing* · Palomar *Portfolio Optimization* 온라인판: 견고한 배분, 공분산 기간, 무작위 다중 백테스트 (2026-12-20) | 평균 쓰는 MV 기각, 위험 기반 배분은 참고 배분으로. HRP 보류. 공분산 T≈10N + 축소. 결정 대기 |
+| [tutor-learning.md](tutor-learning.md) | AI 튜터 · 학습과학 근거, 튜터 역할 허용 · 금지, 학습 기록, 커리큘럼 초안, 강의 채택 확인 (2026-12-20) | 먼저 예측 · 단계적 풀이 예제, 튜터 숫자는 Go 계산값에서만, 학습 기록은 원시 시도 단위. 결정 대기 |
 
 Knowns UI 무료 컴포넌트는 MIT License, Copyright (c) 2026 Knowns Lab입니다. Pro 항목은 소스를 보지 않았고 공개 페이지 설명만 인용했습니다.

@@ -35,7 +35,7 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
 - **필요한 도구:** Go 1.27, sqlc 1.31, goose 3.30, Node 22 이상, pnpm 10, GNU make.
   - Mac은 `brew install go sqlc goose pnpm`으로 설치한다.
   - WSL 설치 절차는 백엔드 README에 있다.
-- **WSL에서는 아직 한 번도 돌려 보지 않았다.** 처음 돌릴 때는 Playwright 시스템 라이브러리(`playwright install-deps chromium`)부터 확인한다.
+- **WSL(Ubuntu 24.04)에서도 2026-12-20에 `make verify`와 `pnpm verify`(e2e 포함)를 통과했다.** sudo가 없으면 Go를 홈 아래(예: `~/.local/go`)에 풀고 PATH에 넣는다. Playwright 시스템 라이브러리는 따로 설치하지 않아도 됐다.
 - **원래 Mac에서는 백엔드 로컬 폴더 이름이 `xDev/PBai`다.** 그 폴더에서 프론트를 돌릴 때는 `PBAI_BACKEND_DIR=../PBai`를 준다.
 
 ## 3. 어떻게 여기까지 왔나
@@ -111,21 +111,24 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
 > - Rust의 **공식 · 휴리스틱**(분류 키워드, 대체 환율 1400, 반올림 기준, 적립금 배분식, 리밸런싱 수식, 대조 기댓값)은 **옮기지 않는다**.
 > - **도메인 개념**(두 트랙, 자산군, IPS)과 **기능**(리밸런싱, 퀀트, 백테스트, 기간 전략)은 유지한다. 규칙은 교과서와 과학적 근거에 기대어 새로 정한다.
 > - 완료 기준은 "Rust 대조 기댓값 통과"에서 새로 정한다(제품 시나리오 등).
-> - 조사 완료(2026-12-20), 사용자 결정 대기: architecture-spine · quant-evidence · paleologo-notes · price-adjustment · ai-critique · judgment-record (`docs/research/README.md`). 결정이 나면 ARCHITECTURE §2 · §7 · §9와 CLAUDE.md를 한 번에 고친다.
+> - 조사 완료(2026-12-20), 사용자 결정 대기: architecture-spine · quant-evidence · paleologo-notes · price-adjustment · ai-critique · judgment-record · practitioner-books-notes · afml-notes · factor-ml-notes · allocation-theory-notes · tutor-learning (`docs/research/README.md`). 결정이 나면 ARCHITECTURE §2 · §7 · §9와 CLAUDE.md를 한 번에 고친다.
 > - 보고서 사이에서 바로잡은 것:
 >   - 토스 OpenAPI 1.2.32에 `GET /api/v1/transactions`(BUY · SELL · DEPOSIT · WITHDRAWAL · DIVIDEND)가 있다(직접 확인). broker-apis.md에는 빠져 있다.
 >   - 백테스트는 시도 횟수만이 아니라 모든 변형의 수익 시계열을 남겨야 한다(paleologo-notes가 quant-evidence A5를 고침).
 >   - architecture-spine의 판단 일지 출처 일부(Kahneman 일지 권고, GJ Open 해소 기준 사전 고정, Mellers 수치)는 judgment-record에서 확인되지 않았다.
 > - 실무서 4권(Hilpisch 3권, Karasan) 조사도 끝났다: `practitioner-books-notes.md`. 결과 숫자는 근거로 쓰지 않고, EWMA 변동성 · VaR 사후검증 · t+1 체결 · 단순 기준 비교를 가져온다.
 > - **새 방향(사용자, 2026-12-20):** 에이전트가 개인 재무 자문만이 아니라 퀀트 투자와 금융수학을 **가르친다**(앱 안의 튜터 역할 + 개발하면서 배우기).
-> - **WSL2로 옮기느라 멈춘 조사 (2026-12-20). 다시 띄워야 한다. 보고서는 아직 하나도 쓰이지 않았다.**
->   - `afml-notes.md`: López de Prado AFML. 백테스트 엔진이 강제 · 저장할 것(DSR · PBO · CPCV · 엠바고)과 RAS의 관계, HRP 대 1/N, 메타 라벨링의 범위.
->   - `factor-ml-notes.md`: Bali–Engle–Murray EAP · Coqueret–Guida MLFI · Grinold–Kahn(책 없음, 2차 자료). 포트폴리오 정렬 · Fama–MacBeth를 작은 유니버스에서 쓸 수 있는지, 기본 법칙의 breadth, 종목 선정 연구 플랫폼으로 범위를 넓힐지.
->   - `allocation-theory-notes.md`: Nagel(PDF) · Palomar(온라인 무료 전문). 10~30종목 롱온리에서 표본 밖으로 견고한 배분법, 공분산 추정에 필요한 기간, 무작위 다중 백테스트.
->   - `tutor-learning.md`: AI 튜터 · 학습과학 근거(Bastani, Kestin, 풀이 예제 효과, 인출 연습, 전문성 역전), 튜터 역할의 허용 · 금지, 학습 기록, 커리큘럼 초안.
->   - 공통 질문: 그대로 쓸 것 / 범위 확장이 필요한 것(자료 · 인프라) / 앞선 조사를 고치는 것 / 계산 종류와 자료가 없을 때의 관문 동작 / 학습 모듈로 쓸 만한가(선수 수학, 대응 모듈, 읽을 절).
->   - 붙여 준 추천 목록의 주장(NYU · EPFL FIN-607 · HKUST · 베이징대 · FIU · Stevens 강의 채택, 한국어판)은 미확인이다. 조사하던 에이전트가 FIU 채택은 확인했다고 남겼지만, 본 세션이 직접 보지 않았다.
->   - 책 원본은 `docs/ref/`에 있고 git에서 뺐다(저작권). **새 컴퓨터로 직접 복사해야 한다.** 본문 텍스트 변환은 세션 임시 폴더에서 했으므로 다시 해야 한다. EPUB은 압축을 풀어 xhtml을 텍스트로 바꾸고, PDF는 `pdftotext`(poppler)를 쓰면 된다.
+> - **멈췄던 조사 4건을 WSL2에서 다시 돌려 끝냈다 (2026-12-20). 사용자 결정 대기.** 책 4권(AFML · EAP · MLFI · Nagel)은 각 보고서 §2에 장별로 정독 / 훑음 / 안 읽음을 적었다. 본 세션이 직접 대조한 것: 보고서마다 핵심 인용 2~5개를 변환 텍스트에서(EAP · AFML · MLFI · Nagel), Bastani · Kestin 수치를 논문 전문 사본에서, Palomar 표 12.1 · §3.2 · §7.5.1을 온라인판에서, 기본 법칙 · 유효 관측 수 산술. 나머지 인용은 조사 에이전트의 확인이다.
+>   - `afml-notes.md`: CPCV · 퍼징 · 엠바고는 모수를 적합하는 변형에만 쓰고, 고정 규칙 변형은 PBO로 본다. DSR · PBO · RAS 모두 T×N 수익 행렬이 필요하다(A5 보강). 기본 깎기는 RAS + Lo 구간, PSR/DSR은 펼침, PBO는 변형 10개 이상일 때. HRP는 가중치 기본값 기각 · 군집 표시 채택(책의 몬테카를로에 1/N 비교가 없다). 메타 라벨링은 범위 밖. 책(L8683, 본 세션 확인)의 C(16,8)=12,780은 12,870의 오기다(PBO 논문도 같다는 것은 조사 에이전트 보고).
+>   - `factor-ml-notes.md`(EAP + MLFI · Grinold–Kahn): 보유 10~30종목으로 정렬 · Fama–MacBeth · ML 팩터 모형을 돌리는 것은 기각(`withheld`). 넓은 시장에서 추정하고 보유 종목은 노출만 읽는다. 20종목 · 연 1회 갱신 · IC 0.03 · TC 0.5(모두 가정값)면 IR≈0.067이고 t=2 검출에 약 890년. 종목 선정 연구 플랫폼으로 넓히는 것은 지금은 권하지 않는다.
+>   - `allocation-theory-notes.md`(Nagel + Palomar 온라인판): 평균을 쓰는 MV(기각)와 공분산만 쓰는 위험 기반 배분(1/N · 역변동성 · ERC · 롱온리 최소분산, 참고 배분)을 나눈다. HRP는 보류(Palomar 표 12.1 샤프: HRP 0.91, 1/N 1.01, 역분산 1.04). 공분산은 통용 어림값 T≈10N, 반감기 63일이면 N≥19에서 `estimated`. 무작위 다중 백테스트는 종목 풀 자료가 생기기 전에는 `withheld`.
+>   - `tutor-learning.md`: Bastani(도움 없는 시험 점수에서 제한 없는 GPT −0.054, 안전장치 튜터 −0.004 유의하지 않음, 대조군 평균 0.321), Kestin(AI 튜터 0.63 SD, 천장 보정 0.73~1.3, 지연 시험 없음). 튜터가 말하는 숫자는 관문을 통과한 Go 계산값에서만 온다. 학습 기록은 원시 시도 단위로 남긴다. 커리큘럼 초안이 있다.
+>   - 강의 채택 주장(조사 에이전트가 확인, 본 세션은 직접 보지 않았다): FIU(AFML) · 베이징대(Nagel)는 원문 확인, EPFL FIN-607은 AFML이 아니라 EAP(요약기 경유), NYU · HKUST는 검색 요약, Stevens · 한국어판은 미확인.
+>   - 보고서 사이에서 맞춘 것:
+>     - HRP: afml-notes는 "가중치 기각 · 군집 표시 채택", allocation-theory-notes는 "보류"다. 둘을 합치면 **HRP 가중치는 기본값으로 두지 않는다.** 군집 표시(집중도 진단)를 넣을지는 사용자 결정이다.
+>     - 검증 방식 충돌: AFML 12.2.1은 워크포워드가 쉽게 과적합된다고 하고, paleologo-notes §7(EQI)은 교차검증이 부적합하고 워크포워드가 기본이라고 한다. afml-notes는 "워크포워드 기본 + 시도 기록, CPCV는 모수를 적합하는 변형에만"으로 정리했다. 사용자 결정 대기.
+>   - 남은 것: Nagel 수식 원문(PDF 쪽을 그림으로 열 도구가 없었다), 각 보고서의 "미확인" 절. 노트가 이미 있는 6권(Paleologo 2권, Hilpisch 3권, Karasan)은 다시 읽지 않았다.
+>   - 책 원본은 `docs/refBooks/`에 있고 git에서 뺐다(저작권). **새 컴퓨터로 직접 복사해야 한다.** 본문 텍스트는 `docs/research/tools/make-texts.sh <임시 폴더>`로 다시 만든다(저장소 밖에 쓴다. 책이 다른 곳에 있으면 `REFBOOKS=`). EPUB은 OPF spine 순서로 xhtml을 텍스트로 바꾸고(AFML · MLFI는 수식이 그림이라 `[img: …]`로 그림 경로를 남긴다), PDF는 pypdf 7.4.2로 쪽마다 `[p. N]`을 붙인다. 보고서의 줄 번호는 이 텍스트 기준이며, 같은 스크립트로 다시 만들면 줄 단위로 같다(2026-12-20 확인).
 > - 그 전까지 아래 "단계 1" 목록과 [이전 목록](port-inventory.md)은 **참고용**이다. port-inventory §7의 버그 목록은 반복하지 말아야 할 교훈으로 유지한다.
 
 **2026-12-20 프론트 UX 시안 (결정 대기):**
@@ -166,7 +169,6 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
 
 **아직 하지 않은 것**
 - GitHub Actions CI(백엔드 `make verify`, 프론트 `pnpm verify`), `main` 브랜치 보호.
-- WSL에서 실행해 보기.
 - 원격 브랜치 `rewrite/go-svelte` 정리. 지금은 `main`과 같은 커밋이라 지워도 된다.
 - 원래 Mac의 `target/` 폴더(6.9GB, Rust 빌드 결과). 사용자가 직접 지운다.
 - 원래 Mac의 `data/mock/pbai.db`에 수동 확인 때 남긴 `manual-check` 레이아웃 행. 지워도 영향이 없다.
