@@ -1,0 +1,75 @@
+// Command pbai-server is the PBai backend: one process serves one data source.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/1ncarnati0n/PBai_backEnd/internal/config"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/storage/sqlite"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/transport/httpapi"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
+)
+
+var version = "dev" // set with -ldflags "-X main.version=..."
+
+func main() {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if err := run(log); err != nil {
+		log.Error("server stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	db, schemaVersion, err := sqlite.Open(ctx, cfg.DBPath())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	if cfg.Source == "live" {
+		log.Warn("LIVE: run only one live backend. Toss revokes the previous token on reissue and only accepts registered IPs.")
+	}
+	if host, _, _ := net.SplitHostPort(cfg.Addr); host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		log.Warn("listening beyond loopback without TLS: put it behind TLS or a private network", "addr", cfg.Addr)
+	}
+
+	srv := &http.Server{
+		Addr: cfg.Addr,
+		Handler: httpapi.NewHandler(httpapi.Deps{
+			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
+			Workspaces: workspace.NewService(db),
+		}, cfg.APIToken, cfg.AllowedOrigins),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	log.Info("pbai-server listening", "addr", cfg.Addr, "source", cfg.Source, "db", cfg.DBPath(), "schema", schemaVersion, "version", version)
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

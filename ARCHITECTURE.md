@@ -1,6 +1,6 @@
 # PBai 아키텍처 · Go 백엔드 + Svelte 프론트
 
-2026-12-20 · 브랜치 `rewrite/go-svelte` · 상태: **설계안(승인 전)**
+2026-12-20 · 상태: **승인됨, 단계 0(뼈대) 진행** · 저장소: [PBai_backEnd](https://github.com/1ncarnati0n/PBai_backEnd)(이 문서) · [PBai_front](https://github.com/1ncarnati0n/PBai_front)
 
 PBai는 국내 트랙과 미국 트랙으로 나눈 개인 포트폴리오를 한곳에서 보고, 투자 에이전트와 함께 판단하는 도구다. 지금까지의 Rust · GPUI 데스크톱 앱은 태그 `legacy-rust`(커밋 `e14f896`)에 남기고, 기술 기반을 통째로 바꾼다.
 
@@ -17,26 +17,28 @@ PBai는 국내 트랙과 미국 트랙으로 나눈 개인 포트폴리오를 �
 ## 1. 전체 구조
 
 ```text
-브라우저 (frontend/, Svelte SPA)  ──REST /api/v1 + WS /ws/v1──▶  backend/ (Go, 프로세스 1개 = 출처 1개)
+브라우저 (PBai_front, Svelte SPA) ─REST /api/v1 + WS /ws/v1─▶  PBai_backEnd (Go, 프로세스 1개 = 출처 1개)
    화면 · 차트 · 상호작용만               Bearer 토큰 · CORS 허용 목록      계산 · 공급자 · 에이전트 · 저장 · 일정
                                                                          ├─ marketdata: mock | toss | kis
                                                                          ├─ SQLite (data/<source>/pbai.db)
                                                                          └─ Claude Messages API (키는 서버 env만)
-contracts/  openapi.json(백엔드가 생성) · ws/*.schema.json  ← 둘을 잇는 유일한 연결
+contracts/  openapi.json(백엔드가 생성, 프론트가 복사) · ws/*.schema.json  ← 둘을 잇는 유일한 연결
 ```
 
-| | backend/ | frontend/ |
+| | PBai_backEnd | PBai_front |
 |---|---|---|
 | 맡는 일 | 모든 로직: 공급자 연동, 계산(트랙 · 환노출 · 지표 · 퀀트 · 백테스트 · 리밸런싱), 에이전트, 저장, 일정 | UI · UX: 작업공간, 고품질 차트, 포트폴리오 구성, 퀀트 화면, 대화 |
 | 언어 · 핵심 | Go 1.27 · Chi v5 · Huma v2 · SQLite(modernc) · sqlc · Goose | SvelteKit 3 · Svelte 5 · TypeScript · Tailwind 4 · shadcn-svelte |
-| 배포 | 바이너리 하나. 고정 IP 장비 한 대 | 정적 파일. 아무 정적 호스트 |
+| 저장소 · 배포 | 별도 저장소. 바이너리 하나, 고정 IP 장비 한 대 | 별도 저장소. 정적 파일, 아무 정적 호스트 |
 | 금지 | 정적 파일 제공(embed) | 금융 계산. 서식만 한다 |
 
 ### 1-1. 계약
 
 - REST 계약의 원본은 Go 구조체와 Huma 등록 정보다.
-- `backend/cmd/pbai-openapi`가 서버를 띄우지 않고 같은 등록 함수로 `contracts/openapi.json`을 만든다.
+- 백엔드의 `cmd/pbai-openapi`가 서버를 띄우지 않고 같은 등록 함수로 `contracts/openapi.json`을 만든다.
+- 프론트 저장소는 그 파일의 복사본을 커밋해 둔다. `pnpm sync:api`가 옆 폴더의 백엔드 체크아웃(`PBAI_BACKEND_DIR`, 기본 `../PBai_backEnd`)에서 복사하고 TS 타입을 다시 만든다.
 - 프론트는 openapi-typescript로 타입을 만들고 openapi-fetch로 부른다.
+- API를 바꾸는 순서: 백엔드에서 바꾸고 `make generate` 결과를 커밋 → 프론트에서 `pnpm sync:api` 후 커밋. 필드를 지우거나 이름을 바꿀 때는 프론트가 따라온 뒤에 지운다.
 - WS 메시지는 `contracts/ws/*.schema.json`과 예시 메시지로 고정한다.
 - 생성물은 커밋한다. `make generate`를 다시 돌렸을 때 차이가 생기면 검증이 실패한다.
 
@@ -164,7 +166,7 @@ contracts/  openapi.json(백엔드가 생성) · ws/*.schema.json  ← 둘을 �
   - 서버에서 돌기 때문에 브라우저를 닫아도 동작한다. 상시 서버로 옮겨도 그대로다.
   - 자동 AI 호출의 기본 허용량은 0회이고, 규칙별 · 하루 한도를 둔다([핵심 기능](docs/core-features.md) §4).
 
-## 4. 프론트 (frontend/)
+## 4. 프론트 (PBai_front)
 
 - **기본:** SvelteKit 3 + Svelte 5 runes, adapter-static으로 만든 SPA(`ssr=false`, fallback `index.html`), TypeScript strict, Tailwind 4, shadcn-svelte와 bits-ui(어두운 한국어 테마).
 - **작업공간:**
@@ -205,22 +207,25 @@ contracts/  openapi.json(백엔드가 생성) · ws/*.schema.json  ← 둘을 �
 굵은 항목은 이번 뼈대가 만든다.
 
 ```text
-backend/                     Go 모듈 github.com/1ncarnati0n/pbai/backend
+PBai_backEnd/                Go 모듈 github.com/1ncarnati0n/PBai_backEnd
   **cmd/pbai-server/**       조립: config → slog → DB → migrate → repo → service → http
   **cmd/pbai-openapi/**      contracts/openapi.json 오프라인 생성
   **internal/config/**       PBAI_SOURCE, PBAI_DB_DIR, PBAI_ADDR, PBAI_API_TOKEN, PBAI_ALLOWED_ORIGINS
   **internal/storage/sqlite/** migrations/ · queries/ · dbgen/(생성)
-  **internal/workspace/**    레이아웃 서비스(스키마 버전 검증)
+  **internal/workspace/**    레이아웃 서비스(버전 · 크기 · 빈 레이아웃 검사)
   **internal/transport/httpapi/** chi + Huma 등록, Bearer · CORS 미들웨어, Problem Details
   (이후) internal/domain · classify · marketdata/{mock,toss,kis} · portfolio · indicator
          · quant · backtest · rebalance · agent · jobs · transport/ws
-frontend/                    SvelteKit SPA (pnpm)
-  **src/lib/api/**           schema.d.ts(생성) + client.ts
+  **contracts/openapi.json** 생성, 커밋함
+  docs/                      제품 문서, 조사, 이전 목록
+  Makefile                   generate · dev · test · build · verify
+
+PBai_front/                  SvelteKit SPA (pnpm)
+  **contracts/openapi.json** 백엔드 계약의 복사본(pnpm sync:api)
+  **src/lib/api/**           schema.d.ts(생성) + client.ts + 연결 정보
   **src/lib/workspace/**     dockview-core 래퍼, 패널 등록표(자리 표시 패널 3개)
   **src/routes/**            연결 설정 + 작업공간 + 상태 막대(출처 · 서버 버전 · 연결)
-contracts/                   **openapi.json**(생성, 커밋함)
-docs/                        제품 문서, 조사, 이전 목록
-Makefile                     generate · dev · test · build · web · e2e · verify
+  **e2e/**                   Playwright. 옆 폴더의 백엔드를 임시 DB로 띄워 함께 시험
 ```
 
 **뼈대가 처음부터 끝까지 동작시키는 한 줄기:**
@@ -232,7 +237,7 @@ Makefile                     generate · dev · test · build · web · e2e · v
 
 | 단계 | 내용 | 끝났다는 증거 |
 |---|---|---|
-| 0. 뼈대 (이번) | Rust 삭제, 계약 파이프라인, 레이아웃 저장 · 복원 | 깨끗한 체크아웃에서 `make verify` 통과, 두 프로세스를 따로 띄워 복원 확인 |
+| 0. 뼈대 (이번) | Rust 삭제, 저장소 분리, 계약 파이프라인, 레이아웃 저장 · 복원 | 백엔드 `make verify`, 프론트 `pnpm verify` 통과, 두 프로세스를 따로 띄워 복원 확인 |
 | 1. 모의 포트폴리오 | 도메인 · 분류 · 자료 품질 관문 이전, 모의 공급자, 보유 · 트랙 · 환노출 화면 | [이전 목록](docs/port-inventory.md)의 대조 기댓값이 Go 테스트로 통과 |
 | 2. 차트 · 지표 | 일봉 저장, 지표, lightweight-charts 패널, 관심종목 | 지표 대조 테스트, 워밍업 `null` |
 | 3. 토스 · KIS 연동 | 읽기 전용 실제 연동, 호출 제한, 토큰 공유, WS 실시간 | 모의와 같은 화면이 LIVE에서 동작, 403 · 429 경로 확인 |
@@ -242,7 +247,7 @@ Makefile                     generate · dev · test · build · web · e2e · v
 
 ## 8. 개발 환경
 
-- **Mac에서 먼저 시작하고, 이어서 WSL에서 동시에 개발한다.** 둘 다 같은 `make` 목표를 쓴다.
+- **Mac에서 먼저 시작하고, 이어서 WSL에서 동시에 개발한다.** 두 저장소를 같은 부모 폴더에 나란히 클론한다(`PBai_backEnd/`, `PBai_front/`). 프론트의 계약 복사와 e2e가 이 배치를 가정한다.
 - 필요한 도구: Go 1.27, sqlc, goose, Node 22 이상과 pnpm.
 - Mac은 Homebrew로 설치한다. WSL 설치 절차는 README에 적는다.
 - 개발할 때도 Vite proxy를 쓰지 않는다. :5173에서 :8780으로 교차 출처 요청을 보내 실제 배포와 같은 조건으로 확인한다.

@@ -1,6 +1,7 @@
-# Build artifacts
+# Build output
+# Old Rust build output; safe to delete
 /target/
-**/*.rs.bk
+/bin/
 
 # Secrets & environment files (keep .env.example tracked)
 .env

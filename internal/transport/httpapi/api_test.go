@@ -1,0 +1,145 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/1ncarnati0n/PBai_backEnd/internal/storage/sqlite"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
+)
+
+const (
+	token  = "test-token"
+	origin = "http://localhost:5173"
+)
+
+func newServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	db, v, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "mock", "pbai.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	h := NewHandler(Deps{Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db)}, token, []string{origin})
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func do(t *testing.T, method, url, auth, body string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, strings.NewReader(body))
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Origin", origin)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	return res
+}
+
+func TestHealth(t *testing.T) {
+	srv := newServer(t)
+	res := do(t, "GET", srv.URL+"/api/v1/health", "Bearer "+token, "")
+	if res.StatusCode != 200 {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	var body struct {
+		Source        string `json:"source"`
+		SchemaVersion int64  `json:"schemaVersion"`
+	}
+	json.NewDecoder(res.Body).Decode(&body)
+	if body.Source != "mock" || body.SchemaVersion < 1 {
+		t.Fatalf("body = %+v", body)
+	}
+	if got := res.Header.Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("ACAO = %q", got)
+	}
+}
+
+func TestErrorsAreProblemJSON(t *testing.T) {
+	srv := newServer(t)
+	for _, tc := range []struct {
+		name, path, auth string
+		status           int
+	}{
+		{"no token", "/api/v1/health", "", 401},
+		{"wrong token", "/api/v1/health", "Bearer nope", 401},
+		{"unknown path", "/api/v1/nope", "Bearer " + token, 404},
+		{"unsaved workspace", "/api/v1/workspaces/default", "Bearer " + token, 404},
+		{"bad workspace id", "/api/v1/workspaces/Bad_ID", "Bearer " + token, 422},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := do(t, "GET", srv.URL+tc.path, tc.auth, "")
+			if res.StatusCode != tc.status {
+				t.Fatalf("status = %d, want %d", res.StatusCode, tc.status)
+			}
+			if ct := res.Header.Get("Content-Type"); ct != "application/problem+json" {
+				t.Fatalf("content-type = %q", ct)
+			}
+		})
+	}
+}
+
+func TestPreflightNeedsNoToken(t *testing.T) {
+	srv := newServer(t)
+	req, _ := http.NewRequest("OPTIONS", srv.URL+"/api/v1/workspaces/default", nil)
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Access-Control-Request-Method", "PUT")
+	req.Header.Set("Access-Control-Request-Headers", "authorization, content-type")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 204 || res.Header.Get("Access-Control-Allow-Origin") != origin {
+		t.Fatalf("status = %d, ACAO = %q", res.StatusCode, res.Header.Get("Access-Control-Allow-Origin"))
+	}
+
+	// An origin that is not allowed gets no CORS headers, so the browser blocks it.
+	req.Header.Set("Origin", "http://evil.example")
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if got := res.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("ACAO for foreign origin = %q", got)
+	}
+}
+
+func TestWorkspaceRoundTrip(t *testing.T) {
+	srv := newServer(t)
+	url := srv.URL + "/api/v1/workspaces/default"
+	res := do(t, "PUT", url, "Bearer "+token, `{"schemaVersion":1,"layout":{"grid":{"root":{"type":"branch"}},"panels":{"a":{"id":"a"}}}}`)
+	if res.StatusCode != 200 {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("put status = %d %s", res.StatusCode, b)
+	}
+	res = do(t, "GET", url, "Bearer "+token, "")
+	if res.StatusCode != 200 {
+		t.Fatalf("get status = %d", res.StatusCode)
+	}
+	var body struct {
+		SchemaVersion int `json:"schemaVersion"`
+		Layout        struct {
+			Panels map[string]any `json:"panels"`
+		} `json:"layout"`
+	}
+	json.NewDecoder(res.Body).Decode(&body)
+	if body.SchemaVersion != 1 || body.Layout.Panels["a"] == nil {
+		t.Fatalf("body = %+v", body)
+	}
+}
