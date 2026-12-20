@@ -7,6 +7,6 @@ PBai 화면 · 구조를 정하려고 모은 조사 보고서입니다. 각 보�
 | [ui-references.md](ui-references.md) | 투자 · 리서치 · 에이전트 제품의 UI 사례 | 근거 노트 중심 + 링크 위젯 + 에이전트 레일 조합안 |
 | [ux-evidence.md](ux-evidence.md) | 설명 · 인용 · 불확실성 표현 · 알림에 관한 연구와 근거 세기 | 문장 라벨(관측 · 계산 · 해석 · 확인 불가), 먼저 내 판단 적기 |
 | [knowns-components.md](knowns-components.md) | Knowns UI 무료 컴포넌트 사양, Pro 항목 공개 설명, 라이선스, 다크 토큰 | 무료(MIT) 20개 구조 참고, Pro는 공개 설명만 보고 자체 구현 |
-| [bundle-update.md](bundle-update.md) | macOS .app/.dmg 번들과 자동 업데이트 후보, 서명 없는 맥 동작 | 추천: cargo-packager + `gpui-updater-pre`(검증 정책 `Signature` 이상), 맥에서 시험 후 채택 |
+| [bundle-update.md](bundle-update.md) | macOS .app/.dmg 번들과 자동 업데이트 후보, 서명 없는 맥 동작 | 추천: cargo-packager + `gpui-updater-pre`(검증 정책 `Signature` 이상), 맥에서 시험 후 채택. **2026-12-20: gpui 0.3.0 전환으로 `gpui-updater-pre`는 맞지 않아 재검토 필요** |
 
 Knowns UI 무료 컴포넌트는 MIT License, Copyright (c) 2026 Knowns Lab입니다. Pro 항목은 소스를 보지 않았고 공개 페이지 설명만 인용했습니다.

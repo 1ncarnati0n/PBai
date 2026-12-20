@@ -95,7 +95,7 @@ PBai/
 
 ## 사전 요구사항
 
-- **Rust**: `1.100.1` 이상 (`ely-gpui-component` 및 `gpui-pre` 의존성 요구사항)
+- **Rust**: `1.100.1` 이상 (`ely-gpui-component` 의존성 요구사항. GPUI는 공식 `gpui` 0.3.0에 Ely와 같은 `ely-gpui-pre` 패치를 루트 `Cargo.toml`의 `[patch.crates-io]`로 적용)
 - **macOS (데스크톱 UI `pbai-app` 빌드 시)**: Xcode 및 Metal Toolchain 활성화 필요
 
 ```bash
@@ -138,7 +138,7 @@ cp .env.example .env
 ## 실행 방법
 
 ### 0. Rust 버전
-저장소 루트의 `rust-toolchain.toml`이 Rust **1.100.1**을 고정합니다. `ely-gpui-component`의 `ely-*` 크레이트가 `rust-version = "1.100"`을 요구하기 때문입니다. `rustup`이 있으면 첫 `cargo` 실행 때 이 버전을 자동으로 설치합니다. 더 낮은 버전으로 빌드하면 cargo가 `requires rustc 1.100` 오류를 냅니다. `Cargo.lock`의 Ely 리비전을 올릴 때는 그쪽 `rust-version`을 확인해 이 파일을 함께 올립니다.
+저장소 루트의 `rust-toolchain.toml`이 Rust **1.100.1**을 고정합니다. `ely-gpui-component`의 `ely-*` 크레이트가 `rust-version = "1.100"`을 요구하기 때문입니다. `rustup`이 있으면 첫 `cargo` 실행 때 이 버전을 자동으로 설치합니다. 더 낮은 버전으로 빌드하면 cargo가 `requires rustc 1.100` 오류를 냅니다. Ely 리비전은 `crates/pbai-app/Cargo.toml`의 `rev`로 고정합니다. 올릴 때는 그 리비전의 Ely `Cargo.toml`을 열어 `rust-version`과 `[patch.crates-io]`의 `ely-gpui-pre` rev를 확인하고, 이 파일과 루트 `Cargo.toml`의 `[patch.crates-io]`를 함께 맞춥니다.
 
 ### 1. 데스크톱 앱 실행 (`pbai-app`)
 ```bash

@@ -1315,14 +1315,18 @@ fn main() {
                 ..Default::default()
             };
 
-            cx.open_window(options, |window, cx| {
+            let window = cx.open_window(options, |window, cx| {
                 cx.new(|cx| {
                     let app = PbaiApp::new(window, cx);
                     window.focus(&app.focus_handle, cx);
                     app
                 })
+            });
+            // Fail loudly as before: an app with no window would just sit in the Dock.
+            cx.spawn(async move |_| {
+                window.await.expect("window failed to open");
             })
-            .expect("window failed to open");
+            .detach();
 
             cx.activate(true);
         });

@@ -8,9 +8,10 @@ license.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
-ely-gpui-component = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components" }
-gpui = { package = "gpui-pre", version = "=0.3.15" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit"] }
+# Pinned: Ely main moves its gpui pin; bump rev together with the [patch] in the root Cargo.toml.
+ely-gpui-component = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "0dbb432e8f9f212ad031d4a1349139aef992289c" }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 jiff = "0.2"
 pbai-claude = { path = "../pbai-claude" }
 pbai-core = { path = "../pbai-core" }

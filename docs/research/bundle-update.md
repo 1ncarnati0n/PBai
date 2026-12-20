@@ -8,6 +8,8 @@
 
 ## 결론
 
+> **2026-12-20 메모:** PBai가 공식 `gpui` 0.3.0으로 옮겨서 `gpui-pre`에 의존하는 `gpui-updater-pre`는 타입이 맞지 않는다. 아래 업데이트 추천은 다시 검토해야 한다.
+
 1. 추천: 번들은 cargo-packager(.app/.dmg) 또는 직접 만든 짧은 스크립트(hdiutil)로 하고, 업데이트는 `gpui-updater-pre`(AprilNEA)에 minisign 검증을 `Signature`/`Strict` 정책으로 켜서 붙인다. 이유: `gpui-pre ^0.3.4` 의존으로 PBai의 0.3.15와 맞고(crates.io 의존성 [원문]), GPUI의 `set_restart_path` 재시작과 GitHub Releases 소스 · minisign · SHA-256을 이미 갖췄다. 약점은 아주 젊고(2026-05 생성, 별 27개) 무서명 동작이 문서에 없다는 점이므로 spike로 확인한 뒤 채택한다.
 2. 차선: cargo-packager + cargo-packager-updater. 유지 상태는 더 좋지만(최근 push 2026-12-18) 업데이터에 macOS 재시작과 롤백이 없어 직접 보완해야 한다.
 3. 무서명으로 쓸 때 가장 큰 위험은 Gatekeeper가 아니라 키체인이다. ad-hoc 서명은 빌드마다 신원(designated requirement)이 달라져, 업데이트할 때마다 키체인 접근 허용을 다시 물을 가능성이 높다. 자체 서명 인증서를 CI에서 고정해 쓰면 완화될 수 있으나 검증되지 않았다(spike 항목).
