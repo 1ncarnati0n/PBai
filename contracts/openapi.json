@@ -1,6 +1,143 @@
 {
   "components": {
     "schemas": {
+      "AssetClassMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "assetClass": {
+            "enum": [
+              "kr_equity",
+              "kr_listed_global_etf",
+              "krw_cash",
+              "us_equity",
+              "us_etf",
+              "usd_cash"
+            ],
+            "type": "string"
+          },
+          "portfolioWeightPct": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trackWeightPct": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valueKrw": {
+            "description": "Null for a cash class whose balance is missing",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "assetClass",
+          "valueKrw",
+          "trackWeightPct",
+          "portfolioWeightPct"
+        ],
+        "type": "object"
+      },
+      "CurrencyExposure": {
+        "additionalProperties": false,
+        "properties": {
+          "krwEffectivePct": {
+            "type": "string"
+          },
+          "usdEffectivePct": {
+            "description": "Unhedged KR-listed global ETFs count as USD",
+            "type": "string"
+          }
+        },
+        "required": [
+          "krwEffectivePct",
+          "usdEffectivePct"
+        ],
+        "type": "object"
+      },
+      "DataQuality": {
+        "additionalProperties": false,
+        "properties": {
+          "duplicateCash": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fxEstimated": {
+            "type": "boolean"
+          },
+          "fxSource": {
+            "enum": [
+              "fetched",
+              "config_fallback",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "missingCash": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "notices": {
+            "description": "One Korean line per problem, shared by screens and agent prompts",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source": {
+            "enum": [
+              "mock",
+              "live"
+            ],
+            "type": "string"
+          },
+          "totalsComplete": {
+            "description": "False when totals leave missing cash out",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source",
+          "missingCash",
+          "duplicateCash",
+          "totalsComplete",
+          "fxSource",
+          "fxEstimated",
+          "notices"
+        ],
+        "type": "object"
+      },
+      "Decision": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Empty when allowed",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "allowed",
+              "estimated",
+              "withheld"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "reason"
+        ],
+        "type": "object"
+      },
       "ErrorDetail": {
         "additionalProperties": false,
         "properties": {
@@ -33,10 +170,7 @@
             "items": {
               "$ref": "#/components/schemas/ErrorDetail"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "instance": {
             "description": "A URI reference that identifies the specific occurrence of the problem.",
@@ -73,6 +207,62 @@
         },
         "type": "object"
       },
+      "Gates": {
+        "additionalProperties": false,
+        "properties": {
+          "cashPlans": {
+            "$ref": "#/components/schemas/Decision",
+            "description": "Rebalancing plans that spend cash"
+          },
+          "contributionGuidance": {
+            "$ref": "#/components/schemas/Decision",
+            "description": "Monthly contribution split between tracks"
+          },
+          "periodChange": {
+            "$ref": "#/components/schemas/Decision",
+            "description": "Change against the prior snapshot"
+          },
+          "ruleWarnings": {
+            "$ref": "#/components/schemas/Decision",
+            "description": "Concentration, cash floor and track drift warnings"
+          },
+          "strategyRun": {
+            "$ref": "#/components/schemas/Decision",
+            "description": "Period strategy generation (paid AI call)"
+          }
+        },
+        "required": [
+          "contributionGuidance",
+          "periodChange",
+          "ruleWarnings",
+          "cashPlans",
+          "strategyRun"
+        ],
+        "type": "object"
+      },
+      "Geography": {
+        "additionalProperties": false,
+        "properties": {
+          "cashPct": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "globalUnderlyingPct": {
+            "type": "string"
+          },
+          "krUnderlyingPct": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "krUnderlyingPct",
+          "globalUnderlyingPct",
+          "cashPct"
+        ],
+        "type": "object"
+      },
       "HealthOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -98,6 +288,267 @@
           "version",
           "source",
           "schemaVersion"
+        ],
+        "type": "object"
+      },
+      "HoldingMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "assetClass": {
+            "enum": [
+              "kr_equity",
+              "kr_listed_global_etf",
+              "krw_cash",
+              "us_equity",
+              "us_etf",
+              "usd_cash"
+            ],
+            "type": "string"
+          },
+          "avgPrice": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "currency": {
+            "enum": [
+              "KRW",
+              "USD"
+            ],
+            "type": "string"
+          },
+          "evaluationKrw": {
+            "type": "string"
+          },
+          "evaluationNative": {
+            "type": "string"
+          },
+          "fxExposure": {
+            "enum": [
+              "krw_pure",
+              "krw_hedged_global",
+              "krw_unhedged_global",
+              "usd_direct"
+            ],
+            "type": "string"
+          },
+          "lastPrice": {
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "portfolioWeightPct": {
+            "type": "string"
+          },
+          "profitLossKrw": {
+            "type": "string"
+          },
+          "profitLossNative": {
+            "type": "string"
+          },
+          "profitLossRatePct": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "string"
+          },
+          "track": {
+            "enum": [
+              "krw_track",
+              "usd_direct_track"
+            ],
+            "type": "string"
+          },
+          "trackWeightPct": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "market",
+          "code",
+          "name",
+          "currency",
+          "quantity",
+          "avgPrice",
+          "lastPrice",
+          "evaluationNative",
+          "evaluationKrw",
+          "profitLossNative",
+          "profitLossKrw",
+          "profitLossRatePct",
+          "portfolioWeightPct",
+          "trackWeightPct",
+          "track",
+          "assetClass",
+          "fxExposure"
+        ],
+        "type": "object"
+      },
+      "PortfolioView": {
+        "additionalProperties": false,
+        "properties": {
+          "accountMasked": {
+            "type": "string"
+          },
+          "asOf": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "currencyExposure": {
+            "$ref": "#/components/schemas/CurrencyExposure"
+          },
+          "fxUsdKrw": {
+            "description": "Rate actually used; see quality.fxSource",
+            "type": "string"
+          },
+          "gates": {
+            "$ref": "#/components/schemas/Gates"
+          },
+          "geography": {
+            "$ref": "#/components/schemas/Geography"
+          },
+          "holdings": {
+            "description": "Largest KRW value first",
+            "items": {
+              "$ref": "#/components/schemas/HoldingMetric"
+            },
+            "type": "array"
+          },
+          "profitLossKrw": {
+            "type": "string"
+          },
+          "profitLossRatePct": {
+            "type": "string"
+          },
+          "quality": {
+            "$ref": "#/components/schemas/DataQuality"
+          },
+          "source": {
+            "enum": [
+              "mock",
+              "live"
+            ],
+            "type": "string"
+          },
+          "totalCashKrw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totalCashPct": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totalKrw": {
+            "description": "Partial sum when quality.totalsComplete is false",
+            "type": "string"
+          },
+          "totalUsdEquivalent": {
+            "type": "string"
+          },
+          "trackA": {
+            "$ref": "#/components/schemas/TrackMetric"
+          },
+          "trackB": {
+            "$ref": "#/components/schemas/TrackMetric"
+          }
+        },
+        "required": [
+          "gates",
+          "source",
+          "asOf",
+          "accountMasked",
+          "quality",
+          "fxUsdKrw",
+          "totalKrw",
+          "totalUsdEquivalent",
+          "totalCashKrw",
+          "totalCashPct",
+          "profitLossKrw",
+          "profitLossRatePct",
+          "trackA",
+          "trackB",
+          "geography",
+          "currencyExposure",
+          "holdings"
+        ],
+        "type": "object"
+      },
+      "TrackMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "assetClasses": {
+            "items": {
+              "$ref": "#/components/schemas/AssetClassMetric"
+            },
+            "type": "array"
+          },
+          "cashKrw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "investedKrw": {
+            "type": "string"
+          },
+          "portfolioWeightPct": {
+            "type": "string"
+          },
+          "profitLossKrw": {
+            "type": "string"
+          },
+          "profitLossRatePct": {
+            "type": "string"
+          },
+          "profitLossUsd": {
+            "description": "Track B only",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totalKrw": {
+            "type": "string"
+          },
+          "totalUsd": {
+            "description": "Track B only",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track": {
+            "enum": [
+              "krw_track",
+              "usd_direct_track"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "totalKrw",
+          "totalUsd",
+          "investedKrw",
+          "cashKrw",
+          "profitLossKrw",
+          "profitLossUsd",
+          "profitLossRatePct",
+          "portfolioWeightPct",
+          "assetClasses"
         ],
         "type": "object"
       },
@@ -194,6 +645,37 @@
         "summary": "Server version, data source and schema version",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/v1/portfolio": {
+      "get": {
+        "operationId": "getPortfolio",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Two-track portfolio with data quality and what it withholds",
+        "tags": [
+          "portfolio"
         ]
       }
     },

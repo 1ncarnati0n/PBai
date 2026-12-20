@@ -7,13 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/shopspring/decimal"
 
+	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
 )
 
@@ -24,11 +27,14 @@ type Deps struct {
 	Source        string
 	SchemaVersion int64
 	Workspaces    *workspace.Service
+	Portfolio     *app.Portfolio
 }
 
 // NewAPI registers every operation on r. Both the server and the OpenAPI
 // exporter call it, so the contract always matches what the server serves.
 func NewAPI(r chi.Router, d Deps) huma.API {
+	// Every list is sent as [] when empty, so the contract says so.
+	huma.DefaultArrayNullable = false
 	cfg := huma.DefaultConfig("PBai API", d.Version)
 	// The contract ships as contracts/openapi.json; serve no docs or schema routes.
 	cfg.OpenAPIPath, cfg.DocsPath, cfg.SchemasPath = "", "", ""
@@ -37,8 +43,11 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 		"bearer": {Type: "http", Scheme: "bearer"},
 	}
 	cfg.Security = []map[string][]string{{"bearer": {}}}
+	// Money travels as decimal strings, which is how decimal.Decimal marshals.
+	cfg.Components.Schemas.RegisterTypeAlias(reflect.TypeFor[decimal.Decimal](), reflect.TypeFor[string]())
 	api := humachi.New(r, cfg)
 	register(api, d)
+	registerPortfolio(api, d)
 	return api
 }
 
@@ -129,6 +138,26 @@ func register(api huma.API, d Deps) {
 			return nil, err
 		}
 		return workspaceOutput(w)
+	})
+}
+
+type PortfolioOutput struct {
+	Body app.PortfolioView
+}
+
+func registerPortfolio(api huma.API, d Deps) {
+	huma.Register(api, huma.Operation{
+		OperationID: "getPortfolio", Method: http.MethodGet, Path: "/api/v1/portfolio",
+		Summary: "Two-track portfolio with data quality and what it withholds", Tags: []string{"portfolio"},
+	}, func(ctx context.Context, _ *struct{}) (*PortfolioOutput, error) {
+		v, err := d.Portfolio.Current(ctx)
+		if errors.Is(err, app.ErrUnavailable) {
+			return nil, huma.Error503ServiceUnavailable("no provider for source " + d.Source + " yet")
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &PortfolioOutput{Body: v}, nil
 	})
 }
 

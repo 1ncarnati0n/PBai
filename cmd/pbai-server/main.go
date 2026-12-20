@@ -12,7 +12,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/config"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/mock"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/storage/sqlite"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/transport/httpapi"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
@@ -49,11 +52,16 @@ func run(log *slog.Logger) error {
 		log.Warn("listening beyond loopback without TLS: put it behind TLS or a private network", "addr", cfg.Addr)
 	}
 
+	var provider marketdata.Provider
+	if cfg.Source == "mock" {
+		provider = mock.New()
+	}
+
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: httpapi.NewHandler(httpapi.Deps{
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
-			Workspaces: workspace.NewService(db),
+			Workspaces: workspace.NewService(db), Portfolio: app.NewPortfolio(provider),
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

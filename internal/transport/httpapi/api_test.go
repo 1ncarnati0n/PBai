@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/mock"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/storage/sqlite"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
 )
@@ -26,7 +28,7 @@ func newServer(t *testing.T) *httptest.Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	h := NewHandler(Deps{Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db)}, token, []string{origin})
+	h := NewHandler(Deps{Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: app.NewPortfolio(mock.New())}, token, []string{origin})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv
@@ -140,6 +142,32 @@ func TestWorkspaceRoundTrip(t *testing.T) {
 	}
 	json.NewDecoder(res.Body).Decode(&body)
 	if body.SchemaVersion != 1 || body.Layout.Panels["a"] == nil {
+		t.Fatalf("body = %+v", body)
+	}
+}
+
+func TestPortfolio(t *testing.T) {
+	srv := newServer(t)
+	res := do(t, "GET", srv.URL+"/api/v1/portfolio", "Bearer "+token, "")
+	if res.StatusCode != 200 {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	var body struct {
+		Source   string `json:"source"`
+		TotalKRW string `json:"totalKrw"`
+		Quality  struct {
+			TotalsComplete bool `json:"totalsComplete"`
+		} `json:"quality"`
+		Holdings []struct {
+			Code       string `json:"code"`
+			AssetClass string `json:"assetClass"`
+		} `json:"holdings"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	// Money is a decimal string on the wire, not a JSON number.
+	if body.Source != "mock" || body.TotalKRW == "" || !body.Quality.TotalsComplete || len(body.Holdings) != 8 || body.Holdings[0].AssetClass == "" {
 		t.Fatalf("body = %+v", body)
 	}
 }

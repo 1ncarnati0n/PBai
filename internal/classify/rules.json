@@ -1,0 +1,8 @@
+{
+  "_comment": "Name-based fallback rules, ported from legacy-rust classifier.rs. Manual overrides win over these.",
+  "krEtfIssuers": ["TIGER", "KODEX", "ACE", "SOL", "RISE", "PLUS", "HANARO", "KIWOOM", "KOSEF", "KBSTAR", "TIMEFOLIO", "WOORI", "ARIRANG"],
+  "krGlobalKeywords": ["미국", "S&P", "나스닥", "NASDAQ", "다우", "필라델피아", "미국채", "미국배당", "글로벌", "일본", "인도", "차이나", "중국", "유럽", "선진국", "테크TOP10", "빅테크", "QQQ", "SCHD", "MSCI", "금현물", "금선물", "은선물", "구리선물", "원유", "원자재"],
+  "krHedgedMarkers": ["(H)", "헤지"],
+  "usEtfTickers": ["VOO", "SPY", "IVV", "QQQ", "QQQM", "SCHD", "VTI", "VT", "VXUS", "TLT", "SGOV", "BIL", "SHY", "IEF", "JEPI", "JEPQ", "SOXX", "SMH", "XLK", "XLV", "XLF", "GLD", "IAU", "SLV", "AGQ", "IBIT", "FBTC", "ETHA", "BITO", "BITX", "ETHU", "RGTU", "BMNU", "TQQQ", "SQQQ", "SOXL", "SOXS", "TSLL", "NVDL", "MSTY", "CONY", "ULTY"],
+  "usEtfNameWords": ["ETF", "TRUST", "INDEX", "FUND"]
+}
