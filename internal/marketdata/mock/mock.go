@@ -40,9 +40,10 @@ func (p *Provider) Read(_ context.Context, account string) (domain.Snapshot, err
 	if account != ref {
 		return domain.Snapshot{}, fmt.Errorf("mock: no account %q", account)
 	}
+	one := d("1")
 	h := func(m domain.Market, code, name string, cur domain.Currency, qty, avg, last, eval, pl string) domain.Holding {
 		return domain.Holding{Market: m, Code: code, Name: name, Currency: cur,
-			Quantity: d(qty), AvgPrice: d(avg), LastPrice: d(last), Evaluation: d(eval), Purchase: d(qty).Mul(d(avg)), ProfitLoss: d(pl)}
+			Quantity: d(qty), AvgPrice: d(avg), LastPrice: d(last), Evaluation: d(eval), Purchase: d(qty).Mul(d(avg)), ProfitLoss: d(pl), Leverage: &one}
 	}
 	kr, us := domain.MarketKR, domain.MarketUS
 	var fxErr error

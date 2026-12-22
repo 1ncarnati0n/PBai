@@ -114,8 +114,8 @@ func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) er
 const insertHolding = `-- name: InsertHolding :exec
 INSERT INTO snapshot_holdings (
     snapshot_id, position, market, code, name, currency,
-    quantity, avg_price, last_price, evaluation, purchase, profit_loss
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    quantity, avg_price, last_price, evaluation, purchase, profit_loss, leverage
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertHoldingParams struct {
@@ -131,6 +131,7 @@ type InsertHoldingParams struct {
 	Evaluation string
 	Purchase   string
 	ProfitLoss string
+	Leverage   sql.NullString
 }
 
 func (q *Queries) InsertHolding(ctx context.Context, arg InsertHoldingParams) error {
@@ -147,6 +148,7 @@ func (q *Queries) InsertHolding(ctx context.Context, arg InsertHoldingParams) er
 		arg.Evaluation,
 		arg.Purchase,
 		arg.ProfitLoss,
+		arg.Leverage,
 	)
 	return err
 }
@@ -266,7 +268,7 @@ func (q *Queries) ListClassifications(ctx context.Context) ([]Classification, er
 }
 
 const listHoldings = `-- name: ListHoldings :many
-SELECT snapshot_id, position, market, code, name, currency, quantity, avg_price, last_price, evaluation, purchase, profit_loss FROM snapshot_holdings WHERE snapshot_id = ? ORDER BY position
+SELECT snapshot_id, position, market, code, name, currency, quantity, avg_price, last_price, evaluation, purchase, profit_loss, leverage FROM snapshot_holdings WHERE snapshot_id = ? ORDER BY position
 `
 
 func (q *Queries) ListHoldings(ctx context.Context, snapshotID string) ([]SnapshotHolding, error) {
@@ -291,6 +293,7 @@ func (q *Queries) ListHoldings(ctx context.Context, snapshotID string) ([]Snapsh
 			&i.Evaluation,
 			&i.Purchase,
 			&i.ProfitLoss,
+			&i.Leverage,
 		); err != nil {
 			return nil, err
 		}

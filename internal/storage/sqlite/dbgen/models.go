@@ -66,6 +66,7 @@ type SnapshotHolding struct {
 	Evaluation string
 	Purchase   string
 	ProfitLoss string
+	Leverage   sql.NullString
 }
 
 type SnapshotItem struct {

@@ -114,6 +114,7 @@ func (p *Provider) Read(ctx context.Context, ref string) (domain.Snapshot, error
 			return domain.Snapshot{}, fmt.Errorf("%w: %w", marketdata.ErrUpstream, err)
 		}
 	}
+	p.addLeverage(ctx, s.Holdings)
 	s.Items = append(marketdata.CashItems(p.cash(ctx, ref, domain.KRW), p.cash(ctx, ref, domain.USD)), p.fx(ctx))
 	return s, nil
 }

@@ -548,6 +548,13 @@
           "evaluationNative": {
             "type": "string"
           },
+          "exposurePct": {
+            "description": "leverage x value as a share of total assets",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "fxExposure": {
             "enum": [
               "krw_pure",
@@ -559,6 +566,13 @@
           },
           "lastPrice": {
             "type": "string"
+          },
+          "leverage": {
+            "description": "Times its underlying it moves in a day; negative for inverse; null when unknown",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "market": {
             "enum": [
@@ -611,9 +625,54 @@
           "profitLossRatePct",
           "portfolioWeightPct",
           "trackWeightPct",
+          "leverage",
+          "exposurePct",
           "track",
           "assetClass",
           "fxExposure"
+        ],
+        "type": "object"
+      },
+      "MarketExposure": {
+        "additionalProperties": false,
+        "properties": {
+          "grossPct": {
+            "description": "Sum of |factor| x value as a share of total assets; null when a factor is unknown",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "investedPct": {
+            "description": "Holdings without cash, each counted once, as a share of total assets",
+            "type": "string"
+          },
+          "leveraged": {
+            "description": "Holdings whose factor is not 1",
+            "format": "int64",
+            "type": "integer"
+          },
+          "netPct": {
+            "description": "As grossPct, with inverse funds subtracted",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unknown": {
+            "description": "Names of the holdings whose factor is unknown",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "investedPct",
+          "grossPct",
+          "netPct",
+          "leveraged",
+          "unknown"
         ],
         "type": "object"
       },
@@ -663,6 +722,9 @@
               "$ref": "#/components/schemas/AssignedClassification"
             },
             "type": "array"
+          },
+          "marketExposure": {
+            "$ref": "#/components/schemas/MarketExposure"
           },
           "profitLossKrw": {
             "type": "string"
@@ -735,6 +797,7 @@
           "trackB",
           "geography",
           "currencyExposure",
+          "marketExposure",
           "holdings"
         ],
         "type": "object"

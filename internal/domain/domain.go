@@ -142,6 +142,9 @@ type Holding struct {
 	Evaluation decimal.Decimal
 	Purchase   decimal.Decimal
 	ProfitLoss decimal.Decimal
+	// Leverage is how many times its underlying the security moves in a day: 1
+	// for a stock, -1 for an inverse fund. Nil when unknown, which is not 1.
+	Leverage *decimal.Decimal
 }
 
 // ItemKind names one lookup of a capture besides the holdings.

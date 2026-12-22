@@ -45,6 +45,7 @@ func start(t *testing.T) (*fake, *Provider) {
 		"/api/v1/buying-power?currency=KRW":                        {200, `{"result":{"currency":"KRW","cashBuyingPower":"0"}}`},
 		"/api/v1/buying-power?currency=USD":                        {200, `{"result":{"currency":"USD","cashBuyingPower":"3500.5"}}`},
 		"/api/v1/exchange-rate?baseCurrency=USD&quoteCurrency=KRW": {200, fxOK},
+		"/api/v1/stocks?symbols=0101N0%2CAAPL":                     {200, `{"result":[{"symbol":"AAPL","securityType":"STOCK","leverageFactor":null},{"symbol":"0101N0","securityType":"ETF","leverageFactor":"2"}]}`},
 	}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)

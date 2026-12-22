@@ -88,17 +88,13 @@ func (s *Store) AddSnapshot(ctx context.Context, snap domain.Snapshot) error {
 		if err := q.InsertHolding(ctx, dbgen.InsertHoldingParams{
 			SnapshotID: snap.ID, Position: int64(i), Market: string(h.Market), Code: h.Code, Name: h.Name, Currency: string(h.Currency),
 			Quantity: h.Quantity.String(), AvgPrice: h.AvgPrice.String(), LastPrice: h.LastPrice.String(),
-			Evaluation: h.Evaluation.String(), Purchase: h.Purchase.String(), ProfitLoss: h.ProfitLoss.String(),
+			Evaluation: h.Evaluation.String(), Purchase: h.Purchase.String(), ProfitLoss: h.ProfitLoss.String(), Leverage: optional(h.Leverage),
 		}); err != nil {
 			return fmt.Errorf("holding %s: %w", h.Code, err)
 		}
 	}
 	for _, it := range snap.Items {
-		v := sql.NullString{}
-		if it.Value != nil {
-			v = sql.NullString{String: it.Value.String(), Valid: true}
-		}
-		if err := q.InsertItem(ctx, dbgen.InsertItemParams{SnapshotID: snap.ID, Item: string(it.Kind), Status: string(it.Status), Value: v, Detail: it.Detail}); err != nil {
+		if err := q.InsertItem(ctx, dbgen.InsertItemParams{SnapshotID: snap.ID, Item: string(it.Kind), Status: string(it.Status), Value: optional(it.Value), Detail: it.Detail}); err != nil {
 			return fmt.Errorf("item %s: %w", it.Kind, err)
 		}
 	}
@@ -125,7 +121,7 @@ func (s *Store) Snapshot(ctx context.Context, id string) (domain.Snapshot, error
 		snap.Holdings = append(snap.Holdings, domain.Holding{
 			Market: domain.Market(h.Market), Code: h.Code, Name: h.Name, Currency: domain.Currency(h.Currency),
 			Quantity: p.parse(h.Quantity), AvgPrice: p.parse(h.AvgPrice), LastPrice: p.parse(h.LastPrice),
-			Evaluation: p.parse(h.Evaluation), Purchase: p.parse(h.Purchase), ProfitLoss: p.parse(h.ProfitLoss),
+			Evaluation: p.parse(h.Evaluation), Purchase: p.parse(h.Purchase), ProfitLoss: p.parse(h.ProfitLoss), Leverage: p.optional(h.Leverage),
 		})
 	}
 	items, err := s.q.ListItems(ctx, id)
@@ -133,12 +129,7 @@ func (s *Store) Snapshot(ctx context.Context, id string) (domain.Snapshot, error
 		return domain.Snapshot{}, err
 	}
 	for _, r := range items {
-		it := domain.Item{Kind: domain.ItemKind(r.Item), Status: domain.ItemStatus(r.Status), Detail: r.Detail}
-		if r.Value.Valid {
-			v := p.parse(r.Value.String)
-			it.Value = &v
-		}
-		snap.Items = append(snap.Items, it)
+		snap.Items = append(snap.Items, domain.Item{Kind: domain.ItemKind(r.Item), Status: domain.ItemStatus(r.Status), Value: p.optional(r.Value), Detail: r.Detail})
 	}
 	return snap, p.err
 }
@@ -187,6 +178,14 @@ func account(r dbgen.Account) (domain.Account, error) {
 
 func formatTime(t time.Time) string { return t.UTC().Format(timeLayout) }
 
+// optional stores an unknown amount as NULL.
+func optional(v *decimal.Decimal) sql.NullString {
+	if v == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: v.String(), Valid: true}
+}
+
 func notFound(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.ErrNotFound
@@ -203,4 +202,12 @@ func (p *decimals) parse(s string) decimal.Decimal {
 		p.err = fmt.Errorf("stored amount: %w", err)
 	}
 	return v
+}
+
+func (p *decimals) optional(s sql.NullString) *decimal.Decimal {
+	if !s.Valid {
+		return nil
+	}
+	v := p.parse(s.String)
+	return &v
 }

@@ -36,6 +36,7 @@ type Analytics struct {
 	TrackB             TrackMetric        `json:"trackB"`
 	Geography          Geography          `json:"geography"`
 	CurrencyExposure   CurrencyExposure   `json:"currencyExposure"`
+	MarketExposure     MarketExposure     `json:"marketExposure"`
 	Holdings           []HoldingMetric    `json:"holdings" doc:"Largest KRW value first"`
 }
 
@@ -70,22 +71,61 @@ type CurrencyExposure struct {
 	USDEffectivePct decimal.Decimal `json:"usdEffectivePct" doc:"Unhedged KR-listed global ETFs count as USD"`
 }
 
+// MarketExposure counts a leveraged fund by its factor: how far the portfolio
+// moves in a day when every underlying moves 1%. Factors hold for one day; over
+// longer periods daily resetting makes the return differ from the multiple.
+//
+// Currency exposure is not multiplied: a dollar fund's won value moves 1% with
+// a 1% change of the rate, whatever its leverage.
+type MarketExposure struct {
+	InvestedPct decimal.Decimal  `json:"investedPct" doc:"Holdings without cash, each counted once, as a share of total assets"`
+	GrossPct    *decimal.Decimal `json:"grossPct" nullable:"true" doc:"Sum of |factor| x value as a share of total assets; null when a factor is unknown"`
+	NetPct      *decimal.Decimal `json:"netPct" nullable:"true" doc:"As grossPct, with inverse funds subtracted"`
+	Leveraged   int              `json:"leveraged" doc:"Holdings whose factor is not 1"`
+	Unknown     []string         `json:"unknown" doc:"Names of the holdings whose factor is unknown"`
+}
+
+func marketExposure(s domain.Snapshot, fx, total decimal.Decimal) MarketExposure {
+	m := MarketExposure{Unknown: []string{}}
+	var invested, gross, net decimal.Decimal
+	for _, h := range s.Holdings {
+		eval := toKRW(h.Evaluation, h.Currency, fx)
+		invested = invested.Add(eval)
+		if h.Leverage == nil {
+			m.Unknown = append(m.Unknown, h.Name)
+			continue
+		}
+		if !h.Leverage.Equal(decimal.NewFromInt(1)) {
+			m.Leveraged++
+		}
+		net = net.Add(eval.Mul(*h.Leverage))
+		gross = gross.Add(eval.Mul(h.Leverage.Abs()))
+	}
+	m.InvestedPct = pct(invested, total)
+	if len(m.Unknown) == 0 {
+		m.GrossPct, m.NetPct = ptr(pct(gross, total)), ptr(pct(net, total))
+	}
+	return m
+}
+
 type HoldingMetric struct {
 	Market   domain.Market   `json:"market" enum:"KR,US"`
 	Code     string          `json:"code"`
 	Name     string          `json:"name"`
 	Currency domain.Currency `json:"currency" enum:"KRW,USD"`
 	domain.Classification
-	Quantity           decimal.Decimal `json:"quantity"`
-	AvgPrice           decimal.Decimal `json:"avgPrice"`
-	LastPrice          decimal.Decimal `json:"lastPrice"`
-	EvaluationNative   decimal.Decimal `json:"evaluationNative"`
-	EvaluationKRW      decimal.Decimal `json:"evaluationKrw"`
-	ProfitLossNative   decimal.Decimal `json:"profitLossNative"`
-	ProfitLossKRW      decimal.Decimal `json:"profitLossKrw"`
-	ProfitLossRatePct  decimal.Decimal `json:"profitLossRatePct"`
-	PortfolioWeightPct decimal.Decimal `json:"portfolioWeightPct"`
-	TrackWeightPct     decimal.Decimal `json:"trackWeightPct"`
+	Quantity           decimal.Decimal  `json:"quantity"`
+	AvgPrice           decimal.Decimal  `json:"avgPrice"`
+	LastPrice          decimal.Decimal  `json:"lastPrice"`
+	EvaluationNative   decimal.Decimal  `json:"evaluationNative"`
+	EvaluationKRW      decimal.Decimal  `json:"evaluationKrw"`
+	ProfitLossNative   decimal.Decimal  `json:"profitLossNative"`
+	ProfitLossKRW      decimal.Decimal  `json:"profitLossKrw"`
+	ProfitLossRatePct  decimal.Decimal  `json:"profitLossRatePct"`
+	PortfolioWeightPct decimal.Decimal  `json:"portfolioWeightPct"`
+	TrackWeightPct     decimal.Decimal  `json:"trackWeightPct"`
+	Leverage           *decimal.Decimal `json:"leverage" nullable:"true" doc:"Times its underlying it moves in a day; negative for inverse; null when unknown"`
+	ExposurePct        *decimal.Decimal `json:"exposurePct" nullable:"true" doc:"leverage x value as a share of total assets"`
 }
 
 // Compute classifies each holding at read time and builds the analytics.
@@ -181,6 +221,7 @@ func Compute(s domain.Snapshot, o classify.Overrides) Analytics {
 		},
 		Geography:        Geography{KRUnderlyingPct: pct(krUnder, total), GlobalUnderlyingPct: pct(globalUnder, total), CashPct: totalCashPct},
 		CurrencyExposure: CurrencyExposure{KRWEffectivePct: pct(krwEff, total), USDEffectivePct: pct(usdEff, total)},
+		MarketExposure:   marketExposure(s, fx, total),
 		Holdings:         make([]HoldingMetric, len(s.Holdings)),
 	}
 	for i, h := range s.Holdings {
@@ -196,6 +237,8 @@ func Compute(s domain.Snapshot, o classify.Overrides) Analytics {
 			ProfitLossNative: round2(h.ProfitLoss), ProfitLossKRW: round2(toKRW(h.ProfitLoss, h.Currency, fx)),
 			ProfitLossRatePct:  pct(h.ProfitLoss, h.Purchase),
 			PortfolioWeightPct: pct(evalKRW, total), TrackWeightPct: pct(evalKRW, trackTotal),
+			Leverage:    h.Leverage,
+			ExposurePct: mapOpt(h.Leverage, func(f decimal.Decimal) decimal.Decimal { return pct(toKRW(h.Evaluation, h.Currency, fx).Mul(f), total) }),
 		}
 	}
 	slices.SortStableFunc(a.Holdings, func(x, y HoldingMetric) int { return y.EvaluationKRW.Cmp(x.EvaluationKRW) })
