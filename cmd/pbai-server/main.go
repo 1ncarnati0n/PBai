@@ -62,6 +62,7 @@ func run(log *slog.Logger) error {
 		marketdata.AccountReader
 		marketdata.BarReader
 		marketdata.Directory
+		marketdata.QuoteReader
 	}
 	switch cfg.Source {
 	case "mock":
@@ -75,7 +76,7 @@ func run(log *slog.Logger) error {
 		log.Error("could not read the account list", "err", err)
 	}
 
-	securities := app.NewSecurities(provider, store)
+	securities := app.NewSecurities(provider, provider, store)
 	go func() { // the listing takes about ten seconds; have it ready for the first search
 		if err := securities.Warm(ctx); err != nil && ctx.Err() == nil {
 			log.Warn("could not read the securities listing; the first search tries again", "err", err)

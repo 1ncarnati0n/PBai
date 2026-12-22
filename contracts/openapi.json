@@ -767,6 +767,94 @@
         ],
         "type": "object"
       },
+      "QuoteView": {
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "description": "last - prevClose",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changeRatePct": {
+            "description": "change / prevClose, in percent",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "currency": {
+            "enum": [
+              "KRW",
+              "USD"
+            ],
+            "type": "string"
+          },
+          "last": {
+            "description": "Last trade, extended hours included",
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          },
+          "prevClose": {
+            "description": "Regular-session close of the trading day before tradedAt; null when unknown",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tradedAt": {
+            "description": "Null when the provider gives no time",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "market",
+          "code",
+          "currency",
+          "last",
+          "tradedAt",
+          "prevClose",
+          "change",
+          "changeRatePct"
+        ],
+        "type": "object"
+      },
+      "Quotes": {
+        "additionalProperties": false,
+        "properties": {
+          "asOf": {
+            "description": "When the prices were asked for",
+            "format": "date-time",
+            "type": "string"
+          },
+          "quotes": {
+            "description": "In watchlist order; a security the provider has no price for is left out",
+            "items": {
+              "$ref": "#/components/schemas/QuoteView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "asOf",
+          "quotes"
+        ],
+        "type": "object"
+      },
       "SMALine": {
         "additionalProperties": false,
         "properties": {
@@ -1673,6 +1761,37 @@
           }
         },
         "summary": "The watchlist",
+        "tags": [
+          "watchlist"
+        ]
+      }
+    },
+    "/api/v1/watchlist/quotes": {
+      "post": {
+        "operationId": "readWatchlistQuotes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Quotes"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Current prices of the watchlist, read from the provider and not stored",
         "tags": [
           "watchlist"
         ]

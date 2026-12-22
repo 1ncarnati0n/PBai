@@ -55,18 +55,20 @@ type entry struct {
 // Securities searches the provider's listing and keeps the watchlist.
 type Securities struct {
 	dir      marketdata.Directory
+	quotes   marketdata.QuoteReader
 	store    WatchStore
 	now      func() time.Time
 	download singleflight.Group
+	quoting  singleflight.Group
 
 	mu     sync.Mutex
 	listed []entry
 	next   time.Time // when to download again
 }
 
-// NewSecurities accepts a nil directory: the watchlist stays readable and searches return ErrUnavailable.
-func NewSecurities(d marketdata.Directory, s WatchStore) *Securities {
-	return &Securities{dir: d, store: s, now: time.Now}
+// NewSecurities accepts nil providers: the watchlist stays readable, searches and quotes return ErrUnavailable.
+func NewSecurities(d marketdata.Directory, q marketdata.QuoteReader, s WatchStore) *Securities {
+	return &Securities{dir: d, quotes: q, store: s, now: time.Now}
 }
 
 // Warm downloads the listing ahead of the first search.

@@ -3,6 +3,8 @@ package httpapi
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
 )
 
 func TestWatchlistRoundTrip(t *testing.T) {
@@ -27,12 +29,18 @@ func TestWatchlistRoundTrip(t *testing.T) {
 		t.Errorf("after adding = %+v", got)
 	}
 	items("PUT", list+"/US/NOPE", 404)
+	var quotes app.Quotes
+	res := do(t, "POST", list+"/quotes", auth, "")
+	json.NewDecoder(res.Body).Decode(&quotes)
+	if res.StatusCode != 200 || len(quotes.Quotes) != 1 || quotes.Quotes[0].Last.String() != "590.2" || quotes.Quotes[0].ChangeRatePct == nil {
+		t.Errorf("quotes = %d %+v", res.StatusCode, quotes)
+	}
 	if got := items("DELETE", list+"/US/SPY", 200); len(got) != 0 {
 		t.Errorf("after removing = %+v", got)
 	}
 	items("DELETE", list+"/US/SPY", 404)
 
-	res := do(t, "GET", srv.URL+"/api/v1/securities?q=naver", auth, "")
+	res = do(t, "GET", srv.URL+"/api/v1/securities?q=naver", auth, "")
 	var found struct {
 		Total   int `json:"total"`
 		Matches []struct {

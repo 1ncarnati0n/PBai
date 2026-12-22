@@ -34,6 +34,8 @@ type Provider struct {
 	base, id, secret string
 	http             *http.Client
 	listGap          time.Duration
+	closeGap         time.Duration
+	closes           closes
 
 	// Toss keeps one valid token per client and issuing revokes the previous
 	// one, so all calls share this token and only one issues at a time.
@@ -43,7 +45,7 @@ type Provider struct {
 }
 
 func New(clientID, clientSecret string) *Provider {
-	return &Provider{base: baseURL, id: clientID, secret: clientSecret, listGap: listGap, http: &http.Client{
+	return &Provider{base: baseURL, id: clientID, secret: clientSecret, listGap: listGap, closeGap: closeGap, http: &http.Client{
 		Timeout: 10 * time.Second,
 		// The API does not redirect; following one could resend the secret elsewhere.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

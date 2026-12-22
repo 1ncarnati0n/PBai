@@ -37,7 +37,7 @@ func newServer(t *testing.T) *httptest.Server {
 	if err := portfolio.RegisterAccounts(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(Deps{Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: portfolio, Charts: app.NewCharts(mock.New(), store, "mock"), Securities: app.NewSecurities(mock.New(), store)}, token, []string{origin})
+	h := NewHandler(Deps{Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: portfolio, Charts: app.NewCharts(mock.New(), store, "mock"), Securities: app.NewSecurities(mock.New(), mock.New(), store)}, token, []string{origin})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv

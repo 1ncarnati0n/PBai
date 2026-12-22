@@ -39,7 +39,7 @@ func TestSearchRanking(t *testing.T) {
 		sec(us, "AA", "알코아", "STOCK"),
 		sec(us, "A", "애질런트", "STOCK"),
 		sec(us, "BAC", "뱅크오브아메리카", "STOCK"),
-	}}, newStore(t))
+	}}, nil, newStore(t))
 	for q, want := range map[string][]string{
 		"삼성":       {"005930", "005935", "102110"}, // stocks first, shorter first
 		"a":        {"A", "AA"},                    // the exact code, then the prefix; not BAC
@@ -68,7 +68,7 @@ func TestSearchIsCapped(t *testing.T) {
 	for i := range 30 {
 		all = append(all, sec(domain.MarketUS, "Z"+string(rune('A'+i%26))+string(rune('A'+i/26)), "n", "STOCK"))
 	}
-	r, err := NewSecurities(&listed{all: all}, newStore(t)).Search(ctx, "z")
+	r, err := NewSecurities(&listed{all: all}, nil, newStore(t)).Search(ctx, "z")
 	if err != nil || len(r.Matches) != searchLimit || r.Total != 30 {
 		t.Errorf("%d of %d, %v", len(r.Matches), r.Total, err)
 	}
@@ -79,7 +79,7 @@ func TestListingIsKept(t *testing.T) {
 	store := newStore(t)
 	synctest.Test(t, func(t *testing.T) {
 		l := &listed{err: marketdata.ErrUpstream, wait: time.Second}
-		s := NewSecurities(l, store)
+		s := NewSecurities(l, nil, store)
 		find := func(q string) int {
 			t.Helper()
 			r, err := s.Search(ctx, q)
@@ -120,7 +120,7 @@ func TestListingIsKept(t *testing.T) {
 
 func TestWatchlist(t *testing.T) {
 	l := &listed{all: []domain.Security{sec(domain.MarketUS, "SPY", "S&P", "ETF"), sec(domain.MarketKR, "0101N0", "국내", "ETF")}}
-	s := NewSecurities(l, newStore(t))
+	s := NewSecurities(l, nil, newStore(t))
 	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { now = now.Add(time.Second); return now }
 	add := func(m domain.Market, code string) {
@@ -146,7 +146,7 @@ func TestWatchlist(t *testing.T) {
 		t.Errorf("removing twice: %v", err)
 	}
 	// Without a provider the list can still be read.
-	if got, err := NewSecurities(nil, s.store).Watchlist(ctx); err != nil || len(got) != 1 {
+	if got, err := NewSecurities(nil, nil, s.store).Watchlist(ctx); err != nil || len(got) != 1 {
 		t.Errorf("offline: %+v, %v", got, err)
 	}
 }

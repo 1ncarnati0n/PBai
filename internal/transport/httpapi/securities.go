@@ -28,6 +28,10 @@ type WatchlistOutput struct {
 	}
 }
 
+type QuotesOutput struct {
+	Body app.Quotes
+}
+
 type searchInput struct {
 	Query string `query:"q" required:"true" minLength:"1" maxLength:"50" doc:"Part of a name, or the start of a code"`
 }
@@ -80,5 +84,16 @@ func registerSecurities(api huma.API, d Deps) {
 		Summary: "Remove a security; stored charts stay", Tags: []string{"watchlist"},
 	}, func(ctx context.Context, in *symbolInput) (*WatchlistOutput, error) {
 		return list(ctx, d.Securities.Unwatch(ctx, domain.Market(in.Market), in.Code))
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "readWatchlistQuotes", Method: http.MethodPost, Path: "/api/v1/watchlist/quotes",
+		Summary: "Current prices of the watchlist, read from the provider and not stored", Tags: []string{"watchlist"},
+	}, func(ctx context.Context, _ *struct{}) (*QuotesOutput, error) {
+		q, err := d.Securities.WatchQuotes(ctx)
+		if err != nil {
+			return nil, problem(ctx, err)
+		}
+		return &QuotesOutput{Body: q}, nil
 	})
 }
