@@ -14,6 +14,7 @@ import (
 
 	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/config"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/jobs"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/mock"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/toss"
@@ -83,18 +84,28 @@ func run(log *slog.Logger) error {
 		}
 	}()
 
+	var dailyStatus func() app.DailyCaptureStatus
+	if hour, minute, on, _ := cfg.DailyCaptureAt(); on {
+		daily, err := jobs.NewDailyCapture(portfolio, hour, minute, log)
+		if err != nil {
+			return err
+		}
+		dailyStatus = daily.Status
+		go daily.Run(ctx)
+	}
+
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: httpapi.NewHandler(httpapi.Deps{
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
-			Charts: app.NewCharts(provider, store, cfg.Source), Securities: securities,
+			Charts: app.NewCharts(provider, store, cfg.Source), Securities: securities, DailyCapture: dailyStatus,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	log.Info("pbai-server listening", "addr", cfg.Addr, "source", cfg.Source, "db", cfg.DBPath(), "schema", schemaVersion, "version", version)
+	log.Info("pbai-server listening", "addr", cfg.Addr, "source", cfg.Source, "db", cfg.DBPath(), "schema", schemaVersion, "version", version, "dailyCapture", cfg.DailyCapture)
 
 	select {
 	case err := <-errc:

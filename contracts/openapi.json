@@ -223,6 +223,39 @@
         ],
         "type": "object"
       },
+      "CaptureRun": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "attempts": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "description": "Why it is not ok; never provider text",
+            "type": "string"
+          },
+          "state": {
+            "description": "incomplete: recorded, but cash or the rate is missing",
+            "enum": [
+              "ok",
+              "incomplete",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "state",
+          "detail",
+          "attempts"
+        ],
+        "type": "object"
+      },
       "CashChange": {
         "additionalProperties": false,
         "properties": {
@@ -557,6 +590,35 @@
         "required": [
           "krwEffectivePct",
           "usdEffectivePct"
+        ],
+        "type": "object"
+      },
+      "DailyCaptureStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "HH:MM in timeZone; empty when disabled",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "last": {
+            "$ref": "#/components/schemas/CaptureRun",
+            "description": "The latest run since the server started; runs are not stored"
+          },
+          "next": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "timeZone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "at",
+          "timeZone"
         ],
         "type": "object"
       },
@@ -2260,6 +2322,37 @@
           }
         },
         "summary": "Server version, data source and schema version",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/api/v1/jobs/daily-capture": {
+      "get": {
+        "operationId": "getDailyCapture",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DailyCaptureStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Whether the server records the account by itself each day, and how the last run went",
         "tags": [
           "system"
         ]

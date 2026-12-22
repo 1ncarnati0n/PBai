@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/caarlos0/env/v11"
 )
@@ -16,9 +17,11 @@ type Config struct {
 	Addr     string `env:"PBAI_ADDR" envDefault:"127.0.0.1:8780"`
 	APIToken string `env:"PBAI_API_TOKEN,required,notEmpty"`
 	// Toss credentials, required for live. Named as in the user's .env, without PBAI_.
-	TossClientID     string   `env:"TOSS_CLIENT_ID"`
-	TossClientSecret string   `env:"TOSS_CLIENT_SECRET"`
-	AllowedOrigins   []string `env:"PBAI_ALLOWED_ORIGINS" envSeparator:"," envDefault:"http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173"`
+	TossClientID     string `env:"TOSS_CLIENT_ID"`
+	TossClientSecret string `env:"TOSS_CLIENT_SECRET"`
+	// DailyCapture is the Korean time, HH:MM, at which every account is recorded each day; off disables it.
+	DailyCapture   string   `env:"PBAI_DAILY_CAPTURE" envDefault:"07:00"`
+	AllowedOrigins []string `env:"PBAI_ALLOWED_ORIGINS" envSeparator:"," envDefault:"http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173"`
 }
 
 func Load() (Config, error) {
@@ -32,7 +35,22 @@ func Load() (Config, error) {
 	if c.Source == "live" && (c.TossClientID == "" || c.TossClientSecret == "") {
 		return c, errors.New("PBAI_SOURCE=live needs TOSS_CLIENT_ID and TOSS_CLIENT_SECRET")
 	}
+	if _, _, _, err := c.DailyCaptureAt(); err != nil {
+		return c, err
+	}
 	return c, nil
+}
+
+// DailyCaptureAt is the hour and minute of the daily capture; on is false when it is switched off.
+func (c Config) DailyCaptureAt() (hour, minute int, on bool, err error) {
+	if c.DailyCapture == "off" {
+		return 0, 0, false, nil
+	}
+	t, err := time.Parse("15:04", c.DailyCapture)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("PBAI_DAILY_CAPTURE must be HH:MM (Korean time) or off, got %q", c.DailyCapture)
+	}
+	return t.Hour(), t.Minute(), true, nil
 }
 
 // DBPath keeps each source in its own file so LIVE and MOCK data never share a database.

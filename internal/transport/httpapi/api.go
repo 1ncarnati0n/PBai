@@ -29,6 +29,8 @@ type Deps struct {
 	Portfolio     *app.Portfolio
 	Charts        *app.Charts
 	Securities    *app.Securities
+	// DailyCapture reports the job's state; nil when the job is off.
+	DailyCapture func() app.DailyCaptureStatus
 }
 
 // NewAPI registers every operation on r. Both the server and the OpenAPI
@@ -79,6 +81,10 @@ type HealthOutput struct {
 	}
 }
 
+type DailyCaptureOutput struct {
+	Body app.DailyCaptureStatus
+}
+
 type WorkspaceBody struct {
 	SchemaVersion int            `json:"schemaVersion" minimum:"1" doc:"Layout format version, owned by the frontend"`
 	Layout        map[string]any `json:"layout" doc:"Dock layout as the frontend serialised it"`
@@ -109,6 +115,17 @@ func register(api huma.API, d Deps) {
 	}, func(ctx context.Context, _ *struct{}) (*HealthOutput, error) {
 		out := &HealthOutput{}
 		out.Body.Version, out.Body.Source, out.Body.SchemaVersion = d.Version, d.Source, d.SchemaVersion
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "getDailyCapture", Method: http.MethodGet, Path: "/api/v1/jobs/daily-capture",
+		Summary: "Whether the server records the account by itself each day, and how the last run went", Tags: []string{"system"},
+	}, func(ctx context.Context, _ *struct{}) (*DailyCaptureOutput, error) {
+		out := &DailyCaptureOutput{}
+		if d.DailyCapture != nil {
+			out.Body = d.DailyCapture()
+		}
 		return out, nil
 	})
 

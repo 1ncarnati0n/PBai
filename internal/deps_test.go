@@ -25,6 +25,7 @@ var allowed = map[string][]string{
 	"internal/storage/sqlite/dbgen": {},
 	"internal/app":                  {"internal/domain", "internal/classify", "internal/analytics", "internal/indicator", "internal/marketdata"},
 	"internal/config":               {},
+	"internal/jobs":                 {"internal/app", "internal/domain"},
 	// Exception from the first slice: layouts skip app and use the queries directly.
 	"internal/workspace":         {"internal/storage/sqlite/dbgen"},
 	"internal/transport/httpapi": {"internal/app", "internal/domain", "internal/workspace"},
