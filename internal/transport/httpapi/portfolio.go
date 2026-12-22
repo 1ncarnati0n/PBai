@@ -66,6 +66,18 @@ type putClassificationInput struct {
 	}
 }
 
+type putUnderlyingInput struct {
+	Market string `path:"market" enum:"KR,US"`
+	Code   string `path:"code" pattern:"^[A-Za-z0-9.-]{1,16}$" doc:"Code as listed; stored in upper case"`
+	Body   struct {
+		Underlying string `json:"underlying" maxLength:"40" doc:"An id from underlyings.choices, or a security such as US:RGTI"`
+	}
+}
+
+type UnderlyingOutput struct {
+	Body domain.AssignedUnderlying
+}
+
 func registerPortfolio(api huma.API, d Deps) {
 	view := func(ctx context.Context, v app.PortfolioView, err error) (*PortfolioOutput, error) {
 		if err != nil {
@@ -164,6 +176,27 @@ func registerPortfolio(api huma.API, d Deps) {
 		Summary: "Remove a manual classification so the rules decide again", Tags: []string{"classification"},
 	}, func(ctx context.Context, in *classificationKey) (*struct{}, error) {
 		if err := d.Portfolio.Unclassify(ctx, domain.Market(in.Market), in.Code); err != nil {
+			return nil, problem(ctx, err)
+		}
+		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "putUnderlying", Method: http.MethodPut, Path: "/api/v1/underlyings/{market}/{code}",
+		Summary: "Say what a security follows; stored snapshots do not change", Tags: []string{"classification"},
+	}, func(ctx context.Context, in *putUnderlyingInput) (*UnderlyingOutput, error) {
+		u, err := d.Portfolio.Follow(ctx, domain.AssignedUnderlying{Market: domain.Market(in.Market), Code: in.Code, Underlying: in.Body.Underlying})
+		if err != nil {
+			return nil, problem(ctx, err)
+		}
+		return &UnderlyingOutput{Body: u}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "deleteUnderlying", Method: http.MethodDelete, Path: "/api/v1/underlyings/{market}/{code}",
+		Summary: "Remove a saved choice so the rules decide what the security follows", Tags: []string{"classification"},
+	}, func(ctx context.Context, in *classificationKey) (*struct{}, error) {
+		if err := d.Portfolio.Unfollow(ctx, domain.Market(in.Market), in.Code); err != nil {
 			return nil, problem(ctx, err)
 		}
 		return nil, nil

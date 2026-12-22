@@ -1,0 +1,29 @@
+{
+  "_comment": "What a fund follows. US funds by code (Toss gives only the ticker as their name), Korean funds by the name left after issuer and strip words, matched whole. Same index or same commodity only: covered-call, blended and sector variants stay on their own.",
+  "krIssuers": ["TIGER", "KODEX", "ACE", "SOL", "RISE", "PLUS", "HANARO", "KIWOOM", "KOSEF", "KBSTAR", "TIMEFOLIO", "WOORI", "ARIRANG", "1Q", "WON", "KB", "HK", "IBK", "FOCUS", "BNK", "TRUSTON", "파워", "마이티", "삼성", "신한", "미래에셋", "한투", "메리츠", "N2", "키움", "하나", "대신"],
+  "krStrip": ["(합성 H)", "(합성H)", "(합성)", "(H)", "레버리지", "인버스", "2X", "블룸버그", "선물", "ETN", "ETF", " "],
+  "assets": [
+    {"id": "kospi200", "label": "코스피 200", "krNames": ["200", "코스피200"], "kr": ["122630", "114800", "252670"]},
+    {"id": "kosdaq150", "label": "코스닥 150", "krNames": ["코스닥150"]},
+    {"id": "sp500", "label": "S&P 500", "krNames": ["미국S&P500", "S&P500"], "us": ["VOO", "SPY", "IVV", "SPYM", "SSO", "UPRO", "SPXL", "SH", "SDS", "SPXU", "SPXS"]},
+    {"id": "nasdaq100", "label": "나스닥 100", "krNames": ["미국나스닥100", "나스닥100"], "us": ["QQQ", "QQQM", "QLD", "TQQQ", "PSQ", "QID", "SQQQ"]},
+    {"id": "us_dividend_100", "label": "미국 배당 다우존스 100", "krNames": ["미국배당다우존스"], "us": ["SCHD"]},
+    {"id": "us_semiconductor", "label": "미국 반도체(NYSE)", "us": ["SOXX", "SOXL", "SOXS"]},
+    {"id": "us_tbill", "label": "미국 초단기 국채", "us": ["SGOV", "BIL"]},
+    {"id": "us_treasury_20y", "label": "미국 장기 국채(20년 이상)", "us": ["TLT", "TMF", "TMV", "UBT", "TBT", "TBF"]},
+    {"id": "gold", "label": "금", "krNames": ["금", "골드", "금현물", "KRX금현물"], "us": ["GLD", "IAU", "GLDM", "UGL", "GLL"]},
+    {"id": "silver", "label": "은", "krNames": ["은"], "us": ["SLV", "SIVR", "AGQ", "ZSL"]},
+    {"id": "copper", "label": "구리", "krNames": ["구리"], "us": ["CPER"]},
+    {"id": "wti", "label": "WTI 원유", "krNames": ["WTI원유"], "us": ["USO", "UCO", "SCO"]},
+    {"id": "natural_gas", "label": "천연가스", "krNames": ["천연가스"], "us": ["UNG", "BOIL", "KOLD"]},
+    {"id": "bitcoin", "label": "비트코인", "us": ["IBIT", "FBTC", "GBTC", "BITB", "BITO", "BITX", "BITU", "BITI", "SBIT"]},
+    {"id": "ether", "label": "이더리움", "us": ["ETHA", "FETH", "ETHE", "ETHU", "ETHT", "ETHD"]}
+  ],
+  "securities": {
+    "US:NVDL": "US:NVDA", "US:NVDU": "US:NVDA", "US:NVDD": "US:NVDA",
+    "US:TSLL": "US:TSLA", "US:TSLS": "US:TSLA",
+    "US:RGTU": "US:RGTI", "US:BMNU": "US:BMNR",
+    "US:GOOG": "US:GOOGL", "US:BRK.A": "US:BRK.B",
+    "KR:005935": "KR:005930"
+  }
+}

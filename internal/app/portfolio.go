@@ -48,6 +48,9 @@ type Store interface {
 	PutClassification(ctx context.Context, c domain.AssignedClassification, at time.Time) error
 	DeleteClassification(ctx context.Context, m domain.Market, code string) error
 	Classifications(ctx context.Context) ([]domain.AssignedClassification, error)
+	PutUnderlying(ctx context.Context, u domain.AssignedUnderlying, at time.Time) error
+	DeleteUnderlying(ctx context.Context, m domain.Market, code string) error
+	Underlyings(ctx context.Context) ([]domain.AssignedUnderlying, error)
 }
 
 // PortfolioView is the analytics of one stored snapshot, what it was computed
@@ -59,7 +62,8 @@ type PortfolioView struct {
 	Manual       []domain.AssignedClassification `json:"manual" doc:"Saved classifications that decided a holding here"`
 	Assumptions  []domain.AssignedClassification `json:"assumptions" doc:"Temporary classifications from this request; empty for the account as recorded"`
 	analytics.Analytics
-	Gates Gates `json:"gates"`
+	Underlyings analytics.Underlyings `json:"underlyings" doc:"The holdings grouped by what they follow"`
+	Gates       Gates                 `json:"gates"`
 }
 
 type Portfolio struct {
@@ -196,6 +200,21 @@ func (s *Portfolio) Unclassify(ctx context.Context, m domain.Market, code string
 	return s.store.DeleteClassification(ctx, k.Market, k.Code)
 }
 
+// Follow saves what a security follows. Stored snapshots do not change; every later read applies it.
+func (s *Portfolio) Follow(ctx context.Context, u domain.AssignedUnderlying) (domain.AssignedUnderlying, error) {
+	u.Code = classify.KeyOf(u.Market, u.Code).Code
+	if !classify.ValidUnderlying(u.Underlying) {
+		return u, fmt.Errorf("%w: 기초자산 %q을(를) 알 수 없습니다", ErrInvalid, u.Underlying)
+	}
+	return u, s.store.PutUnderlying(ctx, u, s.now())
+}
+
+// Unfollow removes a saved choice, so the rules decide again.
+func (s *Portfolio) Unfollow(ctx context.Context, m domain.Market, code string) error {
+	k := classify.KeyOf(m, code)
+	return s.store.DeleteUnderlying(ctx, k.Market, k.Code)
+}
+
 // view applies assumptions > manual > name rules, then computes.
 func (s *Portfolio) view(ctx context.Context, snap domain.Snapshot, assumptions []domain.AssignedClassification) (PortfolioView, error) {
 	held := map[classify.Key]bool{}
@@ -232,10 +251,22 @@ func (s *Portfolio) view(ctx context.Context, snap domain.Snapshot, assumptions 
 		overrides[k] = m.Classification()
 		manual = append(manual, m)
 	}
+	groups, err := s.store.Underlyings(ctx)
+	if err != nil {
+		return PortfolioView{}, err
+	}
+	follows := map[classify.Key]string{}
+	for _, u := range groups {
+		// An asset later dropped from the table falls back to the rules.
+		if classify.ValidUnderlying(u.Underlying) {
+			follows[classify.Key{Market: u.Market, Code: u.Code}] = u.Underlying
+		}
+	}
 	a := analytics.Compute(snap, overrides)
 	return PortfolioView{
 		SnapshotID: snap.ID, AccountID: snap.AccountID, RulesVersion: analytics.Version + "-" + classify.RulesVersion,
-		Manual: manual, Assumptions: assumed, Analytics: a, Gates: Gate(a.Quality),
+		Manual: manual, Assumptions: assumed, Analytics: a,
+		Underlyings: analytics.GroupByUnderlying(a, follows), Gates: Gate(a.Quality),
 	}, nil
 }
 

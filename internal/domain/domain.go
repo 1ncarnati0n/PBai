@@ -111,6 +111,14 @@ func (a AssignedClassification) Classification() Classification {
 	return Classification{Track: a.AssetClass.Track(), AssetClass: a.AssetClass, FxExposure: a.FxExposure}
 }
 
+// AssignedUnderlying is what the user says a security follows: an asset of the
+// rules table or a security such as US:RGTI.
+type AssignedUnderlying struct {
+	Market     Market `json:"market" enum:"KR,US"`
+	Code       string `json:"code"`
+	Underlying string `json:"underlying"`
+}
+
 type FxSource string
 
 const (

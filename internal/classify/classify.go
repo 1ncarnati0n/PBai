@@ -32,8 +32,8 @@ var defaultRules = func() rules {
 	return r
 }()
 
-// RulesVersion changes whenever rules.json does.
-var RulesVersion = fmt.Sprintf("%x", sha256.Sum256(rulesJSON))[:12]
+// RulesVersion changes whenever rules.json or underlyings.json does.
+var RulesVersion = fmt.Sprintf("%x", sha256.Sum256(slices.Concat(rulesJSON, underlyingsJSON)))[:12]
 
 // Key identifies a security. Build it with KeyOf so codes compare in one form.
 type Key struct {

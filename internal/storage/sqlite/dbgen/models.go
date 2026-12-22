@@ -77,6 +77,13 @@ type SnapshotItem struct {
 	Detail     string
 }
 
+type Underlying struct {
+	Market     string
+	Code       string
+	Underlying string
+	UpdatedAt  string
+}
+
 type Watchlist struct {
 	Market  string
 	Code    string
