@@ -272,7 +272,7 @@ engine   classify · analytics ·    포트(인터페이스)               순�
 domain   타입과 불변식             어댑터: marketdata/{mock,toss,kis}, storage/sqlite
 ```
 
-- **입구는 app만 부른다.** REST 핸들러, 에이전트 도구, 일정 작업이 같은 app 함수를 쓴다. 그래야 관문이 한 곳에 있고(§2-3) 도구가 REST와 같은 결과를 낸다(§3).
+- **입구는 app만 부른다**(`domain`의 타입은 가져와도 된다). REST 핸들러, 에이전트 도구, 일정 작업이 같은 app 함수를 쓴다. 그래야 관문이 한 곳에 있고(§2-3) 도구가 REST와 같은 결과를 낸다(§3).
 - **engine은 순수하다.** 같은 입력이면 같은 출력을 낸다. 대조 테스트를 그대로 쓸 수 있고, 저장한 기준(§2-4 `AnalysisBasis`)으로 나중에 다시 계산할 수 있다.
 - **어댑터는 domain만 가져온다.** app은 포트 인터페이스로 받고, 조립은 `cmd/pbai-server`가 한다.
 - **현재 시각과 ID는 app에 주입한다**(`Clock`, UUIDv7 생성기). 일정 · 감시를 가상 시계로 시험하기 위해서다(로드맵 M4).
@@ -290,9 +290,11 @@ Provider ─수집─▶ Snapshot(불변, ID) ─읽기─▶ 분류 적용(수�
 |---|---|---|---|
 | 수집 | `POST /api/v1/accounts/{account}/snapshots` | 있음. 같은 계좌의 동시 요청은 하나로 합친다(single-flight) | 새 스냅샷 한 건 |
 | 읽기 | `GET /api/v1/snapshots/{id}/analytics`, `GET /api/v1/accounts/{account}/analytics/latest` | 없음 | 없음 |
-| 가정 | 읽기 요청 본문의 `assumptions`(예: 360750을 `krw_hedged_global`로) | 없음 | 없음. 응답이 적용한 가정을 되돌려 원본과 구분한다 |
-| 수동 분류 | `PUT /api/v1/classifications/{market}/{code}` | 없음 | 분류 행. 스냅샷은 바뀌지 않는다 |
+| 가정 | `POST /api/v1/snapshots/{id}/analytics` 본문의 `assumptions`(예: 360750을 `krw_hedged_global`로). 브라우저는 GET에 본문을 보내지 못해 POST로 한다 | 없음 | 없음. 응답이 적용한 가정을 되돌려 원본과 구분한다 |
+| 수동 분류 | `PUT` · `DELETE /api/v1/classifications/{market}/{code}`, 목록은 `GET /api/v1/classifications` | 없음 | 분류 행. 스냅샷은 바뀌지 않는다 |
 
+- 계좌 ID는 `GET /api/v1/accounts`로 안다. 서버가 시작할 때 공급자의 계좌를 등록한다. 수집 응답은 새 스냅샷의 분석 결과를 그대로 돌려준다.
+- `GET /api/v1/portfolio`는 첫 계좌의 최신 스냅샷을 읽는다. 저장된 것이 없을 때만 한 번 수집한다.
 - 토스 계좌 조회는 초당 1회다. 화면을 열 때마다 공급자를 부르지 않고, 다시 열 때 외부 호출 없이 복원한다(M1).
 - 분류 우선순위는 **가정 > 수동 지정 > 규칙 표**다. engine은 분류표 하나만 받고, app이 세 겹을 합친다.
 - 응답에는 `snapshotId`, 적용한 수동 분류 · 가정, 계산 규칙 버전을 붙인다. 같은 기준으로 다시 열 수 있다.
@@ -309,16 +311,16 @@ Provider ─수집─▶ Snapshot(불변, ID) ─읽기─▶ 분류 적용(수�
 
 | 테이블 | 열 | 비고 |
 |---|---|---|
-| `meta` | `source` | 한 행 |
+| `meta` | `id`(항상 1), `source` | 한 행 |
 | `accounts` | `id`, `provider_ref`, `masked`, `created_at` | |
 | `snapshots` | `id`(UUIDv7), `account_id`, `captured_at` | 추가만 한다 |
-| `snapshot_holdings` | `snapshot_id`, `market`, `code`, `name`, `currency`, 수량 · 가격 · 금액(TEXT 십진) | 분류 열은 없다 |
+| `snapshot_holdings` | `snapshot_id`, `position`(받은 순서), `market`, `code`, `name`, `currency`, 수량 · 가격 · 금액(TEXT 십진) | 분류 열은 없다. 한 스냅샷에 같은 `(market, code)`는 한 번만 들어간다 |
 | `snapshot_items` | `snapshot_id`, `item`(`cash:KRW` · `cash:USD` · `fx`), `status`(`ok` · `failed` · `duplicate`), `value`(NULL 가능), `detail` | 항목별 조회 상태 |
 | `classifications` | `market`, `code`, `asset_class`, `fx_exposure`, `updated_at` | 수동 지정. 트랙은 저장하지 않고 자산군에서 정한다 |
 
 - 현금 누락을 "항목이 없음"으로 나타내던 이전 방식을 버리고, `snapshot_items`에 상태를 명시한다(§2-4 "항목별 조회 상태"). 환율도 같은 표에 두고, 대체 환율은 `failed` 상태와 사용한 값으로 남긴다.
 - `domain.Snapshot`도 같은 모양(`Items`)으로 바꾼다. 읽는 쪽은 지금처럼 `CashFor`만 쓴다.
-- 수동 지정과 가정은 종목 시장과 맞는 자산군만 받는다. 국내 종목에 `us_etf`를 주면 원화 금액이 달러 트랙에서 환율로 곱해지므로 app이 422로 거절한다. 코드는 저장할 때 대문자로 맞춘다.
+- 수동 지정과 가정은 종목 시장과 맞는 자산군만 받는다. 국내 종목에 `us_etf`를 주면 원화 금액이 달러 트랙에서 환율로 곱해지므로 app이 422로 거절한다. 코드는 저장할 때 대문자로 맞춘다. 현금 자산군과, 자산군에 어긋나는 환노출(예: `us_etf` + `krw_pure`)도 거절한다. 스냅샷에 없는 종목의 가정과 중복 가정도 422다.
 
 ### 9-5. 자료 품질 관문의 모양
 
@@ -378,3 +380,5 @@ Provider ─수집─▶ Snapshot(불변, ID) ─읽기─▶ 분류 적용(수�
 3. 분류 세 겹(가정 > 수동 > 규칙)과 과제 A 인수 테스트를 만든다.
 4. 관문과 오류 변환을 만든다.
 5. 의존 방향 테스트를 만든다.
+
+2026-12-22에 1 · 2 · 3 · 5단계와 4단계의 오류 변환을 구현했다. 관문 규칙(`internal/app/gate.go`)은 비어 있어 모두 `withheld`다. `ErrWithheld` · `ErrRateLimited` · `ErrUpstreamForbidden`은 그 오류를 내는 기능을 만들 때 더한다.

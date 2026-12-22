@@ -13,6 +13,9 @@ import (
 	"github.com/1ncarnati0n/PBai_backEnd/internal/domain"
 )
 
+// Version identifies the formulas below. Raise it when a change alters any result.
+const Version = "1"
+
 // fallbackFx replaces a non-positive rate; the result is marked estimated.
 var fallbackFx = decimal.NewFromInt(1400)
 
@@ -88,7 +91,7 @@ type HoldingMetric struct {
 // Compute classifies each holding at read time and builds the analytics.
 // Rounding happens at the same points as the Rust original.
 func Compute(s domain.Snapshot, o classify.Overrides) Analytics {
-	fx, fxSource := s.FxUSDKRW, s.FxSource
+	fx, fxSource := s.Fx()
 	if !fx.IsPositive() {
 		fx, fxSource = fallbackFx, domain.FxConfigFallback
 	}

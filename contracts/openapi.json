@@ -1,6 +1,43 @@
 {
   "components": {
     "schemas": {
+      "AccountBody": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "masked": {
+            "description": "Masked account number for display",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "masked",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "AccountsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AccountBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts"
+        ],
+        "type": "object"
+      },
       "AssetClassMetric": {
         "additionalProperties": false,
         "properties": {
@@ -40,6 +77,78 @@
           "valueKrw",
           "trackWeightPct",
           "portfolioWeightPct"
+        ],
+        "type": "object"
+      },
+      "AssignedClassification": {
+        "additionalProperties": false,
+        "properties": {
+          "assetClass": {
+            "enum": [
+              "kr_equity",
+              "kr_listed_global_etf",
+              "us_equity",
+              "us_etf"
+            ],
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "fxExposure": {
+            "enum": [
+              "krw_pure",
+              "krw_hedged_global",
+              "krw_unhedged_global",
+              "usd_direct"
+            ],
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "market",
+          "code",
+          "assetClass",
+          "fxExposure"
+        ],
+        "type": "object"
+      },
+      "AssumeInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "assumptions": {
+            "description": "Applied over saved classifications for this response only",
+            "items": {
+              "$ref": "#/components/schemas/AssignedClassification"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "assumptions"
+        ],
+        "type": "object"
+      },
+      "ClassificationsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "classifications": {
+            "items": {
+              "$ref": "#/components/schemas/AssignedClassification"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "classifications"
         ],
         "type": "object"
       },
@@ -396,12 +505,22 @@
       "PortfolioView": {
         "additionalProperties": false,
         "properties": {
+          "accountId": {
+            "type": "string"
+          },
           "accountMasked": {
             "type": "string"
           },
           "asOf": {
             "format": "date-time",
             "type": "string"
+          },
+          "assumptions": {
+            "description": "Temporary classifications from this request; empty for the account as recorded",
+            "items": {
+              "$ref": "#/components/schemas/AssignedClassification"
+            },
+            "type": "array"
           },
           "currencyExposure": {
             "$ref": "#/components/schemas/CurrencyExposure"
@@ -423,6 +542,13 @@
             },
             "type": "array"
           },
+          "manual": {
+            "description": "Saved classifications that decided a holding here",
+            "items": {
+              "$ref": "#/components/schemas/AssignedClassification"
+            },
+            "type": "array"
+          },
           "profitLossKrw": {
             "type": "string"
           },
@@ -431,6 +557,13 @@
           },
           "quality": {
             "$ref": "#/components/schemas/DataQuality"
+          },
+          "rulesVersion": {
+            "description": "Formula version and hash of the classification rules",
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
           },
           "source": {
             "enum": [
@@ -466,6 +599,11 @@
           }
         },
         "required": [
+          "snapshotId",
+          "accountId",
+          "rulesVersion",
+          "manual",
+          "assumptions",
           "gates",
           "source",
           "asOf",
@@ -483,6 +621,34 @@
           "geography",
           "currencyExposure",
           "holdings"
+        ],
+        "type": "object"
+      },
+      "PutClassificationInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "assetClass": {
+            "enum": [
+              "kr_equity",
+              "kr_listed_global_etf",
+              "us_equity",
+              "us_etf"
+            ],
+            "type": "string"
+          },
+          "fxExposure": {
+            "enum": [
+              "krw_pure",
+              "krw_hedged_global",
+              "krw_unhedged_global",
+              "usd_direct"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "assetClass",
+          "fxExposure"
         ],
         "type": "object"
       },
@@ -617,6 +783,269 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/accounts": {
+      "get": {
+        "operationId": "listAccounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Accounts of this server's data source",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/v1/accounts/{account}/analytics/latest": {
+      "get": {
+        "operationId": "getLatestAnalytics",
+        "parameters": [
+          {
+            "description": "Account id from listAccounts",
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "description": "Account id from listAccounts",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Analytics of the account's newest stored snapshot",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/v1/accounts/{account}/snapshots": {
+      "post": {
+        "operationId": "captureSnapshot",
+        "parameters": [
+          {
+            "description": "Account id from listAccounts",
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "description": "Account id from listAccounts",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioView"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read the account from the provider and store a new snapshot",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/v1/classifications": {
+      "get": {
+        "operationId": "listClassifications",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Saved manual classifications",
+        "tags": [
+          "classification"
+        ]
+      }
+    },
+    "/api/v1/classifications/{market}/{code}": {
+      "delete": {
+        "operationId": "deleteClassification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "enum": [
+                "KR",
+                "US"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Code as listed; stored in upper case",
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "description": "Code as listed; stored in upper case",
+              "pattern": "^[A-Za-z0-9.-]{1,16}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove a manual classification so the rules decide again",
+        "tags": [
+          "classification"
+        ]
+      },
+      "put": {
+        "operationId": "putClassification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "enum": [
+                "KR",
+                "US"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Code as listed; stored in upper case",
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "description": "Code as listed; stored in upper case",
+              "pattern": "^[A-Za-z0-9.-]{1,16}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutClassificationInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssignedClassification"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Classify a security by hand; stored snapshots do not change",
+        "tags": [
+          "classification"
+        ]
+      }
+    },
     "/api/v1/health": {
       "get": {
         "operationId": "getHealth",
@@ -673,7 +1102,103 @@
             "description": "Error"
           }
         },
-        "summary": "Two-track portfolio with data quality and what it withholds",
+        "summary": "Latest stored portfolio of the first account; captures one only if none exists",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/v1/snapshots/{id}/analytics": {
+      "get": {
+        "operationId": "getSnapshotAnalytics",
+        "parameters": [
+          {
+            "description": "Snapshot id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Snapshot id",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Analytics of one stored snapshot",
+        "tags": [
+          "portfolio"
+        ]
+      },
+      "post": {
+        "operationId": "previewSnapshotAnalytics",
+        "parameters": [
+          {
+            "description": "Snapshot id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Snapshot id",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssumeInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Analytics of one stored snapshot under temporary assumptions; saves nothing",
         "tags": [
           "portfolio"
         ]

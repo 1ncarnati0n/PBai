@@ -4,6 +4,59 @@
 
 package dbgen
 
+import (
+	"database/sql"
+)
+
+type Account struct {
+	ID          string
+	ProviderRef string
+	Masked      string
+	CreatedAt   string
+}
+
+type Classification struct {
+	Market     string
+	Code       string
+	AssetClass string
+	FxExposure string
+	UpdatedAt  string
+}
+
+type Meta struct {
+	ID     int64
+	Source string
+}
+
+type Snapshot struct {
+	ID         string
+	AccountID  string
+	CapturedAt string
+}
+
+type SnapshotHolding struct {
+	SnapshotID string
+	Position   int64
+	Market     string
+	Code       string
+	Name       string
+	Currency   string
+	Quantity   string
+	AvgPrice   string
+	LastPrice  string
+	Evaluation string
+	Purchase   string
+	ProfitLoss string
+}
+
+type SnapshotItem struct {
+	SnapshotID string
+	Item       string
+	Status     string
+	Value      sql.NullString
+	Detail     string
+}
+
 type Workspace struct {
 	ID            string
 	SchemaVersion int64

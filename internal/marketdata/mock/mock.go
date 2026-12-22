@@ -5,7 +5,7 @@ package mock
 import (
 	"context"
 	"errors"
-	"time"
+	"fmt"
 
 	"github.com/shopspring/decimal"
 
@@ -27,7 +27,17 @@ func New() *Provider { return &Provider{Fx: decimal.NewFromInt(1400)} }
 
 func d(s string) decimal.Decimal { return decimal.RequireFromString(s) }
 
-func (p *Provider) Snapshot(context.Context) (domain.Snapshot, error) {
+// ref is the mock account's handle, like the sequence number Toss gives an account.
+const ref = "1"
+
+func (p *Provider) Accounts(context.Context) ([]marketdata.AccountRef, error) {
+	return []marketdata.AccountRef{{Ref: ref, Masked: "1234***8901"}}, nil
+}
+
+func (p *Provider) Read(_ context.Context, account string) (domain.Snapshot, error) {
+	if account != ref {
+		return domain.Snapshot{}, fmt.Errorf("mock: no account %q", account)
+	}
 	h := func(m domain.Market, code, name string, cur domain.Currency, qty, avg, last, eval, pl string) domain.Holding {
 		return domain.Holding{Market: m, Code: code, Name: name, Currency: cur,
 			Quantity: d(qty), AvgPrice: d(avg), LastPrice: d(last), Evaluation: d(eval), Purchase: d(qty).Mul(d(avg)), ProfitLoss: d(pl)}
@@ -37,10 +47,9 @@ func (p *Provider) Snapshot(context.Context) (domain.Snapshot, error) {
 	if p.FxFails {
 		fxErr = errLookup
 	}
-	fx, fxSource := marketdata.FxFromQuote(marketdata.Quote{Base: "USD", Quote: "KRW", Rate: p.Fx}, fxErr, p.Fx)
+	fx := marketdata.FxItem(marketdata.Quote{Base: "USD", Quote: "KRW", Rate: p.Fx}, fxErr, p.Fx)
 	return domain.Snapshot{
-		Source: "mock", CapturedAt: time.Now().UTC(), AccountMasked: "1234***8901",
-		FxUSDKRW: fx, FxSource: fxSource,
+		Source: "mock",
 		Holdings: []domain.Holding{
 			h(kr, "005930", "삼성전자", domain.KRW, "45", "68000", "73500", "3307500", "247500"),
 			h(kr, "000660", "SK하이닉스", domain.KRW, "12", "175000", "198000", "2376000", "276000"),
@@ -51,7 +60,7 @@ func (p *Provider) Snapshot(context.Context) (domain.Snapshot, error) {
 			h(us, "NVDA", "NVIDIA Corporation", domain.USD, "18", "118.00", "139.50", "2511.00", "387.00"),
 			h(us, "MSFT", "Microsoft Corporation", domain.USD, "4", "410.00", "438.00", "1752.00", "112.00"),
 		},
-		Cash: marketdata.FetchedCash(p.cash(domain.KRW, "3500000"), p.cash(domain.USD, "2200.00")),
+		Items: append(marketdata.CashItems(p.cash(domain.KRW, "3500000"), p.cash(domain.USD, "2200.00")), fx),
 	}, nil
 }
 

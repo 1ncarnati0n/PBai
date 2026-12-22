@@ -7,14 +7,20 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/1ncarnati0n/PBai_backEnd/internal/domain"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata"
 )
 
 func d(s string) decimal.Decimal { return decimal.RequireFromString(s) }
 
 // The sample of legacy-rust analytics.rs:788-806.
-func sample(cash ...domain.Cash) domain.Snapshot {
+func sample(cash ...marketdata.CashLookup) domain.Snapshot {
+	return sampleAt("1400", cash...)
+}
+
+func sampleAt(fx string, cash ...marketdata.CashLookup) domain.Snapshot {
+	rate := d(fx)
 	return domain.Snapshot{
-		Source: "mock", CapturedAt: time.Unix(0, 0).UTC(), FxUSDKRW: d("1400"), FxSource: domain.FxFetched,
+		Source: "mock", CapturedAt: time.Unix(0, 0).UTC(),
 		Holdings: []domain.Holding{
 			{Market: domain.MarketKR, Code: "005930", Name: "삼성전자", Currency: domain.KRW,
 				Quantity: d("10"), AvgPrice: d("70000"), LastPrice: d("75000"), Evaluation: d("750000"), Purchase: d("700000"), ProfitLoss: d("50000")},
@@ -23,11 +29,11 @@ func sample(cash ...domain.Cash) domain.Snapshot {
 			{Market: domain.MarketUS, Code: "VOO", Name: "Vanguard S&P 500 ETF", Currency: domain.USD,
 				Quantity: d("4"), AvgPrice: d("450"), LastPrice: d("500"), Evaluation: d("2000"), Purchase: d("1800"), ProfitLoss: d("200")},
 		},
-		Cash: cash,
+		Items: append(marketdata.CashItems(cash...), domain.Item{Kind: domain.ItemFX, Status: domain.ItemOK, Value: &rate}),
 	}
 }
 
-var fullCash = []domain.Cash{{Currency: domain.KRW, Amount: d("250000")}, {Currency: domain.USD, Amount: d("500")}}
+var fullCash = []marketdata.CashLookup{{Currency: domain.KRW, Amount: d("250000")}, {Currency: domain.USD, Amount: d("500")}}
 
 func eq(t *testing.T, name string, got decimal.Decimal, want string) {
 	t.Helper()
@@ -70,23 +76,21 @@ func TestMissingCashStaysMissing(t *testing.T) {
 }
 
 func TestRealZeroCashIsKnown(t *testing.T) {
-	a := Compute(sample(domain.Cash{Currency: domain.KRW}, domain.Cash{Currency: domain.USD}), nil)
+	a := Compute(sample(marketdata.CashLookup{Currency: domain.KRW}, marketdata.CashLookup{Currency: domain.USD}), nil)
 	if !a.Quality.TotalsComplete || a.TotalCashKRW == nil || !a.TotalCashKRW.IsZero() {
 		t.Fatalf("real zero cash must be a known 0: quality %+v cash %v", a.Quality, a.TotalCashKRW)
 	}
 }
 
 func TestDuplicateCashIsMissing(t *testing.T) {
-	a := Compute(sample(append(fullCash, domain.Cash{Currency: domain.KRW, Amount: d("1")})...), nil)
+	a := Compute(sample(append(fullCash, marketdata.CashLookup{Currency: domain.KRW, Amount: d("1")})...), nil)
 	if len(a.Quality.DuplicateCash) != 1 || a.TrackA.CashKRW != nil {
 		t.Fatalf("duplicate KRW cash must read as missing: %+v", a.Quality)
 	}
 }
 
 func TestNonPositiveFxIsReplacedAndEstimated(t *testing.T) {
-	s := sample(fullCash...)
-	s.FxUSDKRW = decimal.Zero
-	a := Compute(s, nil)
+	a := Compute(sampleAt("0", fullCash...), nil)
 	eq(t, "fx", a.FxUSDKRW, "1400")
 	if a.Quality.FxSource != domain.FxConfigFallback || !a.Quality.FxEstimated || a.Quality.IsComplete() {
 		t.Fatalf("quality = %+v", a.Quality)

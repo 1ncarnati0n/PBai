@@ -1,6 +1,6 @@
 # 작업 기록 · 다음 세션 인계
 
-마지막 갱신: 2026-12-20. 새 세션은 이 문서와 [ARCHITECTURE.md](../ARCHITECTURE.md)부터 읽는다.
+마지막 갱신: 2026-12-22. 새 세션은 이 문서와 [ARCHITECTURE.md](../ARCHITECTURE.md)부터 읽는다.
 
 ## 1. 지금 상태 (한눈에)
 
@@ -14,7 +14,7 @@
   - dockview 작업공간(자리 표시 패널 3개)
   - 레이아웃 저장 · 복원
   - Bearer 인증, CORS, Problem Details 오류
-- **다음은 단계 1(모의 포트폴리오)이다.** §6에 첫 작업을 적었다.
+- **단계 1(모의 포트폴리오)을 진행 중이다.** 스냅샷 저장 · 분류 · 가정까지 했다. 남은 것은 §6의 2026-12-22 항목에 있다.
 - Rust · GPUI 앱은 태그 `legacy-rust`(`e14f896`)에만 남아 있다. 원격 브랜치 `rev`, `rune/*`도 Rust 시절 것이다.
 
 ## 2. 새 폴더에서 시작하기
@@ -97,7 +97,7 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
 | dockview | `dockview-core` 8.11.1 배포본에는 CSS가 없다. 같은 버전의 `dockview` 패키지에서 `dockview/dist/styles/dockview.css`만 가져온다. 둘의 버전을 같이 올린다. CSS가 없어도 e2e는 통과했기 때문에, 패널이 좌우로 나란한지 검사하는 단계를 테스트에 넣었다 |
 | SvelteKit 3 | `svelte.config.js`를 읽지 않는다. 설정은 `vite.config.ts`의 `sveltekit({ adapter: ... })`에 둔다. `$lib`는 없어졌고 `#lib/...`(package.json `imports`)를 쓴다. `.ts` 파일은 확장자까지 적는다. tsconfig는 `"extends": "$app/tsconfig"`다 |
 | shadcn-svelte | 1.8.2가 Kit 3의 tsconfig 형식을 읽지 못해 init이 실패한다. 아직 넣지 않았고, 화면은 Tailwind만 쓴다. 첫 실제 컴포넌트가 필요할 때 다시 시도하거나 bits-ui를 직접 쓴다 |
-| Huma | 임베드한 구조체의 path 파라미터를 읽지 않는다(`putWorkspaceInput`에 필드를 반복해 적었다). chi 미들웨어가 내는 401은 Huma가 서식을 맞춰 주지 않으므로 `writeProblem`으로 같은 RFC 9457 모양을 만든다. 500 응답에는 내부 오류 문구가 `errors`에 들어간다(단일 사용자라 허용했지만 원격 배포 전에 다시 볼 것) |
+| Huma | 임베드한 구조체의 path 파라미터를 읽지 않는다(`putWorkspaceInput`에 필드를 반복해 적었다). chi 미들웨어가 내는 401은 Huma가 서식을 맞춰 주지 않으므로 `writeProblem`으로 같은 RFC 9457 모양을 만든다. 핸들러가 오류를 그대로 돌려주면 500 응답에 내부 문구가 들어가므로 반드시 `problem(ctx, err)`를 거친다 |
 | CORS | preflight는 인증보다 먼저 처리한다. 브라우저는 preflight에 `Authorization`을 보내지 않는다 |
 | SQLite | modernc DSN은 `_pragma`를 하나씩 반복해 쓴다(WAL, foreign_keys, busy_timeout). 테스트가 실제 적용 여부를 확인한다. 연결은 하나(`SetMaxOpenConns(1)`)로 시작했다 |
 | sqlc sqlite | `RETURNING` 별칭, 다중 `ON CONFLICT`, `LIMIT ? OFFSET ?` 이름 추론에 문제가 있어 이런 문법은 피한다. `STRICT` 테이블은 문제없다 |
@@ -128,6 +128,18 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
 >   - 책 원본은 `docs/ref/`에 있고 git에서 뺐다(저작권). **새 컴퓨터로 직접 복사해야 한다.** 본문 텍스트 변환은 세션 임시 폴더에서 했으므로 다시 해야 한다. EPUB은 압축을 풀어 xhtml을 텍스트로 바꾸고, PDF는 `pdftotext`(poppler)를 쓰면 된다.
 > - 그 전까지 아래 "단계 1" 목록과 [이전 목록](port-inventory.md)은 **참고용**이다. port-inventory §7의 버그 목록은 반복하지 말아야 할 교훈으로 유지한다.
 
+**2026-12-22 자산관리 기반 (ARCHITECTURE §9-9의 2 · 3 · 5단계와 4단계의 오류 변환):**
+- 만든 것:
+  - Goose `00002`: `meta` · `accounts` · `snapshots` · `snapshot_holdings` · `snapshot_items` · `classifications`.
+  - 수집(`POST /accounts/{account}/snapshots`, 겹친 요청은 하나로 합침)과 읽기(`analytics/latest`, `snapshots/{id}/analytics`)를 나눴다. 읽기는 공급자를 부르지 않는다.
+  - 분류 세 겹(가정 > 수동 > 규칙). 과제 A(70.58 → 53.59 → 70.58, 스냅샷 ID와 320주 그대로)가 app과 HTTP 테스트에 있다.
+  - 오류 변환은 `httpapi/problem.go` 한 곳이다. 500 본문에는 요청 ID만 나가고 상세는 로그에 남는다(§5 Huma 함정 해소).
+  - 의존 방향 테스트 `internal/deps_test.go`. 새 패키지는 표에 적어야 통과한다. `workspace`가 `dbgen`을 바로 쓰는 것은 예외로 적어 두었다.
+- `GET /portfolio`는 저장된 최신 스냅샷을 읽는다. 하나도 없을 때만 수집한다. 그래서 프론트의 새로고침 버튼은 수집 API를 부른다. **백엔드와 프론트를 함께 반영해야 한다.** 옛 프론트는 새로고침을 눌러도 시각이 바뀌지 않는다.
+- 아직 남은 것: `app.Gate` 규칙(`TODO(human)`, 모두 `withheld`), IPS · 경고 · 적립금 · 기간 변화 · 리밸런싱, 스냅샷 목록 API, 수동 분류 · 가정 화면.
+- 함정: 공급자가 같은 종목을 두 줄로 주면 수집 전체가 실패한다(UNIQUE). 토스 어댑터를 붙일 때 실제 응답을 보고 합칠지 정한다.
+- 함정: 연결이 하나라서 트랜잭션 안에서는 `WithTx` 쿼리만 쓴다. 시각은 고정 폭으로 저장한다(RFC3339Nano는 끝의 0을 지워 문자열 정렬이 틀어진다).
+
 **2026-12-20 프론트 UX 시안 (결정 대기):**
 - Claude Design 캔버스 [PBai 프론트 와이어프레임](https://claude.ai/artifact/Ry7SAqqVwYb5hTDM2WKYvr)(소유자만 열림)에 두 안을 그렸다. 생성 스크립트는 프론트 저장소 `docs/wireframes/`에 있다.
   - **1안 · 흐름 화면:** 왼쪽 탐색 5개(오늘의 점검 · 종목 리서치 · 알림함 · 근거 노트 · 자동화) + 가운데 dockview + 오른쪽 근거 영역. 사용자 평: 눈에 들어오는 게 없다.
@@ -146,12 +158,12 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
   - 모의 환율을 1400으로 바꿨다. 과제 A의 38,883,100원 · 70.58%가 테스트로 맞는다.
 - 아직 남은 것:
   - `app.Gate`는 §9-5 모양(세 상태와 사유)이지만 규칙이 비어 있어 모두 `withheld`로 막는다.
-  - `GET /portfolio`는 매번 공급자를 부른다. §9-9 2단계에서 수집 · 저장 · 읽기로 바꾼다.
+  - (2026-12-22 해결) `GET /portfolio`가 매번 공급자를 부르던 것.
 - 아래 단계 1 목록에서 아직 옮기지 않은 것:
   - IPS(목표 비중 · 괴리), 경고 3종, 월 적립금 배분, 기간 변화.
   - 수동 분류 저장소.
   - 스냅샷 저장. 5번 항목은 §9-2의 API 안으로 대체한다.
-- 다음은 §9-9의 2~5단계다.
+- §9-9의 2~5단계는 위 2026-12-22 항목에 적었다. 관문 규칙만 남았다.
 
 **단계 1 · 모의 포트폴리오** ([ARCHITECTURE §7](../ARCHITECTURE.md)):
 

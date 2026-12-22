@@ -4,11 +4,15 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/shopspring/decimal"
 )
+
+// ErrNotFound: the requested record is not stored.
+var ErrNotFound = errors.New("저장된 자료를 찾을 수 없습니다")
 
 type Currency string
 
@@ -76,6 +80,37 @@ type Classification struct {
 	FxExposure FxExposure `json:"fxExposure" enum:"krw_pure,krw_hedged_global,krw_unhedged_global,usd_direct"`
 }
 
+// AssignedClassification is a classification the user gave one security, either
+// saved (manual) or for a single request (assumption).
+type AssignedClassification struct {
+	Market     Market     `json:"market" enum:"KR,US"`
+	Code       string     `json:"code"`
+	AssetClass AssetClass `json:"assetClass" enum:"kr_equity,kr_listed_global_etf,us_equity,us_etf"`
+	FxExposure FxExposure `json:"fxExposure" enum:"krw_pure,krw_hedged_global,krw_unhedged_global,usd_direct"`
+}
+
+// Check rejects a class of the other market (its won amounts would be converted
+// as dollars), a cash class, and an exposure that contradicts the class.
+func (a AssignedClassification) Check() error {
+	ok := false
+	switch a.AssetClass {
+	case KREquity:
+		ok = a.Market == MarketKR && a.FxExposure == KRWPure
+	case KRListedGlobalETF:
+		ok = a.Market == MarketKR && (a.FxExposure == KRWHedgedGlobal || a.FxExposure == KRWUnhedgedGlobal)
+	case USEquity, USETF:
+		ok = a.Market == MarketUS && a.FxExposure == USDDirect
+	}
+	if !ok {
+		return fmt.Errorf("%s 종목 %s에 자산군 %s · 환노출 %s를 지정할 수 없습니다", a.Market, a.Code, a.AssetClass, a.FxExposure)
+	}
+	return nil
+}
+
+func (a AssignedClassification) Classification() Classification {
+	return Classification{Track: a.AssetClass.Track(), AssetClass: a.AssetClass, FxExposure: a.FxExposure}
+}
+
 type FxSource string
 
 const (
@@ -109,22 +144,52 @@ type Holding struct {
 	ProfitLoss decimal.Decimal
 }
 
-// Cash is one fetched buying-power entry. A failed lookup leaves its entry
-// out; a real zero balance is an entry with Amount 0.
-type Cash struct {
-	Currency Currency
-	Amount   decimal.Decimal
+// ItemKind names one lookup of a capture besides the holdings.
+type ItemKind string
+
+const (
+	ItemCashKRW ItemKind = "cash:KRW"
+	ItemCashUSD ItemKind = "cash:USD"
+	ItemFX      ItemKind = "fx"
+)
+
+func CashItem(c Currency) ItemKind { return ItemKind("cash:" + string(c)) }
+
+type ItemStatus string
+
+const (
+	ItemOK        ItemStatus = "ok"
+	ItemFailed    ItemStatus = "failed"
+	ItemDuplicate ItemStatus = "duplicate"
+)
+
+// Item is one lookup's outcome. Value is nil when nothing usable came back; a
+// real zero balance is ok with 0. A failed fx item keeps the fallback rate used.
+type Item struct {
+	Kind   ItemKind
+	Status ItemStatus
+	Value  *decimal.Decimal
+	Detail string // never upstream text: it may carry account numbers
+}
+
+// Account is one brokerage account. ProviderRef is the provider's handle, not the account number.
+type Account struct {
+	ID          string
+	ProviderRef string
+	Masked      string
+	CreatedAt   time.Time
 }
 
 // Snapshot is an account read at one moment. It is append-only once saved.
+// The provider fills Source, Holdings and Items; the app stamps the rest.
 type Snapshot struct {
-	Source        string // mock or live, set by the provider
+	ID            string
+	AccountID     string
+	Source        string // mock or live
 	CapturedAt    time.Time
 	AccountMasked string
-	FxUSDKRW      decimal.Decimal
-	FxSource      FxSource
 	Holdings      []Holding
-	Cash          []Cash
+	Items         []Item
 }
 
 type CashState int
@@ -135,22 +200,37 @@ const (
 	CashDuplicate
 )
 
-// CashFor reads one currency's cash: missing and duplicate entries both give ok=false.
-func (s Snapshot) CashFor(c Currency) (amount decimal.Decimal, state CashState) {
-	n := 0
-	for _, e := range s.Cash {
-		if e.Currency == c {
-			n++
-			amount = e.Amount
+func (s Snapshot) item(k ItemKind) (Item, bool) {
+	for _, i := range s.Items {
+		if i.Kind == k {
+			return i, true
 		}
 	}
-	switch n {
-	case 0:
+	return Item{}, false
+}
+
+// CashFor reads one currency's cash. Only CashKnown carries an amount.
+func (s Snapshot) CashFor(c Currency) (amount decimal.Decimal, state CashState) {
+	i, ok := s.item(CashItem(c))
+	switch {
+	case ok && i.Status == ItemDuplicate:
+		return decimal.Zero, CashDuplicate
+	case !ok || i.Status != ItemOK || i.Value == nil:
 		return decimal.Zero, CashMissing
-	case 1:
-		return amount, CashKnown
 	}
-	return decimal.Zero, CashDuplicate
+	return *i.Value, CashKnown
+}
+
+// Fx reads the USD/KRW rate and where it came from. Without an fx item the rate is 0.
+func (s Snapshot) Fx() (decimal.Decimal, FxSource) {
+	i, ok := s.item(ItemFX)
+	switch {
+	case !ok || i.Value == nil:
+		return decimal.Zero, FxUnknown
+	case i.Status != ItemOK:
+		return *i.Value, FxConfigFallback
+	}
+	return *i.Value, FxFetched
 }
 
 // DataQuality says what an analytics result is missing or estimating.

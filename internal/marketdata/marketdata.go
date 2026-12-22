@@ -11,10 +11,14 @@ import (
 	"github.com/1ncarnati0n/PBai_backEnd/internal/domain"
 )
 
-type Provider interface {
-	// Snapshot reads the account. A failed cash or FX lookup is not an error:
-	// it shows up as a missing cash entry or a fallback rate.
-	Snapshot(ctx context.Context) (domain.Snapshot, error)
+// AccountRef is an account as the provider lists it. Ref must not be the raw account number.
+type AccountRef struct{ Ref, Masked string }
+
+type AccountReader interface {
+	Accounts(ctx context.Context) ([]AccountRef, error)
+	// Read reads one account's holdings, cash and rate. A failed cash or FX
+	// lookup is not an error: it comes back as a failed item.
+	Read(ctx context.Context, ref string) (domain.Snapshot, error)
 }
 
 // USD/KRW has stayed within about 700..2000 since 1997. The range rejects an
@@ -27,16 +31,19 @@ type Quote struct {
 	Rate        decimal.Decimal
 }
 
-// FxFromQuote accepts a USD/KRW quote in range; otherwise (or on err) it
-// returns fallback marked as an estimate.
-func FxFromQuote(q Quote, err error, fallback decimal.Decimal) (decimal.Decimal, domain.FxSource) {
+// FxItem accepts a USD/KRW quote in range; otherwise (or on err) the item is
+// failed and carries the fallback rate, which reads as an estimate.
+func FxItem(q Quote, err error, fallback decimal.Decimal) domain.Item {
 	ok := err == nil &&
 		strings.EqualFold(strings.TrimSpace(q.Base), "USD") && strings.EqualFold(strings.TrimSpace(q.Quote), "KRW") &&
 		q.Rate.GreaterThanOrEqual(fxMin) && q.Rate.LessThanOrEqual(fxMax)
-	if !ok {
-		return fallback, domain.FxConfigFallback
+	switch {
+	case ok:
+		return domain.Item{Kind: domain.ItemFX, Status: domain.ItemOK, Value: &q.Rate}
+	case err != nil:
+		return domain.Item{Kind: domain.ItemFX, Status: domain.ItemFailed, Value: &fallback, Detail: "lookup failed, fallback rate used"}
 	}
-	return q.Rate, domain.FxFetched
+	return domain.Item{Kind: domain.ItemFX, Status: domain.ItemFailed, Value: &fallback, Detail: "quote rejected, fallback rate used"}
 }
 
 // CashLookup is one currency's buying-power answer.
@@ -46,14 +53,23 @@ type CashLookup struct {
 	Err      error
 }
 
-// FetchedCash keeps only the lookups that succeeded for their own currency;
-// a failed one is left out so it reads as missing, never as 0.
-func FetchedCash(lookups ...CashLookup) []domain.Cash {
-	out := []domain.Cash{}
-	for _, l := range lookups {
-		if l.Err == nil {
-			out = append(out, domain.Cash{Currency: l.Currency, Amount: l.Amount})
+// CashItems gives one item per settlement currency. A currency nobody answered
+// for is failed, never 0; two answers for one currency are a duplicate.
+func CashItems(lookups ...CashLookup) []domain.Item {
+	out := []domain.Item{}
+	for _, c := range domain.CashCurrencies {
+		item := domain.Item{Kind: domain.CashItem(c), Status: domain.ItemFailed, Detail: "lookup failed"}
+		for _, l := range lookups {
+			if l.Currency != c || l.Err != nil {
+				continue
+			}
+			if item.Status != domain.ItemFailed {
+				item = domain.Item{Kind: item.Kind, Status: domain.ItemDuplicate, Detail: "more than one entry"}
+				break
+			}
+			item = domain.Item{Kind: item.Kind, Status: domain.ItemOK, Value: &l.Amount}
 		}
+		out = append(out, item)
 	}
 	return out
 }

@@ -25,6 +25,7 @@ var version = "dev" // set with -ldflags "-X main.version=..."
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	slog.SetDefault(log)
 	if err := run(log); err != nil {
 		log.Error("server stopped", "err", err)
 		os.Exit(1)
@@ -44,6 +45,10 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer db.Close()
+	store, err := sqlite.NewStore(ctx, db, cfg.Source)
+	if err != nil {
+		return err
+	}
 
 	if cfg.Source == "live" {
 		log.Warn("LIVE: run only one live backend. Toss revokes the previous token on reissue and only accepts registered IPs.")
@@ -52,16 +57,21 @@ func run(log *slog.Logger) error {
 		log.Warn("listening beyond loopback without TLS: put it behind TLS or a private network", "addr", cfg.Addr)
 	}
 
-	var provider marketdata.Provider
+	var provider marketdata.AccountReader
 	if cfg.Source == "mock" {
 		provider = mock.New()
+	}
+	portfolio := app.NewPortfolio(provider, store)
+	if err := portfolio.RegisterAccounts(ctx); err != nil {
+		// Stored snapshots are still readable without the provider.
+		log.Error("could not read the account list", "err", err)
 	}
 
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: httpapi.NewHandler(httpapi.Deps{
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
-			Workspaces: workspace.NewService(db), Portfolio: app.NewPortfolio(provider),
+			Workspaces: workspace.NewService(db), Portfolio: portfolio,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

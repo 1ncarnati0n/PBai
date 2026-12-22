@@ -5,7 +5,6 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"reflect"
 	"time"
@@ -54,6 +53,7 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 // NewHandler is the full HTTP stack: CORS, then auth, then the API.
 func NewHandler(d Deps, token string, allowedOrigins []string) http.Handler {
 	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
 	r.Use(cors(allowedOrigins))
 	r.Use(bearerAuth(token))
@@ -113,13 +113,10 @@ func register(api huma.API, d Deps) {
 		Summary: "Load a saved dock layout", Tags: []string{"workspace"},
 	}, func(ctx context.Context, in *workspaceID) (*WorkspaceOutput, error) {
 		w, err := d.Workspaces.Get(ctx, in.ID)
-		if errors.Is(err, workspace.ErrNotFound) {
-			return nil, huma.Error404NotFound("workspace not saved yet")
-		}
 		if err != nil {
-			return nil, err
+			return nil, problem(ctx, err)
 		}
-		return workspaceOutput(w)
+		return workspaceOutput(ctx, w)
 	})
 
 	huma.Register(api, huma.Operation{
@@ -131,41 +128,18 @@ func register(api huma.API, d Deps) {
 			return nil, huma.Error422UnprocessableEntity("layout is not JSON")
 		}
 		w, err := d.Workspaces.Put(ctx, in.ID, in.Body.SchemaVersion, layout)
-		if errors.Is(err, workspace.ErrInvalid) {
-			return nil, huma.Error422UnprocessableEntity(err.Error())
-		}
 		if err != nil {
-			return nil, err
+			return nil, problem(ctx, err)
 		}
-		return workspaceOutput(w)
+		return workspaceOutput(ctx, w)
 	})
 }
 
-type PortfolioOutput struct {
-	Body app.PortfolioView
-}
-
-func registerPortfolio(api huma.API, d Deps) {
-	huma.Register(api, huma.Operation{
-		OperationID: "getPortfolio", Method: http.MethodGet, Path: "/api/v1/portfolio",
-		Summary: "Two-track portfolio with data quality and what it withholds", Tags: []string{"portfolio"},
-	}, func(ctx context.Context, _ *struct{}) (*PortfolioOutput, error) {
-		v, err := d.Portfolio.Current(ctx)
-		if errors.Is(err, app.ErrUnavailable) {
-			return nil, huma.Error503ServiceUnavailable("no provider for source " + d.Source + " yet")
-		}
-		if err != nil {
-			return nil, err
-		}
-		return &PortfolioOutput{Body: v}, nil
-	})
-}
-
-func workspaceOutput(w workspace.Workspace) (*WorkspaceOutput, error) {
+func workspaceOutput(ctx context.Context, w workspace.Workspace) (*WorkspaceOutput, error) {
 	out := &WorkspaceOutput{}
 	out.Body.ID, out.Body.SchemaVersion, out.Body.UpdatedAt = w.ID, w.SchemaVersion, w.UpdatedAt
 	if err := json.Unmarshal(w.Layout, &out.Body.Layout); err != nil {
-		return nil, err
+		return nil, problem(ctx, err)
 	}
 	return out, nil
 }

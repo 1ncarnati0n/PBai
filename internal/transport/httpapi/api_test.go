@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +29,15 @@ func newServer(t *testing.T) *httptest.Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	h := NewHandler(Deps{Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: app.NewPortfolio(mock.New())}, token, []string{origin})
+	store, err := sqlite.NewStore(context.Background(), db, "mock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	portfolio := app.NewPortfolio(mock.New(), store)
+	if err := portfolio.RegisterAccounts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Deps{Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: portfolio}, token, []string{origin})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv
@@ -169,5 +178,71 @@ func TestPortfolio(t *testing.T) {
 	// Money is a decimal string on the wire, not a JSON number.
 	if body.Source != "mock" || body.TotalKRW == "" || !body.Quality.TotalsComplete || len(body.Holdings) != 8 || body.Holdings[0].AssetClass == "" {
 		t.Fatalf("body = %+v", body)
+	}
+}
+
+// call sends one authorised request, checks the status and decodes the body.
+func call[T any](t *testing.T, method, url, body string, status int) T {
+	t.Helper()
+	res := do(t, method, url, "Bearer "+token, body)
+	b, _ := io.ReadAll(res.Body)
+	if res.StatusCode != status {
+		t.Fatalf("%s %s = %d, want %d: %s", method, url, res.StatusCode, status, b)
+	}
+	var v T
+	if len(b) > 0 {
+		if err := json.Unmarshal(b, &v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return v
+}
+
+func TestSnapshotFlow(t *testing.T) {
+	type view struct {
+		SnapshotID       string           `json:"snapshotId"`
+		Assumptions      []map[string]any `json:"assumptions"`
+		CurrencyExposure struct {
+			USD string `json:"usdEffectivePct"`
+		} `json:"currencyExposure"`
+	}
+	type accounts struct {
+		Accounts []struct{ ID string } `json:"accounts"`
+	}
+	base := newServer(t).URL + "/api/v1"
+	acc := base + "/accounts/" + call[accounts](t, "GET", base+"/accounts", "", 200).Accounts[0].ID
+
+	call[any](t, "GET", acc+"/analytics/latest", "", 404) // reading never captures
+	taken := call[view](t, "POST", acc+"/snapshots", "", 201)
+	snap := base + "/snapshots/" + taken.SnapshotID + "/analytics"
+	expect := func(step string, v view, usd string) {
+		t.Helper()
+		if v.SnapshotID != taken.SnapshotID || v.CurrencyExposure.USD != usd {
+			t.Errorf("%s: %+v, want %s on %s", step, v, usd, taken.SnapshotID)
+		}
+	}
+	expect("captured", taken, "70.58")
+	expect("latest", call[view](t, "GET", acc+"/analytics/latest", "", 200), "70.58")
+	expect("portfolio reads the stored one", call[view](t, "GET", base+"/portfolio", "", 200), "70.58")
+
+	hedged := `"assetClass":"kr_listed_global_etf","fxExposure":"krw_hedged_global"`
+	expect("assumed", call[view](t, "POST", snap, `{"assumptions":[{"market":"KR","code":"360750",`+hedged+`}]}`, 200), "53.59")
+	expect("without", call[view](t, "GET", snap, "", 200), "70.58")
+
+	key := base + "/classifications/KR/360750"
+	call[any](t, "PUT", key, `{"assetClass":"us_etf","fxExposure":"usd_direct"}`, 422)
+	call[any](t, "PUT", key, "{"+hedged+"}", 200)
+	expect("manual", call[view](t, "GET", snap, "", 200), "53.59")
+	call[any](t, "DELETE", key, "", 204)
+	call[any](t, "DELETE", key, "", 404)
+	call[any](t, "GET", base+"/snapshots/nope/analytics", "", 404)
+	call[any](t, "POST", base+"/accounts/nope/snapshots", "", 404)
+}
+
+func TestUnexpectedErrorTextStaysInTheLog(t *testing.T) {
+	err := problem(context.Background(), errors.New("account 12345678901"))
+	b, _ := json.Marshal(err)
+	if !strings.Contains(string(b), `"status":500`) || strings.Contains(string(b), "12345678901") {
+		t.Fatalf("body = %s", b)
 	}
 }

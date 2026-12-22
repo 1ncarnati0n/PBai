@@ -3,8 +3,10 @@
 package classify
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -30,18 +32,26 @@ var defaultRules = func() rules {
 	return r
 }()
 
-// Key identifies a security: market plus the code exactly as listed.
+// RulesVersion changes whenever rules.json does.
+var RulesVersion = fmt.Sprintf("%x", sha256.Sum256(rulesJSON))[:12]
+
+// Key identifies a security. Build it with KeyOf so codes compare in one form.
 type Key struct {
 	Market domain.Market
 	Code   string
 }
 
-// Overrides are the user's manual classifications, keyed by upper-case code.
+// KeyOf normalises the code: trimmed, upper case.
+func KeyOf(m domain.Market, code string) Key {
+	return Key{m, strings.ToUpper(strings.TrimSpace(code))}
+}
+
+// Overrides are the user's classifications (assumptions over manual ones), keyed with KeyOf.
 type Overrides map[Key]domain.Classification
 
 // Classify applies overrides first, then the name rules for the holding's market.
 func Classify(h domain.Holding, o Overrides) domain.Classification {
-	if c, ok := o[Key{h.Market, strings.ToUpper(strings.TrimSpace(h.Code))}]; ok {
+	if c, ok := o[KeyOf(h.Market, h.Code)]; ok {
 		c.Track = c.AssetClass.Track() // track follows the asset class, never set on its own
 		return c
 	}
