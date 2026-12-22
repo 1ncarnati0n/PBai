@@ -36,6 +36,10 @@ type snapshotInput struct {
 	ID string `path:"id" maxLength:"64" doc:"Snapshot id"`
 }
 
+type HistoryOutput struct {
+	Body app.HistoryView
+}
+
 type changeInput struct {
 	ID   string `path:"id" maxLength:"64" doc:"Snapshot id"`
 	From string `query:"from" maxLength:"64" doc:"Earlier snapshot id; empty picks the last complete one of an earlier Korean day"`
@@ -146,6 +150,17 @@ func registerPortfolio(api huma.API, d Deps) {
 	}, func(ctx context.Context, in *accountInput) (*PortfolioOutput, error) {
 		v, err := d.Portfolio.Latest(ctx, in.Account)
 		return view(ctx, v, err)
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "getAccountHistory", Method: http.MethodGet, Path: "/api/v1/accounts/{account}/history",
+		Summary: "Total assets and exposures over time, one point per Korean day", Tags: []string{"portfolio"},
+	}, func(ctx context.Context, in *accountInput) (*HistoryOutput, error) {
+		v, err := d.Portfolio.History(ctx, in.Account)
+		if err != nil {
+			return nil, problem(ctx, err)
+		}
+		return &HistoryOutput{Body: v}, nil
 	})
 
 	huma.Register(api, huma.Operation{

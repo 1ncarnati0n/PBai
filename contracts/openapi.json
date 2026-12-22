@@ -853,6 +853,113 @@
         ],
         "type": "object"
       },
+      "HistoryExposure": {
+        "additionalProperties": false,
+        "properties": {
+          "grossPct": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "grossPct"
+        ],
+        "type": "object"
+      },
+      "HistoryPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "capturedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "date": {
+            "description": "Korean day, YYYY-MM-DD",
+            "type": "string"
+          },
+          "exposures": {
+            "description": "Underlyings held that day; one not listed was not held (0)",
+            "items": {
+              "$ref": "#/components/schemas/HistoryExposure"
+            },
+            "type": "array"
+          },
+          "fxUsdKrw": {
+            "type": "string"
+          },
+          "grossPct": {
+            "description": "Market exposure; null when a factor is unknown",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshotId": {
+            "type": "string"
+          },
+          "totalKrw": {
+            "description": "Includes deposits and withdrawals, so its change is not a return",
+            "type": "string"
+          },
+          "usdEffectivePct": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "snapshotId",
+          "capturedAt",
+          "totalKrw",
+          "fxUsdKrw",
+          "usdEffectivePct",
+          "grossPct",
+          "exposures"
+        ],
+        "type": "object"
+      },
+      "HistoryView": {
+        "additionalProperties": false,
+        "properties": {
+          "incompleteDays": {
+            "description": "Days left out because every snapshot of the day lacks cash or the rate",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "points": {
+            "description": "Oldest first",
+            "items": {
+              "$ref": "#/components/schemas/HistoryPoint"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "True when older days were cut off",
+            "type": "boolean"
+          },
+          "underlyings": {
+            "description": "Every underlying held on some day; the latest day's largest first",
+            "items": {
+              "$ref": "#/components/schemas/Asset"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "points",
+          "underlyings",
+          "incompleteDays",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "HoldingChange": {
         "additionalProperties": false,
         "properties": {
@@ -1879,6 +1986,50 @@
           }
         },
         "summary": "Analytics of the account's newest stored snapshot",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/v1/accounts/{account}/history": {
+      "get": {
+        "operationId": "getAccountHistory",
+        "parameters": [
+          {
+            "description": "Account id from listAccounts",
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "description": "Account id from listAccounts",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Total assets and exposures over time, one point per Korean day",
         "tags": [
           "portfolio"
         ]
