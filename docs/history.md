@@ -1,21 +1,29 @@
 # 작업 기록 · 다음 세션 인계
 
-마지막 갱신: 2026-12-22. 새 세션은 이 문서와 [ARCHITECTURE.md](../ARCHITECTURE.md)부터 읽는다.
+마지막 갱신: 2026-12-23. 새 세션은 이 문서와 [ARCHITECTURE.md](../ARCHITECTURE.md)부터 읽는다.
 
 ## 1. 지금 상태 (한눈에)
 
-| 저장소 | 브랜치 | 뼈대 커밋 | 상태 |
-|---|---|---|---|
-| [PBai_backEnd](https://github.com/1ncarnati0n/PBai_backEnd) | `main` | `5318c08` | Go API 뼈대. `make verify` 통과 |
-| [PBai_front](https://github.com/1ncarnati0n/PBai_front) | `main` | `47e67b0` | Svelte SPA 뼈대. check · test · build · e2e 통과 |
+| 저장소 | 내용 | 검증 |
+|---|---|---|
+| [PBai_backEnd](https://github.com/1ncarnati0n/PBai_backEnd) | Go API. 계좌 읽기(모의 · 토스), 분석, 일봉, 관심종목, 자동 기록 | `make verify` |
+| [PBai_front](https://github.com/1ncarnati0n/PBai_front) | Svelte SPA. 작업공간과 패널 4개(관심종목 · 차트 · 보유 · 분류) | `pnpm verify` |
 
-- **단계 0(뼈대)을 끝냈다.** 동작하는 기능은 다음과 같다.
-  - 서버 연결 화면
-  - dockview 작업공간(자리 표시 패널 3개)
-  - 레이아웃 저장 · 복원
-  - Bearer 인증, CORS, Problem Details 오류
-- **단계 1(모의 포트폴리오)을 진행 중이다.** 스냅샷 저장 · 분류 · 가정까지 했다. 남은 것은 §6의 2026-12-22 항목에 있다.
-- Rust · GPUI 앱은 태그 `legacy-rust`(`e14f896`)에만 남아 있다. 원격 브랜치 `rev`, `rune/*`도 Rust 시절 것이다.
+- **브랜치:** `main` ← `rev`(개발 종합) ← `feat/...`. 작업은 `rev`로 올리고, `main`에는 사용자가 요청할 때 올린다. 2026-12-23에 두 저장소의 `rev`를 `main`에 올렸다.
+- **동작하는 기능** (자세한 결정은 §6의 날짜별 항목):
+  - 연결 화면, dockview 작업공간, 레이아웃 저장 · 복원, Bearer 인증, CORS, Problem Details 오류
+  - 계좌 스냅샷(모의 · 토스 실계좌, 읽기 전용), 두 트랙 분석, 수동 분류와 가정, 자료 품질 관문
+  - 일봉 차트와 이동평균, 종목 검색, 관심종목과 현재가
+  - 레버리지 배수를 반영한 시장 노출, 같은 자산끼리 묶기, 사용자가 정한 한도의 집중 경고
+  - 지난 기록과의 변화(가격 · 환율 · 나머지), 하루 한 번 자동 기록, 자산 추이
+- **아직 없는 것:** 목표 비중(IPS)과 괴리, 적립금 배분, 리밸런싱, 지표(RSI 등), 퀀트 · 백테스트, 에이전트, 알림, WebSocket, KIS 시세.
+- **열린 항목** (하다가 남긴 것):
+  - 사용자 확인: 국내 상장 해외 ETF의 환헤지 여부 분류. AI 연동 방식(구독 로그인, ARCHITECTURE §3의 메모).
+  - 자료: 수정주가와 함께 원가격도 저장하기. 일봉 묶음 정리. 미국 배당락일은 배당만큼 하락으로 보인다. 미국 보유 종목의 원화 손익은 오늘 환율로 환산한다. 환율을 못 받으면 1400으로 대신한다(추정으로 표시).
+  - 화면: 관심종목 순서 바꾸기와 영문 이름 검색. 열려 있는 화면에 새 기록 알리기.
+  - 기록: 주문 내역(`GET /api/v1/transactions`)을 읽으면 변화의 "나머지"를 입출금 · 배당 · 매매로 나눌 수 있다. 한도 변경 이력. 자동 기록 실행 이력.
+  - 브랜치 `research/resume-books`는 `rev`에 합치지 않았다.
+- Rust · GPUI 앱은 태그 `legacy-rust`(`e14f896`)에만 남아 있다. 원격 브랜치 `rune/*`는 Rust 시절 것이다.
 
 ## 2. 새 폴더에서 시작하기
 
