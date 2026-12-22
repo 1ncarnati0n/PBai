@@ -21,6 +21,8 @@ func problem(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, app.ErrNotFound), errors.Is(err, workspace.ErrNotFound):
 		return huma.Error404NotFound(err.Error())
+	case errors.Is(err, app.ErrUnknownSymbol):
+		return huma.Error404NotFound(app.ErrUnknownSymbol.Error())
 	case errors.Is(err, app.ErrInvalid), errors.Is(err, workspace.ErrInvalid):
 		return huma.Error422UnprocessableEntity(err.Error())
 	case errors.Is(err, app.ErrUnavailable):

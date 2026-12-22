@@ -15,6 +15,7 @@ PBai의 백엔드입니다. PBai는 국내 트랙(원화로 거래하는 국내 
 | `cmd/pbai-server` | 서버 실행 파일 |
 | `cmd/pbai-openapi` | 서버를 띄우지 않고 `contracts/openapi.json`을 생성합니다 |
 | `internal/config` | 환경 변수(`PBAI_*`, `TOSS_*`) |
+| `internal/indicator` | 지표 계산(순수 함수) |
 | `internal/marketdata` | 공급자 인터페이스와 구현(`mock`, 읽기 전용 `toss`) |
 | `internal/storage/sqlite` | SQLite 연결, Goose 마이그레이션(바이너리에 포함), sqlc 쿼리 |
 | `internal/workspace` | 작업공간 레이아웃 서비스 |

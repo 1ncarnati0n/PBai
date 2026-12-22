@@ -28,6 +28,7 @@ var (
 	ErrUpstream            = marketdata.ErrUpstream
 	ErrUpstreamForbidden   = marketdata.ErrForbidden
 	ErrUpstreamCredentials = marketdata.ErrCredentials
+	ErrUnknownSymbol       = marketdata.ErrUnknownSymbol
 )
 
 // RateLimitError carries how long the provider asked to wait.

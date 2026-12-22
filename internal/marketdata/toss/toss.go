@@ -275,7 +275,11 @@ func (p *Provider) send(req *http.Request) (int, []byte, error) {
 	case http.StatusForbidden:
 		kind = marketdata.ErrForbidden
 	}
-	return res.StatusCode, nil, fmt.Errorf("%w: %s %s: %d %s", kind, req.Method, req.URL.Path, res.StatusCode, errorCode(body))
+	code := errorCode(body)
+	if code == "stock-not-found" {
+		kind = marketdata.ErrUnknownSymbol
+	}
+	return res.StatusCode, nil, fmt.Errorf("%w: %s %s: %d %s", kind, req.Method, req.URL.Path, res.StatusCode, code)
 }
 
 // errorCode reads {"error":{"code":"x"}} from the API or {"error":"x"} from the token endpoint.

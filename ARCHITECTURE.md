@@ -368,7 +368,7 @@ Provider ─수집─▶ Snapshot(불변, ID) ─읽기─▶ 분류 적용(수�
 - **agent:** app 서비스를 도구로 감싼 어댑터다. app 밖의 저장소나 공급자를 직접 부르지 않는다.
 - **jobs:** app 서비스와 `Clock`만 쓴다. 수집은 REST와 같은 single-flight를 공유한다(core-features §4 "중복 방지").
 - **ws:** app이 내는 이벤트(`snapshot.captured`, `run.*`)를 `internal/events` 브로커 하나가 받아 구독자에게 나눈다.
-- **marketdata:** 기능별로 포트를 나눈다. 단계 1은 `AccountReader`(보유 · 현금 · 환율), 단계 2에 `BarReader`를 더한다. 호출 제한과 토큰 공유는 어댑터 안에 둔다.
+- **marketdata:** 기능별로 포트를 나눈다. 단계 1은 `AccountReader`(보유 · 현금 · 환율), 단계 2는 `BarReader`(수정 일봉)다. 일봉도 §9-2처럼 수집과 읽기를 나누고, 받을 때마다 불변 묶음(`bar_sets`)으로 저장한다. 호출 제한과 토큰 공유는 어댑터 안에 둔다.
 
 ### 9-8. 테스트 층
 

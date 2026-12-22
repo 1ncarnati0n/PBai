@@ -137,6 +137,121 @@
         ],
         "type": "object"
       },
+      "ChartBar": {
+        "additionalProperties": false,
+        "properties": {
+          "close": {
+            "type": "string"
+          },
+          "date": {
+            "description": "Trading date in the market's own time zone",
+            "format": "date",
+            "type": "string"
+          },
+          "finished": {
+            "description": "False when the trading day was not over at asOf; indicators skip such a bar",
+            "type": "boolean"
+          },
+          "high": {
+            "type": "string"
+          },
+          "low": {
+            "type": "string"
+          },
+          "open": {
+            "type": "string"
+          },
+          "volume": {
+            "description": "0 on a halted day",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "open",
+          "high",
+          "low",
+          "close",
+          "volume",
+          "finished"
+        ],
+        "type": "object"
+      },
+      "ChartView": {
+        "additionalProperties": false,
+        "properties": {
+          "adjusted": {
+            "description": "Prices are adjusted for splits and the like; small cash dividends are not",
+            "type": "boolean"
+          },
+          "asOf": {
+            "description": "When the bars were downloaded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "barSetId": {
+            "type": "string"
+          },
+          "bars": {
+            "description": "Oldest first",
+            "items": {
+              "$ref": "#/components/schemas/ChartBar"
+            },
+            "type": "array"
+          },
+          "code": {
+            "type": "string"
+          },
+          "currency": {
+            "enum": [
+              "KRW",
+              "USD"
+            ],
+            "type": "string"
+          },
+          "indicatorVersion": {
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          },
+          "provider": {
+            "description": "Who supplied and adjusted the prices: mock, toss or kis",
+            "type": "string"
+          },
+          "sma": {
+            "items": {
+              "$ref": "#/components/schemas/SMALine"
+            },
+            "type": "array"
+          },
+          "source": {
+            "enum": [
+              "mock",
+              "live"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "barSetId",
+          "market",
+          "code",
+          "currency",
+          "source",
+          "provider",
+          "adjusted",
+          "asOf",
+          "indicatorVersion",
+          "bars",
+          "sma"
+        ],
+        "type": "object"
+      },
       "ClassificationsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -652,6 +767,31 @@
         ],
         "type": "object"
       },
+      "SMALine": {
+        "additionalProperties": false,
+        "properties": {
+          "values": {
+            "description": "One per bar; null during warm-up and on an unfinished bar",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": "array"
+          },
+          "window": {
+            "description": "Trading days averaged",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "window",
+          "values"
+        ],
+        "type": "object"
+      },
       "TrackMetric": {
         "additionalProperties": false,
         "properties": {
@@ -899,6 +1039,162 @@
         "summary": "Read the account from the provider and store a new snapshot",
         "tags": [
           "portfolio"
+        ]
+      }
+    },
+    "/api/v1/bar-sets/{id}/chart": {
+      "get": {
+        "operationId": "getBarSetChart",
+        "parameters": [
+          {
+            "description": "Bar set id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Bar set id",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChartView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Daily chart from one stored bar set",
+        "tags": [
+          "chart"
+        ]
+      }
+    },
+    "/api/v1/charts/{market}/{code}/bar-sets": {
+      "post": {
+        "operationId": "captureBars",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "enum": [
+                "KR",
+                "US"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Security code; upper-cased",
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "description": "Security code; upper-cased",
+              "pattern": "^[A-Za-z0-9.-]{1,16}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChartView"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Download daily bars from the provider and store them as a new set",
+        "tags": [
+          "chart"
+        ]
+      }
+    },
+    "/api/v1/charts/{market}/{code}/latest": {
+      "get": {
+        "operationId": "getLatestChart",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "enum": [
+                "KR",
+                "US"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Security code; upper-cased",
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "description": "Security code; upper-cased",
+              "pattern": "^[A-Za-z0-9.-]{1,16}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChartView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Daily chart from the newest stored bar set; 404 until one is captured",
+        "tags": [
+          "chart"
         ]
       }
     },

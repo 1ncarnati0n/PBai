@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -20,6 +21,7 @@ type Provider struct {
 	FxFails    bool
 	CashFails  map[domain.Currency]bool
 	CashAmount map[domain.Currency]decimal.Decimal // overrides the default; 0 is a real zero
+	Now        func() time.Time                    // for DailyBars; nil is the real clock
 }
 
 // New uses USD/KRW 1400, the rate of user-flows task A (total 38,883,100 KRW).

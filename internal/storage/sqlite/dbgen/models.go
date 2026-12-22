@@ -15,6 +15,25 @@ type Account struct {
 	CreatedAt   string
 }
 
+type Bar struct {
+	SetID     string
+	TradeDate string
+	Open      string
+	High      string
+	Low       string
+	Close     string
+	Volume    string
+}
+
+type BarSet struct {
+	ID         string
+	Market     string
+	Code       string
+	Provider   string
+	Adjusted   int64
+	CapturedAt string
+}
+
 type Classification struct {
 	Market     string
 	Code       string

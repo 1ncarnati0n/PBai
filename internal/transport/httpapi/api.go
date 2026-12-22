@@ -27,6 +27,7 @@ type Deps struct {
 	SchemaVersion int64
 	Workspaces    *workspace.Service
 	Portfolio     *app.Portfolio
+	Charts        *app.Charts
 }
 
 // NewAPI registers every operation on r. Both the server and the OpenAPI
@@ -47,6 +48,7 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 	api := humachi.New(r, cfg)
 	register(api, d)
 	registerPortfolio(api, d)
+	registerCharts(api, d)
 	return api
 }
 

@@ -58,7 +58,10 @@ func run(log *slog.Logger) error {
 		log.Warn("listening beyond loopback without TLS: put it behind TLS or a private network", "addr", cfg.Addr)
 	}
 
-	var provider marketdata.AccountReader
+	var provider interface {
+		marketdata.AccountReader
+		marketdata.BarReader
+	}
 	switch cfg.Source {
 	case "mock":
 		provider = mock.New()
@@ -76,6 +79,7 @@ func run(log *slog.Logger) error {
 		Handler: httpapi.NewHandler(httpapi.Deps{
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
+			Charts: app.NewCharts(provider, store, cfg.Source),
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
