@@ -334,6 +334,18 @@ Provider ─수집─▶ Snapshot(불변, ID) ─읽기─▶ 분류 적용(수�
 | `estimated` | 보여 주되 추정 표시를 붙인다. 저장 · 확정은 하지 않는다 | 대체 환율에서의 비중 경고, 리밸런싱 미리보기 |
 | `withheld` | 계산하지 않고 사유만 보인다 | 현금 누락 시 적립금 배분 · 기간 변화 · 현금 계획 · 전략 실행 |
 
+**기능별 규칙** (`internal/app/gate.go`, 2026-12-22 구현):
+
+| 기능 | 현금 누락 · 중복 | 환율만 추정 |
+|---|---|---|
+| 적립금 배분 `contributionGuidance` | `withheld` | `withheld` |
+| 기간 변화 `periodChange` | `withheld` | `withheld` |
+| 전략 실행 `strategyRun`(유료) | `withheld` | `withheld` |
+| 비중 경고 `ruleWarnings` | `withheld` | `estimated` |
+| 현금 계획 `cashPlans` | `withheld` | `estimated`(미리보기만, 저장하지 않음) |
+
+- 현금과 환율이 둘 다 문제면 `withheld`이고 사유를 모두 줄바꿈으로 이어 보인다. 실제 0원은 정상이다.
+- 기간 변화는 비교할 직전 스냅샷도 완전해야 한다. 지금 관문은 스냅샷 하나만 보므로, 기간 변화를 만들 때 두 스냅샷을 모두 검사한다.
 - bool 하나로는 "보이되 표시만 붙임"(Rust의 " (추정 환율)" 경고, 추정 환율 계획의 "저장하지 않습니다")을 나타낼 수 없다.
 - 사유 문구는 `DataQuality.notices`와 같은 문장을 쓴다. 화면, 에이전트 프롬프트, 거절 응답이 같은 문장을 보인다.
 
@@ -383,4 +395,4 @@ Provider ─수집─▶ Snapshot(불변, ID) ─읽기─▶ 분류 적용(수�
 4. 관문과 오류 변환을 만든다.
 5. 의존 방향 테스트를 만든다.
 
-2026-12-22에 1 · 2 · 3 · 5단계와 4단계의 오류 변환을 구현했다. 관문 규칙(`internal/app/gate.go`)은 비어 있어 모두 `withheld`다. 토스 어댑터와 함께 `RateLimitError`(503)와 `ErrUpstreamForbidden` · `ErrUpstreamCredentials` · `ErrUpstream`(502)을 더했다. `ErrWithheld`는 그 오류를 내는 기능을 만들 때 더한다.
+2026-12-22에 1 · 2 · 3 · 5단계와 4단계의 오류 변환을 구현했다. 관문 규칙도 같은 날 채웠다(§9-5). 토스 어댑터와 함께 `RateLimitError`(503)와 `ErrUpstreamForbidden` · `ErrUpstreamCredentials` · `ErrUpstream`(502)을 더했다. `ErrWithheld`는 그 오류를 내는 기능을 만들 때 더한다.

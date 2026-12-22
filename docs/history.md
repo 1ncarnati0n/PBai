@@ -148,7 +148,8 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
   - 오류 변환은 `httpapi/problem.go` 한 곳이다. 500 본문에는 요청 ID만 나가고 상세는 로그에 남는다(§5 Huma 함정 해소).
   - 의존 방향 테스트 `internal/deps_test.go`. 새 패키지는 표에 적어야 통과한다. `workspace`가 `dbgen`을 바로 쓰는 것은 예외로 적어 두었다.
 - `GET /portfolio`는 저장된 최신 스냅샷을 읽는다. 하나도 없을 때만 수집한다. 그래서 프론트의 새로고침 버튼은 수집 API를 부른다. **백엔드와 프론트를 함께 반영해야 한다.** 옛 프론트는 새로고침을 눌러도 시각이 바뀌지 않는다.
-- 아직 남은 것: `app.Gate` 규칙(`TODO(human)`, 모두 `withheld`), IPS · 경고 · 적립금 · 기간 변화 · 리밸런싱, 스냅샷 목록 API, 수동 분류 · 가정 화면.
+- `app.Gate` 규칙을 채웠다(ARCHITECTURE §9-5 표). 상태는 응답의 `gates`로 나가고, 이를 지켜야 할 기능(적립금 · 경고 · 계획 등)은 아직 없다. 만들 때 각자 자료 품질을 다시 판단하지 말고 이 결과를 쓴다.
+- 아직 남은 것: IPS · 경고 · 적립금 · 기간 변화 · 리밸런싱, 스냅샷 목록 API, 수동 분류 · 가정 화면.
 - 함정: 공급자가 같은 종목을 두 줄로 주면 수집 전체가 실패한다(UNIQUE). 토스 실계좌에서는 아직 나오지 않았다.
 - 함정: 연결이 하나라서 트랜잭션 안에서는 `WithTx` 쿼리만 쓴다. 시각은 고정 폭으로 저장한다(RFC3339Nano는 끝의 0을 지워 문자열 정렬이 틀어진다).
 
@@ -169,13 +170,13 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
   - `internal/domain`, `internal/classify`(규칙은 `rules.json`), `internal/analytics`(Rust 대조 기댓값 통과), `internal/marketdata/mock`(실패 시나리오 3개), `internal/app`, `GET /api/v1/portfolio`.
   - 모의 환율을 1400으로 바꿨다. 과제 A의 38,883,100원 · 70.58%가 테스트로 맞는다.
 - 아직 남은 것:
-  - `app.Gate`는 §9-5 모양(세 상태와 사유)이지만 규칙이 비어 있어 모두 `withheld`로 막는다.
+  - (2026-12-22 해결) `app.Gate`의 규칙이 비어 있던 것.
   - (2026-12-22 해결) `GET /portfolio`가 매번 공급자를 부르던 것.
 - 아래 단계 1 목록에서 아직 옮기지 않은 것:
   - IPS(목표 비중 · 괴리), 경고 3종, 월 적립금 배분, 기간 변화.
   - 수동 분류 저장소.
   - 스냅샷 저장. 5번 항목은 §9-2의 API 안으로 대체한다.
-- §9-9의 2~5단계는 위 2026-12-22 항목에 적었다. 관문 규칙만 남았다.
+- §9-9의 2~5단계는 위 2026-12-22 항목에 적었다.
 
 **단계 1 · 모의 포트폴리오** ([ARCHITECTURE §7](../ARCHITECTURE.md)):
 

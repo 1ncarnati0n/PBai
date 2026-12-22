@@ -256,7 +256,7 @@ func QualityOf(s Snapshot, fx FxSource) DataQuality {
 		}
 	}
 	q.TotalsComplete = q.CashComplete()
-	q.Notices = q.notices()
+	q.Notices = append(q.CashNotices(), q.FxNotices()...)
 	return q
 }
 
@@ -265,7 +265,8 @@ func (q DataQuality) CashComplete() bool { return len(q.MissingCash) == 0 && len
 // IsComplete: usable for comparisons, plans and saved strategies.
 func (q DataQuality) IsComplete() bool { return q.CashComplete() && !q.FxEstimated }
 
-func (q DataQuality) notices() []string {
+// CashNotices has one line per currency whose cash is unknown.
+func (q DataQuality) CashNotices() []string {
 	out := []string{}
 	for _, c := range q.MissingCash {
 		out = append(out, fmt.Sprintf("%s 매수 가능 금액 조회 실패: 빠짐 (0원이 아님). 총액·비중은 이 현금을 뺀 불완전 값", c))
@@ -273,8 +274,13 @@ func (q DataQuality) notices() []string {
 	for _, c := range q.DuplicateCash {
 		out = append(out, fmt.Sprintf("%s 매수 가능 금액 중복 항목: 빠짐으로 처리. 총액·비중은 이 현금을 뺀 불완전 값", c))
 	}
-	if q.FxEstimated {
-		out = append(out, fmt.Sprintf("USD/KRW 환율이 %s입니다: 달러 자산의 원화 환산·비중은 추정 값", q.FxSource.labelKo()))
-	}
 	return out
+}
+
+// FxNotices has one line when the rate is not a fetched one.
+func (q DataQuality) FxNotices() []string {
+	if !q.FxEstimated {
+		return nil
+	}
+	return []string{fmt.Sprintf("USD/KRW 환율이 %s입니다: 달러 자산의 원화 환산·비중은 추정 값", q.FxSource.labelKo())}
 }

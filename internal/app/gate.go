@@ -1,7 +1,7 @@
 package app
 
 import (
-	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/1ncarnati0n/PBai_backEnd/internal/domain"
@@ -30,34 +30,29 @@ type Gates struct {
 	StrategyRun          Decision `json:"strategyRun" doc:"Period strategy generation (paid AI call)"`
 }
 
-func allow() Decision                 { return Decision{State: Allowed} }
-func estimate(reason string) Decision { return Decision{State: Estimated, Reason: reason} }
-func withhold(reason string) Decision { return Decision{State: Withheld, Reason: reason} }
-
-// cashReason is "USD 현금 빠짐" style text, empty when all cash is known.
-func cashReason(q domain.DataQuality) string {
-	var parts []string
-	for _, c := range q.MissingCash {
-		parts = append(parts, fmt.Sprintf("%s 현금 빠짐", c))
-	}
-	for _, c := range q.DuplicateCash {
-		parts = append(parts, fmt.Sprintf("%s 현금 중복 항목", c))
-	}
-	return strings.Join(parts, ", ")
-}
-
-// fxReason is empty when the rate was fetched.
-func fxReason(q domain.DataQuality) string {
-	if q.FxEstimated {
-		return "USD/KRW 추정 환율"
-	}
-	return ""
-}
-
 // Gate decides each feature's state from q. The single quality gate of the service layer.
+//
+// Unknown cash withholds everything: totals and weights are partial, so even a
+// warning, or its absence, could be wrong. An estimated rate withholds what
+// would mix it with fetched rates (period change), hand out amounts to act on
+// (contribution) or cost money (strategy); weight warnings and plan previews
+// are shown as estimates.
+//
+// q covers one snapshot. A period change also needs the prior one to be complete.
 func Gate(q domain.DataQuality) Gates {
-	// TODO(human): map q to a Decision per feature with allow(), estimate(), withhold(),
-	// cashReason(q) and fxReason(q). Until then everything is withheld (fail closed).
-	no := withhold("관문 미구현")
-	return Gates{ContributionGuidance: no, PeriodChange: no, RuleWarnings: no, CashPlans: no, StrategyRun: no}
+	cash, fx := q.CashNotices(), q.FxNotices()
+	reason := strings.Join(slices.Concat(cash, fx), "\n")
+	strict, lenient := Decision{State: Allowed}, Decision{State: Allowed}
+	switch {
+	case len(cash) > 0:
+		strict = Decision{State: Withheld, Reason: reason}
+		lenient = strict
+	case len(fx) > 0:
+		strict = Decision{State: Withheld, Reason: reason}
+		lenient = Decision{State: Estimated, Reason: reason}
+	}
+	return Gates{
+		ContributionGuidance: strict, PeriodChange: strict, StrategyRun: strict,
+		RuleWarnings: lenient, CashPlans: lenient,
+	}
 }
