@@ -119,6 +119,9 @@ type AssignedUnderlying struct {
 	Underlying string `json:"underlying"`
 }
 
+// DefaultLimit is the concentration limit of every underlying without its own.
+const DefaultLimit = "default"
+
 type FxSource string
 
 const (

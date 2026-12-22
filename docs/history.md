@@ -128,6 +128,13 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
 >   - 책 원본은 `docs/ref/`에 있고 git에서 뺐다(저작권). **새 컴퓨터로 직접 복사해야 한다.** 본문 텍스트 변환은 세션 임시 폴더에서 했으므로 다시 해야 한다. EPUB은 압축을 풀어 xhtml을 텍스트로 바꾸고, PDF는 `pdftotext`(poppler)를 쓰면 된다.
 > - 그 전까지 아래 "단계 1" 목록과 [이전 목록](port-inventory.md)은 **참고용**이다. port-inventory §7의 버그 목록은 반복하지 말아야 할 교훈으로 유지한다.
 
+**2026-12-23 집중 경고:**
+- 한 묶음(같은 자산)의 총노출이 **사용자가 정한 한도**를 넘으면 알려 준다. PBai는 숫자를 권하지 않는다. 기본 한도 하나와 자산마다 다른 한도를 둘 수 있다(넓은 지수 ETF와 개별 종목을 나누라는 paleologo-notes의 권고).
+- 응답의 `concentration`, 저장은 `PUT` · `DELETE /concentration-limits`(Goose `00007`). 묶음 ID에 콜론이 있어 경로가 아니라 본문과 쿼리로 받는다.
+- **빈 `breaches`는 안전하다는 뜻이 아니다.** `state`가 `checked`이고 `unchecked`가 비어 있을 때만 그렇다. 한도가 없으면 `no_limits`, 현금을 모르면 `withheld`(`gates.ruleWarnings`를 따른다), 배수를 모르는 묶음은 `unchecked`로 나온다. 추정 환율이면 판단하고 추정으로 표시한다.
+- 총노출로 본다. 같은 자산의 롱과 인버스를 함께 들어도 서로 지우지 않는다. 한도와 똑같으면 넘은 것이 아니다.
+- 남은 것: 한도 변경 이력(지금은 최신 값만 있다. IPS 이력이 생기면 옮긴다), 팔아서 묶음이 없어진 자산의 한도는 화면에 보이지 않지만 남아 있다.
+
 **2026-12-22 같은 자산끼리 묶어 보기:**
 - 응답의 `underlyings.groups`(묶음마다 비중 · 총노출 · 순노출 · 종목)와 `choices`(고를 수 있는 것). 고치기는 `PUT` · `DELETE /underlyings/{market}/{code}`, 저장은 Goose `00006`. 분류처럼 읽을 때 적용하고 스냅샷은 바꾸지 않는다.
 - 규칙은 `internal/classify/underlyings.json`이다. 바꾸면 `rulesVersion`이 바뀐다.

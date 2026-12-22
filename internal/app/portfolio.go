@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/1ncarnati0n/PBai_backEnd/internal/analytics"
@@ -51,6 +52,9 @@ type Store interface {
 	PutUnderlying(ctx context.Context, u domain.AssignedUnderlying, at time.Time) error
 	DeleteUnderlying(ctx context.Context, m domain.Market, code string) error
 	Underlyings(ctx context.Context) ([]domain.AssignedUnderlying, error)
+	PutConcentrationLimit(ctx context.Context, underlying string, maxPct decimal.Decimal, at time.Time) error
+	DeleteConcentrationLimit(ctx context.Context, underlying string) error
+	ConcentrationLimits(ctx context.Context) (map[string]decimal.Decimal, error)
 }
 
 // PortfolioView is the analytics of one stored snapshot, what it was computed
@@ -62,8 +66,9 @@ type PortfolioView struct {
 	Manual       []domain.AssignedClassification `json:"manual" doc:"Saved classifications that decided a holding here"`
 	Assumptions  []domain.AssignedClassification `json:"assumptions" doc:"Temporary classifications from this request; empty for the account as recorded"`
 	analytics.Analytics
-	Underlyings analytics.Underlyings `json:"underlyings" doc:"The holdings grouped by what they follow"`
-	Gates       Gates                 `json:"gates"`
+	Concentration analytics.Concentration `json:"concentration" doc:"Underlyings over the limits the user set"`
+	Underlyings   analytics.Underlyings   `json:"underlyings" doc:"The holdings grouped by what they follow"`
+	Gates         Gates                   `json:"gates"`
 }
 
 type Portfolio struct {
@@ -215,6 +220,25 @@ func (s *Portfolio) Unfollow(ctx context.Context, m domain.Market, code string) 
 	return s.store.DeleteUnderlying(ctx, k.Market, k.Code)
 }
 
+// maxLimitPct leaves room for leverage: gross exposure can pass 100%.
+var maxLimitPct = decimal.NewFromInt(500)
+
+// SetConcentrationLimit saves the user's limit for one underlying, or for all
+// others with domain.DefaultLimit. PBai suggests no number of its own.
+func (s *Portfolio) SetConcentrationLimit(ctx context.Context, underlying string, maxPct decimal.Decimal) error {
+	if underlying != domain.DefaultLimit && !classify.ValidUnderlying(underlying) {
+		return fmt.Errorf("%w: 기초자산 %q을(를) 알 수 없습니다", ErrInvalid, underlying)
+	}
+	if !maxPct.IsPositive() || maxPct.GreaterThan(maxLimitPct) {
+		return fmt.Errorf("%w: 한도는 0보다 크고 %s 이하인 퍼센트여야 합니다", ErrInvalid, maxLimitPct)
+	}
+	return s.store.PutConcentrationLimit(ctx, underlying, maxPct, s.now())
+}
+
+func (s *Portfolio) RemoveConcentrationLimit(ctx context.Context, underlying string) error {
+	return s.store.DeleteConcentrationLimit(ctx, underlying)
+}
+
 // view applies assumptions > manual > name rules, then computes.
 func (s *Portfolio) view(ctx context.Context, snap domain.Snapshot, assumptions []domain.AssignedClassification) (PortfolioView, error) {
 	held := map[classify.Key]bool{}
@@ -262,11 +286,17 @@ func (s *Portfolio) view(ctx context.Context, snap domain.Snapshot, assumptions 
 			follows[classify.Key{Market: u.Market, Code: u.Code}] = u.Underlying
 		}
 	}
+	limits, err := s.store.ConcentrationLimits(ctx)
+	if err != nil {
+		return PortfolioView{}, err
+	}
 	a := analytics.Compute(snap, overrides)
+	grouped, gates := analytics.GroupByUnderlying(a, follows), Gate(a.Quality)
 	return PortfolioView{
 		SnapshotID: snap.ID, AccountID: snap.AccountID, RulesVersion: analytics.Version + "-" + classify.RulesVersion,
 		Manual: manual, Assumptions: assumed, Analytics: a,
-		Underlyings: analytics.GroupByUnderlying(a, follows), Gates: Gate(a.Quality),
+		Underlyings: grouped, Gates: gates,
+		Concentration: analytics.CheckConcentration(grouped, limits, gates.RuleWarnings.State == Withheld),
 	}, nil
 }
 

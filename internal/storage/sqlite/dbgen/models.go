@@ -42,6 +42,12 @@ type Classification struct {
 	UpdatedAt  string
 }
 
+type ConcentrationLimit struct {
+	Underlying string
+	MaxPct     string
+	UpdatedAt  string
+}
+
 type Meta struct {
 	ID     int64
 	Source string

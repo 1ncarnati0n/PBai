@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/shopspring/decimal"
 
 	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/domain"
@@ -76,6 +77,17 @@ type putUnderlyingInput struct {
 
 type UnderlyingOutput struct {
 	Body domain.AssignedUnderlying
+}
+
+type putLimitInput struct {
+	Body struct {
+		Underlying string `json:"underlying" maxLength:"40" doc:"An underlying's id, or default for every one without its own limit"`
+		MaxPct     string `json:"maxPct" pattern:"^[0-9]{1,3}([.][0-9]{1,2})?$" doc:"Percent of total assets, above 0 and at most 500"`
+	}
+}
+
+type deleteLimitInput struct {
+	Underlying string `query:"underlying" required:"true" maxLength:"40"`
 }
 
 func registerPortfolio(api huma.API, d Deps) {
@@ -197,6 +209,31 @@ func registerPortfolio(api huma.API, d Deps) {
 		Summary: "Remove a saved choice so the rules decide what the security follows", Tags: []string{"classification"},
 	}, func(ctx context.Context, in *classificationKey) (*struct{}, error) {
 		if err := d.Portfolio.Unfollow(ctx, domain.Market(in.Market), in.Code); err != nil {
+			return nil, problem(ctx, err)
+		}
+		return nil, nil
+	})
+
+	// The underlying travels in the body and query: ids such as US:RGTI hold a colon.
+	huma.Register(api, huma.Operation{
+		OperationID: "putConcentrationLimit", Method: http.MethodPut, Path: "/api/v1/concentration-limits",
+		Summary: "Set the user's limit on an underlying's exposure", Tags: []string{"portfolio"},
+	}, func(ctx context.Context, in *putLimitInput) (*struct{}, error) {
+		v, err := decimal.NewFromString(in.Body.MaxPct)
+		if err != nil {
+			return nil, huma.Error422UnprocessableEntity("한도는 숫자여야 합니다")
+		}
+		if err := d.Portfolio.SetConcentrationLimit(ctx, in.Body.Underlying, v); err != nil {
+			return nil, problem(ctx, err)
+		}
+		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "deleteConcentrationLimit", Method: http.MethodDelete, Path: "/api/v1/concentration-limits",
+		Summary: "Remove a limit", Tags: []string{"portfolio"},
+	}, func(ctx context.Context, in *deleteLimitInput) (*struct{}, error) {
+		if err := d.Portfolio.RemoveConcentrationLimit(ctx, in.Underlying); err != nil {
 			return nil, problem(ctx, err)
 		}
 		return nil, nil
