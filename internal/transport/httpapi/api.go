@@ -28,6 +28,7 @@ type Deps struct {
 	Workspaces    *workspace.Service
 	Portfolio     *app.Portfolio
 	Charts        *app.Charts
+	Securities    *app.Securities
 }
 
 // NewAPI registers every operation on r. Both the server and the OpenAPI
@@ -49,6 +50,7 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 	register(api, d)
 	registerPortfolio(api, d)
 	registerCharts(api, d)
+	registerSecurities(api, d)
 	return api
 }
 

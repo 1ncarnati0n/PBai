@@ -1,0 +1,49 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestWatchlistRoundTrip(t *testing.T) {
+	srv := newServer(t)
+	auth, list := "Bearer "+token, srv.URL+"/api/v1/watchlist"
+	items := func(method, url string, status int) []WatchItemBody {
+		t.Helper()
+		res := do(t, method, url, auth, "")
+		if res.StatusCode != status {
+			t.Fatalf("%s %s = %d, want %d", method, url, res.StatusCode, status)
+		}
+		var body struct {
+			Items []WatchItemBody `json:"items"`
+		}
+		json.NewDecoder(res.Body).Decode(&body)
+		return body.Items
+	}
+	if got := items("GET", list, 200); got == nil || len(got) != 0 {
+		t.Errorf("empty list = %v, want []", got)
+	}
+	if got := items("PUT", list+"/US/spy", 200); len(got) != 1 || got[0].Code != "SPY" || got[0].Name != "SPDR S&P 500 ETF" {
+		t.Errorf("after adding = %+v", got)
+	}
+	items("PUT", list+"/US/NOPE", 404)
+	if got := items("DELETE", list+"/US/SPY", 200); len(got) != 0 {
+		t.Errorf("after removing = %+v", got)
+	}
+	items("DELETE", list+"/US/SPY", 404)
+
+	res := do(t, "GET", srv.URL+"/api/v1/securities?q=naver", auth, "")
+	var found struct {
+		Total   int `json:"total"`
+		Matches []struct {
+			Code string `json:"code"`
+		} `json:"matches"`
+	}
+	json.NewDecoder(res.Body).Decode(&found)
+	if res.StatusCode != 200 || found.Total != 1 || found.Matches[0].Code != "035420" {
+		t.Errorf("search = %d %+v", res.StatusCode, found)
+	}
+	if res := do(t, "GET", srv.URL+"/api/v1/securities", auth, ""); res.StatusCode != 422 {
+		t.Errorf("no query = %d", res.StatusCode)
+	}
+}

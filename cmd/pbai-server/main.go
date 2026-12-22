@@ -61,6 +61,7 @@ func run(log *slog.Logger) error {
 	var provider interface {
 		marketdata.AccountReader
 		marketdata.BarReader
+		marketdata.Directory
 	}
 	switch cfg.Source {
 	case "mock":
@@ -74,12 +75,19 @@ func run(log *slog.Logger) error {
 		log.Error("could not read the account list", "err", err)
 	}
 
+	securities := app.NewSecurities(provider, store)
+	go func() { // the listing takes about ten seconds; have it ready for the first search
+		if err := securities.Warm(ctx); err != nil && ctx.Err() == nil {
+			log.Warn("could not read the securities listing; the first search tries again", "err", err)
+		}
+	}()
+
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: httpapi.NewHandler(httpapi.Deps{
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
-			Charts: app.NewCharts(provider, store, cfg.Source),
+			Charts: app.NewCharts(provider, store, cfg.Source), Securities: securities,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

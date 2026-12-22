@@ -76,6 +76,13 @@ type SnapshotItem struct {
 	Detail     string
 }
 
+type Watchlist struct {
+	Market  string
+	Code    string
+	Name    string
+	AddedAt string
+}
+
 type Workspace struct {
 	ID            string
 	SchemaVersion int64

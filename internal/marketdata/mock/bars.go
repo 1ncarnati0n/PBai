@@ -23,14 +23,14 @@ const (
 	haltedBack = 30
 )
 
-// DailyBars invents a repeatable series for each mock holding: weekdays up to
-// today, walking back from the holding's last price.
+// DailyBars invents a repeatable series for each mock listing: weekdays up to
+// today, walking back from its last price.
 func (p *Provider) DailyBars(ctx context.Context, m domain.Market, code string) (domain.BarSet, error) {
-	snap, err := p.Read(ctx, ref)
+	all, err := p.listings(ctx)
 	if err != nil {
 		return domain.BarSet{}, err
 	}
-	i := slices.IndexFunc(snap.Holdings, func(h domain.Holding) bool { return h.Market == m && h.Code == code })
+	i := slices.IndexFunc(all, func(l listing) bool { return l.Market == m && l.Code == code })
 	if i < 0 {
 		return domain.BarSet{}, marketdata.ErrUnknownSymbol
 	}
@@ -49,7 +49,7 @@ func (p *Provider) DailyBars(ctx context.Context, m domain.Market, code string) 
 	if now == nil {
 		now = time.Now
 	}
-	price := snap.Holdings[i].LastPrice
+	price := all[i].last
 	bars := make([]domain.Bar, 0, n)
 	for day := now().In(zone); len(bars) < n; day = day.AddDate(0, 0, -1) {
 		if day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
