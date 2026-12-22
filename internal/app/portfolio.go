@@ -46,6 +46,7 @@ type Store interface {
 	AddSnapshot(ctx context.Context, s domain.Snapshot) error
 	Snapshot(ctx context.Context, id string) (domain.Snapshot, error)
 	LatestSnapshot(ctx context.Context, accountID string) (domain.Snapshot, error)
+	SnapshotsBefore(ctx context.Context, s domain.Snapshot) ([]domain.Snapshot, error)
 	PutClassification(ctx context.Context, c domain.AssignedClassification, at time.Time) error
 	DeleteClassification(ctx context.Context, m domain.Market, code string) error
 	Classifications(ctx context.Context) ([]domain.AssignedClassification, error)

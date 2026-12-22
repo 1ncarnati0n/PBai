@@ -134,6 +134,31 @@ func (s *Store) Snapshot(ctx context.Context, id string) (domain.Snapshot, error
 	return snap, p.err
 }
 
+// SnapshotsBefore lists the account's snapshots older than s, newest first,
+// with their items but without holdings: enough to judge whether each is complete.
+func (s *Store) SnapshotsBefore(ctx context.Context, snap domain.Snapshot) ([]domain.Snapshot, error) {
+	rows, err := s.q.ListItemsBefore(ctx, dbgen.ListItemsBeforeParams{AccountID: snap.AccountID, CapturedAt: formatTime(snap.CapturedAt), ID: snap.ID})
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.Snapshot
+	var p decimals
+	for _, r := range rows {
+		if len(out) == 0 || out[len(out)-1].ID != r.ID {
+			at, err := time.Parse(timeLayout, r.CapturedAt)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, domain.Snapshot{ID: r.ID, AccountID: snap.AccountID, Source: s.source, CapturedAt: at})
+		}
+		if r.Item.Valid {
+			x := &out[len(out)-1]
+			x.Items = append(x.Items, domain.Item{Kind: domain.ItemKind(r.Item.String), Status: domain.ItemStatus(r.Status.String), Value: p.optional(r.Value), Detail: r.Detail.String})
+		}
+	}
+	return out, p.err
+}
+
 // LatestSnapshot is the account's newest snapshot, complete or not.
 func (s *Store) LatestSnapshot(ctx context.Context, accountID string) (domain.Snapshot, error) {
 	id, err := s.q.LatestSnapshotID(ctx, accountID)

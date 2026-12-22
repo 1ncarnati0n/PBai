@@ -177,6 +177,23 @@
         ],
         "type": "object"
       },
+      "Baseline": {
+        "additionalProperties": false,
+        "properties": {
+          "capturedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshotId",
+          "capturedAt"
+        ],
+        "type": "object"
+      },
       "Breach": {
         "additionalProperties": false,
         "properties": {
@@ -203,6 +220,146 @@
           "grossPct",
           "limitPct",
           "overPct"
+        ],
+        "type": "object"
+      },
+      "CashChange": {
+        "additionalProperties": false,
+        "properties": {
+          "currency": {
+            "enum": [
+              "KRW",
+              "USD"
+            ],
+            "type": "string"
+          },
+          "from": {
+            "description": "In its own currency",
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "Change": {
+        "additionalProperties": false,
+        "properties": {
+          "cash": {
+            "items": {
+              "$ref": "#/components/schemas/CashChange"
+            },
+            "type": "array"
+          },
+          "fromFxUsdKrw": {
+            "type": "string"
+          },
+          "fromTotalKrw": {
+            "type": "string"
+          },
+          "fxKrw": {
+            "description": "USD/KRW moves of dollar holdings and dollar cash held at the start",
+            "type": "string"
+          },
+          "holdings": {
+            "description": "Largest change first; unchanged holdings are left out",
+            "items": {
+              "$ref": "#/components/schemas/HoldingChange"
+            },
+            "type": "array"
+          },
+          "otherKrw": {
+            "description": "The rest: deposits, withdrawals, dividends, fees, taxes, and price moves after a buy or before a full sale",
+            "type": "string"
+          },
+          "priceKrw": {
+            "description": "Price moves of what was held at the start; for won-traded funds this includes any currency effect",
+            "type": "string"
+          },
+          "toFxUsdKrw": {
+            "type": "string"
+          },
+          "toTotalKrw": {
+            "type": "string"
+          },
+          "totalKrw": {
+            "type": "string"
+          },
+          "underlyings": {
+            "description": "Exposure of each underlying then and now, both under today's classification; largest move first",
+            "items": {
+              "$ref": "#/components/schemas/UnderlyingChange"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "fromTotalKrw",
+          "toTotalKrw",
+          "totalKrw",
+          "priceKrw",
+          "fxKrw",
+          "otherKrw",
+          "fromFxUsdKrw",
+          "toFxUsdKrw",
+          "cash",
+          "holdings",
+          "underlyings"
+        ],
+        "type": "object"
+      },
+      "ChangeView": {
+        "additionalProperties": false,
+        "properties": {
+          "baselines": {
+            "description": "Newest first: every complete snapshot of the same Korean day, and the last complete one of each earlier day",
+            "items": {
+              "$ref": "#/components/schemas/Baseline"
+            },
+            "type": "array"
+          },
+          "change": {
+            "$ref": "#/components/schemas/Change",
+            "description": "Present only when compared"
+          },
+          "from": {
+            "$ref": "#/components/schemas/Baseline",
+            "description": "Absent when there is nothing to compare with"
+          },
+          "reason": {
+            "description": "Why it was withheld; empty otherwise",
+            "type": "string"
+          },
+          "skipped": {
+            "description": "Earlier snapshots left out of baselines because cash or the rate is missing",
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "description": "withheld: one of the two snapshots is incomplete",
+            "enum": [
+              "compared",
+              "no_baseline",
+              "withheld"
+            ],
+            "type": "string"
+          },
+          "to": {
+            "$ref": "#/components/schemas/Baseline"
+          }
+        },
+        "required": [
+          "state",
+          "reason",
+          "to",
+          "baselines",
+          "skipped"
         ],
         "type": "object"
       },
@@ -631,6 +788,66 @@
           "version",
           "source",
           "schemaVersion"
+        ],
+        "type": "object"
+      },
+      "HoldingChange": {
+        "additionalProperties": false,
+        "properties": {
+          "changeKrw": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "fromQuantity": {
+            "type": "string"
+          },
+          "fxKrw": {
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priceKrw": {
+            "type": "string"
+          },
+          "status": {
+            "description": "restated: the quantity changed at the same cost, as in a split or reverse split, so it is not a trade",
+            "enum": [
+              "held",
+              "new",
+              "sold",
+              "restated"
+            ],
+            "type": "string"
+          },
+          "toQuantity": {
+            "type": "string"
+          },
+          "tradeKrw": {
+            "description": "Quantity bought or sold at the later price; a full sale at the earlier price, since the later one is unknown",
+            "type": "string"
+          }
+        },
+        "required": [
+          "market",
+          "code",
+          "name",
+          "status",
+          "fromQuantity",
+          "toQuantity",
+          "changeKrw",
+          "priceKrw",
+          "fxKrw",
+          "tradeKrw"
         ],
         "type": "object"
       },
@@ -1257,6 +1474,45 @@
         "required": [
           "underlying",
           "label"
+        ],
+        "type": "object"
+      },
+      "UnderlyingChange": {
+        "additionalProperties": false,
+        "properties": {
+          "changePct": {
+            "description": "Percentage points",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fromPct": {
+            "description": "Gross exposure; 0 when not held, null when a factor is unknown",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "toPct": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "fromPct",
+          "toPct",
+          "changePct"
         ],
         "type": "object"
       },
@@ -2177,6 +2433,61 @@
           }
         },
         "summary": "Analytics of one stored snapshot under temporary assumptions; saves nothing",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/v1/snapshots/{id}/change": {
+      "get": {
+        "operationId": "getSnapshotChange",
+        "parameters": [
+          {
+            "description": "Snapshot id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Snapshot id",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Earlier snapshot id; empty picks the last complete one of an earlier Korean day",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "description": "Earlier snapshot id; empty picks the last complete one of an earlier Korean day",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "What changed since an earlier snapshot, split into price, currency and the rest",
         "tags": [
           "portfolio"
         ]

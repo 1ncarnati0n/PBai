@@ -36,6 +36,15 @@ type snapshotInput struct {
 	ID string `path:"id" maxLength:"64" doc:"Snapshot id"`
 }
 
+type changeInput struct {
+	ID   string `path:"id" maxLength:"64" doc:"Snapshot id"`
+	From string `query:"from" maxLength:"64" doc:"Earlier snapshot id; empty picks the last complete one of an earlier Korean day"`
+}
+
+type ChangeOutput struct {
+	Body app.ChangeView
+}
+
 type assumeInput struct {
 	ID   string `path:"id" maxLength:"64" doc:"Snapshot id"`
 	Body struct {
@@ -145,6 +154,17 @@ func registerPortfolio(api huma.API, d Deps) {
 	}, func(ctx context.Context, in *snapshotInput) (*PortfolioOutput, error) {
 		v, err := d.Portfolio.Snapshot(ctx, in.ID, nil)
 		return view(ctx, v, err)
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "getSnapshotChange", Method: http.MethodGet, Path: "/api/v1/snapshots/{id}/change",
+		Summary: "What changed since an earlier snapshot, split into price, currency and the rest", Tags: []string{"portfolio"},
+	}, func(ctx context.Context, in *changeInput) (*ChangeOutput, error) {
+		v, err := d.Portfolio.Change(ctx, in.ID, in.From)
+		if err != nil {
+			return nil, problem(ctx, err)
+		}
+		return &ChangeOutput{Body: v}, nil
 	})
 
 	// POST because browsers cannot send a GET body. It saves nothing.

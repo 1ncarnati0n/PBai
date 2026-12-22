@@ -38,7 +38,7 @@ type Gates struct {
 // (contribution) or cost money (strategy); weight warnings and plan previews
 // are shown as estimates.
 //
-// q covers one snapshot. A period change also needs the prior one to be complete.
+// q covers one snapshot. Portfolio.Change asks for both of the snapshots it compares.
 func Gate(q domain.DataQuality) Gates {
 	cash, fx := q.CashNotices(), q.FxNotices()
 	reason := strings.Join(slices.Concat(cash, fx), "\n")

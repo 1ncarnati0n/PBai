@@ -341,6 +341,59 @@ func (q *Queries) ListItems(ctx context.Context, snapshotID string) ([]SnapshotI
 	return items, nil
 }
 
+const listItemsBefore = `-- name: ListItemsBefore :many
+SELECT s.id, s.captured_at, i.item, i.status, i.value, i.detail
+FROM snapshots s LEFT JOIN snapshot_items i ON i.snapshot_id = s.id
+WHERE s.account_id = ?1
+  AND (s.captured_at < ?2 OR (s.captured_at = ?2 AND s.id < ?3))
+ORDER BY s.captured_at DESC, s.id DESC, i.item
+`
+
+type ListItemsBeforeParams struct {
+	AccountID  string
+	CapturedAt string
+	ID         string
+}
+
+type ListItemsBeforeRow struct {
+	ID         string
+	CapturedAt string
+	Item       sql.NullString
+	Status     sql.NullString
+	Value      sql.NullString
+	Detail     sql.NullString
+}
+
+func (q *Queries) ListItemsBefore(ctx context.Context, arg ListItemsBeforeParams) ([]ListItemsBeforeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listItemsBefore, arg.AccountID, arg.CapturedAt, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListItemsBeforeRow
+	for rows.Next() {
+		var i ListItemsBeforeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CapturedAt,
+			&i.Item,
+			&i.Status,
+			&i.Value,
+			&i.Detail,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertClassification = `-- name: UpsertClassification :exec
 INSERT INTO classifications (market, code, asset_class, fx_exposure, updated_at)
 VALUES (?, ?, ?, ?, ?)

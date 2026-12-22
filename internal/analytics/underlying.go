@@ -42,6 +42,9 @@ func GroupByUnderlying(a Analytics, manual map[classify.Key]string) Underlyings 
 	assigned := map[string]string{} // security ID → what it follows
 	labels := map[string]string{}
 	basis := map[string]string{}
+	for k, id := range manual { // also what is not held here, so two snapshots group alike
+		assigned[k.ID()] = id
+	}
 	for _, h := range a.Holdings {
 		k := classify.KeyOf(h.Market, h.Code)
 		labels[k.ID()] = h.Name

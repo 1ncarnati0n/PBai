@@ -54,3 +54,10 @@ DELETE FROM classifications WHERE market = ? AND code = ?;
 
 -- name: ListClassifications :many
 SELECT * FROM classifications ORDER BY market, code;
+
+-- name: ListItemsBefore :many
+SELECT s.id, s.captured_at, i.item, i.status, i.value, i.detail
+FROM snapshots s LEFT JOIN snapshot_items i ON i.snapshot_id = s.id
+WHERE s.account_id = @account_id
+  AND (s.captured_at < @captured_at OR (s.captured_at = @captured_at AND s.id < @id))
+ORDER BY s.captured_at DESC, s.id DESC, i.item;
