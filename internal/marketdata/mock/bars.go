@@ -66,7 +66,7 @@ func (p *Provider) DailyBars(ctx context.Context, m domain.Market, code string) 
 			b.Open = price.Mul(one.Add(permille(0, 31)).Sub(decimal.New(15, -3))).Round(places) // -1.5%..+1.5%
 			b.High = decimal.Max(b.Open, price).Mul(one.Add(permille(16, 11))).Round(places)
 			b.Low = decimal.Min(b.Open, price).Mul(one.Sub(permille(32, 11))).Round(places)
-			b.Volume = decimal.NewFromInt(int64(100_000 + r>>40%900_000))
+			b.Volume = decimal.NewFromInt(int64(100_000 + r%900_000))
 		}
 		bars = append(bars, b)
 		price = b.Open

@@ -26,6 +26,13 @@ func TestDailyBars(t *testing.T) {
 	if h := s.Bars[len(s.Bars)-1-haltedBack]; !h.Volume.IsZero() || !h.High.Equal(h.Low) {
 		t.Errorf("halted day = %+v", h)
 	}
+	volumes := map[string]bool{}
+	for _, b := range s.Bars[len(s.Bars)-20:] {
+		volumes[b.Volume.String()] = true
+	}
+	if len(volumes) < 15 {
+		t.Errorf("20 days share %d volumes", len(volumes))
+	}
 	if again, _ := p.DailyBars(ctx, domain.MarketKR, HaltedCode); !reflect.DeepEqual(s, again) {
 		t.Error("the series is not repeatable")
 	}

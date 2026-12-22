@@ -129,11 +129,13 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
 > - 그 전까지 아래 "단계 1" 목록과 [이전 목록](port-inventory.md)은 **참고용**이다. port-inventory §7의 버그 목록은 반복하지 말아야 할 교훈으로 유지한다.
 
 **2026-12-22 일봉과 차트 API (단계 2의 백엔드 첫 조각):**
-- API: `POST /charts/{market}/{code}/bar-sets`(수집), `GET /charts/{market}/{code}/latest`와 `GET /bar-sets/{id}/chart`(읽기, 외부 호출 없음). 프론트는 `pnpm sync:api`가 필요하고 차트 패널은 아직 없다.
+- API: `POST /charts/{market}/{code}/bar-sets`(수집), `GET /charts/{market}/{code}/latest`와 `GET /bar-sets/{id}/chart`(읽기, 외부 호출 없음). 프론트 `feat/chart-panel`이 이 계약으로 차트 패널을 만들었다.
 - 저장(Goose `00003`): 받을 때마다 전체 구간(최대 1000봉, 약 4년)을 새 불변 묶음 `bar_sets` · `bars`로 저장한다. **두 번 받은 봉을 한 시계열로 잇지 않는다.** 분할이 생기면 과거 수정주가가 모두 바뀌는데 토스는 알려 주지 않는다.
 - 미완성 봉: 현지 20:00(국내 애프터마켓과 토스 미국 거래일의 끝) 전에 받은 당일 봉은 `finished: false`이고 지표에서 뺀다. 수집 시각은 받기 시작한 때로 적는다.
 - 지표: `internal/indicator`의 단순이동평균 20 · 60 · 120일. 워밍업은 `null`. RSI 등은 정의를 정한 뒤 더한다(횡보 시 50/100 문제).
 - 토스 실제 응답에서 확인한 것: 페이지는 겹치지 않는다. 거래정지일은 시가 = 고가 = 저가 = 종가, 거래량 0이다. 없는 종목은 404 `stock-not-found`. 소문자 티커도 받는다. 시장을 받지 않으므로 응답 통화로 시장을 확인한다. `adjusted=false`는 분할 전 원가격을 준다(005930 2018-05-03: 2,650,000 대 수정 53,000).
+- 프론트 차트 패널(PBai_front `src/lib/charts`): 보유 종목 이름을 누르면 열린다. 저장된 일봉을 먼저 읽고, 404일 때만 받는다. 보던 종목은 dockview 패널 `params`로 레이아웃에 저장된다. 글자로 보이는 숫자는 서버의 십진 문자열이고, 부동소수 변환은 그리는 위치에만 쓴다.
+- 캔들 색(임시 기본값, 사용자 확인 대기): 상승 빈 봉 빨강 · 하락 찬 봉 파랑. 한국 관행을 따르되 모양으로도 구분한다(WCAG 1.4.1). 이동평균도 색과 선 모양을 함께 다르게 했다. `ui-review.md`의 "색은 등락을 뜻하지 않는다"와 어긋나므로 확정되면 한쪽을 고친다. 보유 표의 손익 색(`signClass`)은 여전히 비어 있다.
 - 결정 대기: 원가격도 함께 저장할지(price-adjustment.md §7의 C안). 표는 `adjusted` 열로 둘 다 담을 수 있고 지금은 수정주가만 받는다.
 - 남은 것: 묶음 정리(갱신할 때마다 최대 1000행이 쌓임), 관심종목, 자동 수집, 분봉, KIS.
 
