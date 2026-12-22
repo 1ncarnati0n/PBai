@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
+	"net/http"
+	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5/middleware"
@@ -24,6 +27,17 @@ func problem(ctx context.Context, err error) error {
 		return huma.Error503ServiceUnavailable(err.Error())
 	}
 	id := middleware.GetReqID(ctx)
+	var limited *app.RateLimitError
+	if errors.As(err, &limited) {
+		wait := strconv.Itoa(int(math.Ceil(limited.RetryAfter.Seconds())))
+		return huma.ErrorWithHeaders(huma.Error503ServiceUnavailable(limited.Error()), http.Header{"Retry-After": {wait}})
+	}
+	for _, up := range []error{app.ErrUpstreamForbidden, app.ErrUpstreamCredentials, app.ErrUpstream} {
+		if errors.Is(err, up) {
+			slog.ErrorContext(ctx, "provider failed", "request", id, "err", err)
+			return huma.Error502BadGateway(up.Error())
+		}
+	}
 	slog.ErrorContext(ctx, "request failed", "request", id, "err", err)
 	return huma.Error500InternalServerError("서버 내부 오류입니다. 요청 ID: " + id)
 }

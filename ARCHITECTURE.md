@@ -126,11 +126,13 @@ contracts/  openapi.json(백엔드가 생성, 프론트가 복사) · ws/*.schem
 
 | 기능 | 1순위 | 2순위 |
 |---|---|---|
-| 계좌 · 보유 · 예수금 · 환율 · 장 캘린더 | 토스 | KIS |
+| 계좌 · 보유 · 예수금 | 토스 | 없음(KIS는 시세 전용) |
+| 환율 · 장 캘린더 | 토스 | KIS(국내 휴장일만. 환율은 계좌 잔고 응답에만 있어 쓰지 않음) |
 | 일봉과 1분봉 | 토스 | KIS |
 | 주봉 · 월봉 | 일봉에서 계산 | KIS |
 | 실시간 | 토스 WS | KIS WS(미국 무료 지연) |
 
+- **KIS는 시세만 쓴다(사용자 결정 2026-12-22).** 계좌 · 잔고 API는 부르지 않고 계좌번호도 받지 않는다. KIS 어댑터는 `AccountReader`를 구현하지 않는다.
 - 토스 토큰은 프로세스 안에서 하나만 공유한다. 다시 발급하면 WS도 다시 연결한다.
 - 토스 호출 제한은 그룹별(계좌 초당 1회, 봉 초당 20회 등)이다. `Retry-After`를 따른다.
 - KIS 토큰은 1분에 1회만 발급되므로 만료 시각과 함께 `data/live/`에 저장해 재시작 때 다시 쓴다.
@@ -318,7 +320,7 @@ Provider ─수집─▶ Snapshot(불변, ID) ─읽기─▶ 분류 적용(수�
 | `snapshot_items` | `snapshot_id`, `item`(`cash:KRW` · `cash:USD` · `fx`), `status`(`ok` · `failed` · `duplicate`), `value`(NULL 가능), `detail` | 항목별 조회 상태 |
 | `classifications` | `market`, `code`, `asset_class`, `fx_exposure`, `updated_at` | 수동 지정. 트랙은 저장하지 않고 자산군에서 정한다 |
 
-- 현금 누락을 "항목이 없음"으로 나타내던 이전 방식을 버리고, `snapshot_items`에 상태를 명시한다(§2-4 "항목별 조회 상태"). 환율도 같은 표에 두고, 대체 환율은 `failed` 상태와 사용한 값으로 남긴다.
+- 현금 누락을 "항목이 없음"으로 나타내던 이전 방식을 버리고, `snapshot_items`에 상태를 명시한다(§2-4 "항목별 조회 상태"). 환율도 같은 표에 두고, 대체 환율은 `failed` 상태와 사용한 값으로 남긴다(토스는 대체 값을 정하지 않고 NULL로 남기며, 계산할 때 추정으로 표시한다).
 - `domain.Snapshot`도 같은 모양(`Items`)으로 바꾼다. 읽는 쪽은 지금처럼 `CashFor`만 쓴다.
 - 수동 지정과 가정은 종목 시장과 맞는 자산군만 받는다. 국내 종목에 `us_etf`를 주면 원화 금액이 달러 트랙에서 환율로 곱해지므로 app이 422로 거절한다. 코드는 저장할 때 대문자로 맞춘다. 현금 자산군과, 자산군에 어긋나는 환노출(예: `us_etf` + `krw_pure`)도 거절한다. 스냅샷에 없는 종목의 가정과 중복 가정도 422다.
 
@@ -381,4 +383,4 @@ Provider ─수집─▶ Snapshot(불변, ID) ─읽기─▶ 분류 적용(수�
 4. 관문과 오류 변환을 만든다.
 5. 의존 방향 테스트를 만든다.
 
-2026-12-22에 1 · 2 · 3 · 5단계와 4단계의 오류 변환을 구현했다. 관문 규칙(`internal/app/gate.go`)은 비어 있어 모두 `withheld`다. `ErrWithheld` · `ErrRateLimited` · `ErrUpstreamForbidden`은 그 오류를 내는 기능을 만들 때 더한다.
+2026-12-22에 1 · 2 · 3 · 5단계와 4단계의 오류 변환을 구현했다. 관문 규칙(`internal/app/gate.go`)은 비어 있어 모두 `withheld`다. 토스 어댑터와 함께 `RateLimitError`(503)와 `ErrUpstreamForbidden` · `ErrUpstreamCredentials` · `ErrUpstream`(502)을 더했다. `ErrWithheld`는 그 오류를 내는 기능을 만들 때 더한다.

@@ -14,7 +14,8 @@ PBai의 백엔드입니다. PBai는 국내 트랙(원화로 거래하는 국내 
 |---|---|
 | `cmd/pbai-server` | 서버 실행 파일 |
 | `cmd/pbai-openapi` | 서버를 띄우지 않고 `contracts/openapi.json`을 생성합니다 |
-| `internal/config` | `PBAI_*` 환경 변수 |
+| `internal/config` | 환경 변수(`PBAI_*`, `TOSS_*`) |
+| `internal/marketdata` | 공급자 인터페이스와 구현(`mock`, 읽기 전용 `toss`) |
 | `internal/storage/sqlite` | SQLite 연결, Goose 마이그레이션(바이너리에 포함), sqlc 쿼리 |
 | `internal/workspace` | 작업공간 레이아웃 서비스 |
 | `internal/transport/httpapi` | chi + Huma 라우팅, Bearer 인증, CORS, Problem Details 오류 |
@@ -50,6 +51,7 @@ curl -H "Authorization: Bearer $PBAI_API_TOKEN" http://127.0.0.1:8780/api/v1/hea
 ```
 
 - DB는 `data/<출처>/pbai.db`입니다. MOCK과 LIVE는 파일이 다릅니다.
+- **LIVE(토스 실계좌, 읽기 전용)**는 `.env`에 `PBAI_SOURCE=live`와 `TOSS_CLIENT_ID` · `TOSS_CLIENT_SECRET`을 넣고 띄웁니다.
 - **LIVE는 한 장비에서만 띄웁니다.** 토스증권은 클라이언트당 유효 토큰이 하나뿐이고, 등록한 IP에서만 받습니다. Mac과 WSL에서 동시에 개발할 때는 둘 다 MOCK으로 띄웁니다.
 - 브라우저에서 쓰려면 [PBai_front](https://github.com/1ncarnati0n/PBai_front)를 띄우고 연결 화면에 이 서버 주소와 토큰을 넣습니다. 프론트 주소는 `PBAI_ALLOWED_ORIGINS`에 있어야 합니다. 기본값은 :5173과 :4173입니다.
 - 실주문 기능은 없습니다. 키와 토큰은 이 서버의 환경 변수에만 둡니다.

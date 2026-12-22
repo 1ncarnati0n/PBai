@@ -19,11 +19,19 @@ import (
 )
 
 var (
-	// ErrUnavailable: this server's source has no provider yet (live before stage 3).
-	ErrUnavailable = errors.New("no provider for this source yet")
+	// ErrUnavailable: the service runs without a provider, or the provider lists no account.
+	ErrUnavailable = errors.New("조회할 수 있는 계좌가 없습니다")
 	ErrNotFound    = domain.ErrNotFound
 	ErrInvalid     = errors.New("요청을 처리할 수 없습니다")
+
+	// Provider failures, named here because the transport may not import marketdata.
+	ErrUpstream            = marketdata.ErrUpstream
+	ErrUpstreamForbidden   = marketdata.ErrForbidden
+	ErrUpstreamCredentials = marketdata.ErrCredentials
 )
+
+// RateLimitError carries how long the provider asked to wait.
+type RateLimitError = marketdata.RateLimitError
 
 // captureTimeout bounds a capture, which outlives the request that started it.
 const captureTimeout = 30 * time.Second
@@ -88,7 +96,16 @@ func (s *Portfolio) RegisterAccounts(ctx context.Context) error {
 	return nil
 }
 
+// Accounts lists the stored accounts. With none stored it asks the provider
+// again, so a server started before its IP was registered recovers by itself.
 func (s *Portfolio) Accounts(ctx context.Context) ([]domain.Account, error) {
+	accounts, err := s.store.Accounts(ctx)
+	if err != nil || len(accounts) > 0 || s.provider == nil {
+		return accounts, err
+	}
+	if err := s.RegisterAccounts(ctx); err != nil {
+		return nil, err
+	}
 	return s.store.Accounts(ctx)
 }
 
@@ -145,7 +162,7 @@ func (s *Portfolio) Snapshot(ctx context.Context, id string, assumptions []domai
 
 // Current is the first account's newest snapshot, capturing one only when none is stored yet.
 func (s *Portfolio) Current(ctx context.Context) (PortfolioView, error) {
-	accounts, err := s.store.Accounts(ctx)
+	accounts, err := s.Accounts(ctx)
 	if err != nil {
 		return PortfolioView{}, err
 	}

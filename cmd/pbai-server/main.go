@@ -16,6 +16,7 @@ import (
 	"github.com/1ncarnati0n/PBai_backEnd/internal/config"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/mock"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/toss"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/storage/sqlite"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/transport/httpapi"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
@@ -58,8 +59,11 @@ func run(log *slog.Logger) error {
 	}
 
 	var provider marketdata.AccountReader
-	if cfg.Source == "mock" {
+	switch cfg.Source {
+	case "mock":
 		provider = mock.New()
+	case "live":
+		provider = toss.New(cfg.TossClientID, cfg.TossClientSecret)
 	}
 	portfolio := app.NewPortfolio(provider, store)
 	if err := portfolio.RegisterAccounts(ctx); err != nil {

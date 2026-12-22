@@ -1,7 +1,8 @@
-// Package config reads the server settings from PBAI_* environment variables.
+// Package config reads the server settings from environment variables.
 package config
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -10,11 +11,14 @@ import (
 
 type Config struct {
 	// Source is the one data source this process serves: mock or live.
-	Source         string   `env:"PBAI_SOURCE" envDefault:"mock"`
-	DBDir          string   `env:"PBAI_DB_DIR" envDefault:"data"`
-	Addr           string   `env:"PBAI_ADDR" envDefault:"127.0.0.1:8780"`
-	APIToken       string   `env:"PBAI_API_TOKEN,required,notEmpty"`
-	AllowedOrigins []string `env:"PBAI_ALLOWED_ORIGINS" envSeparator:"," envDefault:"http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173"`
+	Source   string `env:"PBAI_SOURCE" envDefault:"mock"`
+	DBDir    string `env:"PBAI_DB_DIR" envDefault:"data"`
+	Addr     string `env:"PBAI_ADDR" envDefault:"127.0.0.1:8780"`
+	APIToken string `env:"PBAI_API_TOKEN,required,notEmpty"`
+	// Toss credentials, required for live. Named as in the user's .env, without PBAI_.
+	TossClientID     string   `env:"TOSS_CLIENT_ID"`
+	TossClientSecret string   `env:"TOSS_CLIENT_SECRET"`
+	AllowedOrigins   []string `env:"PBAI_ALLOWED_ORIGINS" envSeparator:"," envDefault:"http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173"`
 }
 
 func Load() (Config, error) {
@@ -24,6 +28,9 @@ func Load() (Config, error) {
 	}
 	if c.Source != "mock" && c.Source != "live" {
 		return c, fmt.Errorf("PBAI_SOURCE must be mock or live, got %q", c.Source)
+	}
+	if c.Source == "live" && (c.TossClientID == "" || c.TossClientSecret == "") {
+		return c, errors.New("PBAI_SOURCE=live needs TOSS_CLIENT_ID and TOSS_CLIENT_SECRET")
 	}
 	return c, nil
 }

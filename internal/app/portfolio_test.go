@@ -299,3 +299,26 @@ func TestNoProvider(t *testing.T) {
 		t.Errorf("capture: err = %v", err)
 	}
 }
+
+// lateProvider refuses the account list until ready, like Toss before the IP is registered.
+type lateProvider struct {
+	marketdata.AccountReader
+	ready bool
+}
+
+func (p *lateProvider) Accounts(ctx context.Context) ([]marketdata.AccountRef, error) {
+	if !p.ready {
+		return nil, marketdata.ErrForbidden
+	}
+	return p.AccountReader.Accounts(ctx)
+}
+
+func TestAccountsRegisterLate(t *testing.T) {
+	p := &lateProvider{AccountReader: mock.New()}
+	s := NewPortfolio(p, newStore(t))
+	if _, err := s.Current(ctx); !errors.Is(err, ErrUpstreamForbidden) {
+		t.Errorf("before: err = %v", err)
+	}
+	p.ready = true
+	must(t)(s.Current(ctx))
+}

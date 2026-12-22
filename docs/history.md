@@ -128,6 +128,18 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
 >   - 책 원본은 `docs/ref/`에 있고 git에서 뺐다(저작권). **새 컴퓨터로 직접 복사해야 한다.** 본문 텍스트 변환은 세션 임시 폴더에서 했으므로 다시 해야 한다. EPUB은 압축을 풀어 xhtml을 텍스트로 바꾸고, PDF는 `pdftotext`(poppler)를 쓰면 된다.
 > - 그 전까지 아래 "단계 1" 목록과 [이전 목록](port-inventory.md)은 **참고용**이다. port-inventory §7의 버그 목록은 반복하지 말아야 할 교훈으로 유지한다.
 
+**2026-12-22 토스 읽기 연결 (단계 3의 계좌 읽기를 앞당김, 사용자 결정):**
+- `internal/marketdata/toss`: 계좌 · 보유 · 매수 가능 금액 · 환율. GET과 토큰 발급만 한다. `PBAI_SOURCE=live`에서 쓰고, 키 이름은 사용자의 `.env`를 따라 `TOSS_CLIENT_ID` · `TOSS_CLIENT_SECRET`이다(`PBAI_` 없음).
+- 실계좌로 한 번 확인했다: 보유 종목, 현금 두 통화, 환율을 모두 정상으로 읽었다. 수량 × 현재가 = 평가액. 같은 종목이 두 줄로 온 경우는 없었다(온다면 여전히 수집이 실패한다).
+- 정한 것:
+  - 환율은 `midRate`(매매기준율)를 쓴다. `rate`는 매수 환율이라 스프레드가 붙는다.
+  - 환율 조회가 실패하면 값을 저장하지 않는다(NULL). 계산은 `analytics`의 1400으로 하고 추정으로 표시한다. **1400은 방향 전환 때 옮기지 않기로 한 값이다.** 직전 정상 환율로 바꿀지 정해야 한다.
+  - 시장 · 통화가 KR/KRW, US/USD가 아니거나 금액이 빠진 보유 종목이 있으면 수집 전체를 거절한다.
+- 오류: IP 미등록 · 키 오류 · 증권사 장애는 502, 호출 한도는 503과 `Retry-After`다.
+- **사용자 결정:** Claude와 Codex는 API 키가 아니라 구독으로 쓴다. ARCHITECTURE §3(Messages API 직접 호출, Claude만)과 어긋난다. 에이전트 단계 전에 연동 방식과 약관을 확인하고 고친다.
+- **사용자 결정:** KIS는 일단 시세만 쓴다. 계좌는 토스만 읽는다. 실전 키로 토큰 발급과 국내 현재가 조회가 되는 것을 확인했다(서버 밖 스크립트).
+- 남은 것: KIS 시세 연결(`KIS_*`는 아직 읽지 않음), 토스 일봉, WS.
+
 **2026-12-22 자산관리 기반 (ARCHITECTURE §9-9의 2 · 3 · 5단계와 4단계의 오류 변환):**
 - 만든 것:
   - Goose `00002`: `meta` · `accounts` · `snapshots` · `snapshot_holdings` · `snapshot_items` · `classifications`.
@@ -137,7 +149,7 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
   - 의존 방향 테스트 `internal/deps_test.go`. 새 패키지는 표에 적어야 통과한다. `workspace`가 `dbgen`을 바로 쓰는 것은 예외로 적어 두었다.
 - `GET /portfolio`는 저장된 최신 스냅샷을 읽는다. 하나도 없을 때만 수집한다. 그래서 프론트의 새로고침 버튼은 수집 API를 부른다. **백엔드와 프론트를 함께 반영해야 한다.** 옛 프론트는 새로고침을 눌러도 시각이 바뀌지 않는다.
 - 아직 남은 것: `app.Gate` 규칙(`TODO(human)`, 모두 `withheld`), IPS · 경고 · 적립금 · 기간 변화 · 리밸런싱, 스냅샷 목록 API, 수동 분류 · 가정 화면.
-- 함정: 공급자가 같은 종목을 두 줄로 주면 수집 전체가 실패한다(UNIQUE). 토스 어댑터를 붙일 때 실제 응답을 보고 합칠지 정한다.
+- 함정: 공급자가 같은 종목을 두 줄로 주면 수집 전체가 실패한다(UNIQUE). 토스 실계좌에서는 아직 나오지 않았다.
 - 함정: 연결이 하나라서 트랜잭션 안에서는 `WithTx` 쿼리만 쓴다. 시각은 고정 폭으로 저장한다(RFC3339Nano는 끝의 0을 지워 문자열 정렬이 틀어진다).
 
 **2026-12-20 프론트 UX 시안 (결정 대기):**
