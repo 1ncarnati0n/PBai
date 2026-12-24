@@ -37,7 +37,7 @@
 | 질문 | 자료와 계산 | 부족할 때 |
 |---|---|---|
 | 왜 직투와 달러 노출이 다를까? | 모의 총액 38,883,100원 기준. 미국 종목 17,757,600원에 달러 예수금 2,200달러 × 1,400원과 원화 환노출 ETF 320주 × 20,650원을 차례로 더한다. 누적 비중은 45.7% → 53.6% → 70.6%다. [모의 자료](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-toss/src/lib.rs#L578) · [분류별 합산](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/analytics.rs#L299) | 실제 통화 구성이 불명확한 상품은 분류 추정 표시. 사용자가 가정한 분류는 감시 대상에서 제외 |
-| 현금 비중이 하한 아래인가? | 원화 예수금과 환산한 달러 예수금의 합을 전체 평가액으로 나눠 투자정책서의 현금 하한과 비교한다. [기존 판정](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/analytics.rs#L488) | 실제 0원은 유효하다. 총액이 0이거나 잔액 누락·대체 환율이면 확정 알림 보류 |
+| 현금 비중이 하한 아래인가? | 원화 예수금과 환산한 달러 예수금의 합을 전체 평가액으로 나눠 투자 원칙의 현금 하한과 비교한다. [기존 판정](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/analytics.rs#L488) | 실제 0원은 유효하다. 총액이 0이거나 잔액 누락·대체 환율이면 확정 알림 보류 |
 | 종목이 한도를 넘었나? | 종목별 원화 평가액을 총액으로 나눠 [사용자 한도](https://github.com/1ncarnati0n/PBai_backEnd/blob/legacy-rust/crates/pbai-core/src/analytics.rs#L480)와 비교한다. | 평가액이나 총액이 불완전하면 새 초과·해소 판정을 모두 보류 |
 | VOO와 SPY는 같은 기간에 얼마나 변했나? | 같은 통화·가격 기준으로 공통 거래일의 시작·종료 종가를 표와 차트에 함께 쓴다. 가격 변화율은 (종료가 ÷ 시작가 − 1) × 100이다. | 두 날짜가 없거나 시작가가 0이면 계산하지 않는다. 가격 조정 기준 미확인은 따로 표시하고 배당 포함 성과 판단은 보류 |
 | 지난 판단의 전제가 바뀌었나? | 노트에 저장한 조건과 최신 정상 자료를 대조한다. ‘예수금 조회 복구’처럼 기계로 확인할 수 있는 조건만 자동 판정한다. | ‘상품 설명 확인’ 같은 일은 사용자 확인을 기다린다. 가격 변화로 완료 처리하지 않는다. |
