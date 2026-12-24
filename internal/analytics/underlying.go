@@ -19,6 +19,7 @@ type Underlyings struct {
 type UnderlyingGroup struct {
 	ID        string             `json:"id" doc:"An asset such as silver, or a security such as US:RGTI"`
 	Label     string             `json:"label"`
+	ValueKRW  decimal.Decimal    `json:"valueKrw"`
 	WeightPct decimal.Decimal    `json:"weightPct" doc:"Value as a share of total assets, each holding counted once"`
 	GrossPct  *decimal.Decimal   `json:"grossPct" nullable:"true" doc:"Sum of |factor| x value as a share of total assets; null when a factor is unknown"`
 	NetPct    *decimal.Decimal   `json:"netPct" nullable:"true" doc:"As grossPct, with inverse funds subtracted"`
@@ -92,7 +93,7 @@ func GroupByUnderlying(a Analytics, manual map[classify.Key]string) Underlyings 
 
 	out := Underlyings{Groups: make([]UnderlyingGroup, 0, len(sums)), Choices: assets}
 	for id, g := range sums {
-		x := UnderlyingGroup{ID: id, Label: labels[id], WeightPct: pct(g.value, a.TotalKRW), Members: g.members}
+		x := UnderlyingGroup{ID: id, Label: labels[id], ValueKRW: g.value, WeightPct: pct(g.value, a.TotalKRW), Members: g.members}
 		if _, known := labels[id]; !known { // followed but not held: only its code is known
 			labels[id] = id[len("KR:"):]
 			x.Label = labels[id]

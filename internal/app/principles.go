@@ -118,6 +118,24 @@ func (s *Principles) Get(ctx context.Context) (PrinciplesView, error) {
 	return v, err
 }
 
+// with is the assessment of the saved principles once deposit has been added as
+// cash. Before the first save there is no cap: suggested values are not the user's.
+func (s *Principles) with(ctx context.Context, deposit decimal.Decimal) (Assessment, error) {
+	history, err := s.store.PrinciplesHistory(ctx)
+	if err != nil {
+		return Assessment{}, err
+	}
+	if len(history) == 0 {
+		return Assessment{Decision: Decision{State: Withheld, Reason: "투자 원칙을 아직 정하지 않아 위험자산 상한을 모릅니다"}}, nil
+	}
+	b, err := s.brokerage(ctx)
+	if err != nil {
+		return Assessment{}, err
+	}
+	b.total = b.total.Add(deposit)
+	return s.assess(history[0].Principles, b), nil
+}
+
 func (s *Principles) History(ctx context.Context) ([]domain.PrinciplesRevision, error) {
 	return s.store.PrinciplesHistory(ctx)
 }
@@ -368,10 +386,10 @@ func (s *Principles) check(p domain.Principles) error {
 	}
 	hundred := decimal.NewFromInt(100)
 	if p.CrashPct.LessThan(decimal.NewFromInt(10)) || p.CrashPct.GreaterThan(hundred) {
-		return invalid("가정 급락률은 10% 이상 100% 이하여야 합니다")
+		return invalid("가정 급락률은 10%% 이상 100%% 이하여야 합니다")
 	}
 	if p.SatelliteMaxPct.IsNegative() || p.SatelliteMaxPct.GreaterThan(hundred) {
-		return invalid("적극적 투자 최대 비중은 0% 이상 100% 이하여야 합니다")
+		return invalid("적극적 투자 최대 비중은 0%% 이상 100%% 이하여야 합니다")
 	}
 	today := s.now().In(korea).Format(time.DateOnly)
 	seen := map[domain.OutsideKind]bool{}

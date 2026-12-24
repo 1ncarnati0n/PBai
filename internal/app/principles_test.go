@@ -218,7 +218,7 @@ func TestPrinciplesRefusesBadInput(t *testing.T) {
 	} {
 		p := answered()
 		change(&p)
-		if _, err := s.Save(ctx, 0, p, true); !errors.Is(err, ErrInvalid) {
+		if _, err := s.Save(ctx, 0, p, true); !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "%!") {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}

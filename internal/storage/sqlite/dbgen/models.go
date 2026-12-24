@@ -113,6 +113,13 @@ type SnapshotItem struct {
 	Detail     string
 }
 
+type Target struct {
+	AccountID string
+	Version   int64
+	SavedAt   string
+	Body      string
+}
+
 type Underlying struct {
 	Market     string
 	Code       string

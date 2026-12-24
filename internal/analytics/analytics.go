@@ -1,7 +1,7 @@
 // Package analytics turns raw snapshots into two-track analytics, exposures,
 // groups by underlying, concentration checks and changes between snapshots.
-// The two-track part started from legacy-rust pbai-core/src/analytics.rs; IPS
-// targets, drift and contribution guidance do not exist yet.
+// The two-track part started from legacy-rust pbai-core/src/analytics.rs; targets,
+// drift and the split of a contribution follow docs/roadmap.md instead.
 package analytics
 
 import (

@@ -95,12 +95,13 @@ func run(log *slog.Logger) error {
 		go daily.Run(ctx)
 	}
 
+	principles := app.NewPrinciples(store, portfolio)
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: httpapi.NewHandler(httpapi.Deps{
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
-			Charts: app.NewCharts(provider, store, cfg.Source), Lines: app.NewLines(store), Securities: securities, Principles: app.NewPrinciples(store, portfolio),
+			Charts: app.NewCharts(provider, store, cfg.Source), Lines: app.NewLines(store), Securities: securities, Principles: principles, Targets: app.NewTargets(store, portfolio, principles),
 			Ledger: app.NewLedger(provider, portfolio, securities), Profiles: app.NewProfiles(store), DailyCapture: dailyStatus,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,

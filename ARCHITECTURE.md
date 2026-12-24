@@ -238,6 +238,8 @@ PBai_front/                  SvelteKit SPA (pnpm)
 
 ## 7. 단계
 
+뼈대를 만들 때의 표다. **앞으로 할 일의 순서는 [docs/roadmap.md](docs/roadmap.md)를 따른다.**
+
 | 단계 | 내용 | 끝났다는 증거 |
 |---|---|---|
 | 0. 뼈대 (이번) | Rust 삭제, 저장소 분리, 계약 파이프라인, 레이아웃 저장 · 복원 | 백엔드 `make verify`, 프론트 `pnpm verify` 통과, 두 프로세스를 따로 띄워 복원 확인 |
