@@ -53,6 +53,12 @@ type Meta struct {
 	Source string
 }
 
+type Principle struct {
+	Version int64
+	SavedAt string
+	Body    string
+}
+
 type Snapshot struct {
 	ID         string
 	AccountID  string

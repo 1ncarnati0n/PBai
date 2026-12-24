@@ -14,6 +14,9 @@ import (
 // ErrNotFound: the requested record is not stored.
 var ErrNotFound = errors.New("저장된 자료를 찾을 수 없습니다")
 
+// ErrConflict: the record changed since the caller read it.
+var ErrConflict = errors.New("다른 곳에서 먼저 저장했습니다. 다시 읽은 뒤 고치세요")
+
 type Currency string
 
 const (

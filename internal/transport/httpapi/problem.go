@@ -25,6 +25,10 @@ func problem(ctx context.Context, err error) error {
 		return huma.Error404NotFound(app.ErrUnknownSymbol.Error())
 	case errors.Is(err, app.ErrInvalid), errors.Is(err, workspace.ErrInvalid):
 		return huma.Error422UnprocessableEntity(err.Error())
+	case errors.Is(err, app.ErrConflict):
+		return huma.Error409Conflict(err.Error())
+	case errors.Is(err, app.ErrNeedsConfirmation):
+		return huma.NewError(http.StatusPreconditionRequired, err.Error())
 	case errors.Is(err, app.ErrUnavailable):
 		return huma.Error503ServiceUnavailable(err.Error())
 	}
