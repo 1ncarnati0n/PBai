@@ -91,10 +91,11 @@ type Underlying struct {
 }
 
 type Watchlist struct {
-	Market  string
-	Code    string
-	Name    string
-	AddedAt string
+	Market   string
+	Code     string
+	Name     string
+	AddedAt  string
+	Position int64
 }
 
 type Workspace struct {

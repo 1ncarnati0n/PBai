@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/domain"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
 )
 
@@ -21,6 +22,8 @@ func problem(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, app.ErrNotFound), errors.Is(err, workspace.ErrNotFound):
 		return huma.Error404NotFound(err.Error())
+	case errors.Is(err, domain.ErrStaleOrder):
+		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, app.ErrUnknownSymbol):
 		return huma.Error404NotFound(app.ErrUnknownSymbol.Error())
 	case errors.Is(err, app.ErrInvalid), errors.Is(err, workspace.ErrInvalid):

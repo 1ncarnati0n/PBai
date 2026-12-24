@@ -21,7 +21,36 @@ func (s *Store) RemoveWatch(ctx context.Context, m domain.Market, code string) e
 	return err
 }
 
-// Watchlist is in the order the items were added.
+// ReorderWatch puts the list in the given order, which must name every item once.
+func (s *Store) ReorderWatch(ctx context.Context, order []domain.WatchKey) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	q := s.q.WithTx(tx)
+	rows, err := q.ListWatch(ctx)
+	if err != nil {
+		return err
+	}
+	seen := map[domain.WatchKey]bool{}
+	for i, k := range order {
+		n, err := q.SetWatchPosition(ctx, dbgen.SetWatchPositionParams{Position: int64(i + 1), Market: string(k.Market), Code: k.Code})
+		if err != nil {
+			return err
+		}
+		if n == 0 || seen[k] {
+			return domain.ErrStaleOrder
+		}
+		seen[k] = true
+	}
+	if len(seen) != len(rows) {
+		return domain.ErrStaleOrder
+	}
+	return tx.Commit()
+}
+
+// Watchlist is in the user's order; a new item goes last.
 func (s *Store) Watchlist(ctx context.Context) ([]domain.WatchItem, error) {
 	rows, err := s.q.ListWatch(ctx)
 	if err != nil {
