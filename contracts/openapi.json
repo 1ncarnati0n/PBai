@@ -38,6 +38,37 @@
         ],
         "type": "object"
       },
+      "AddLineInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "barSetId": {
+            "description": "The bars it was drawn on",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "horizontal",
+              "trend"
+            ],
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/LinePointBody"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "barSetId",
+          "kind",
+          "points"
+        ],
+        "type": "object"
+      },
       "Assessment": {
         "additionalProperties": false,
         "properties": {
@@ -480,6 +511,34 @@
           "change",
           "changeRatePct",
           "finished"
+        ],
+        "type": "object"
+      },
+      "ChartLineBody": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "horizontal",
+              "trend"
+            ],
+            "type": "string"
+          },
+          "points": {
+            "description": "One for a horizontal line, two for a trend line, earlier first. Prices follow later splits",
+            "items": {
+              "$ref": "#/components/schemas/LinePointBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "points"
         ],
         "type": "object"
       },
@@ -1873,6 +1932,40 @@
         ],
         "type": "object"
       },
+      "LinePointBody": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "description": "A trading date on the chart; a horizontal line keeps where it was drawn",
+            "format": "date",
+            "type": "string"
+          },
+          "price": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "price"
+        ],
+        "type": "object"
+      },
+      "LinesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "lines": {
+            "description": "In the order they were drawn",
+            "items": {
+              "$ref": "#/components/schemas/ChartLineBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "lines"
+        ],
+        "type": "object"
+      },
       "MarketExposure": {
         "additionalProperties": false,
         "properties": {
@@ -1913,6 +2006,37 @@
           "netPct",
           "leveraged",
           "unknown"
+        ],
+        "type": "object"
+      },
+      "MoveLineInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "barSetId": {
+            "description": "The bars it was drawn on",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "horizontal",
+              "trend"
+            ],
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/LinePointBody"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "barSetId",
+          "kind",
+          "points"
         ],
         "type": "object"
       },
@@ -3651,6 +3775,268 @@
           }
         },
         "summary": "Chart from the newest stored bar set; 404 until one is captured",
+        "tags": [
+          "chart"
+        ]
+      }
+    },
+    "/api/v1/charts/{market}/{code}/lines": {
+      "get": {
+        "operationId": "listChartLines",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "enum": [
+                "KR",
+                "US"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Security code; upper-cased",
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "description": "Security code; upper-cased",
+              "pattern": "^[A-Za-z0-9.-]{1,16}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "The lines the user drew on a security's chart, on the price scale of its newest bars",
+        "tags": [
+          "chart"
+        ]
+      },
+      "post": {
+        "operationId": "addChartLine",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "enum": [
+                "KR",
+                "US"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Security code; upper-cased",
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "description": "Security code; upper-cased",
+              "pattern": "^[A-Za-z0-9.-]{1,16}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddLineInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinesOutputBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Draw a line; it goes last in the list",
+        "tags": [
+          "chart"
+        ]
+      }
+    },
+    "/api/v1/charts/{market}/{code}/lines/{id}": {
+      "delete": {
+        "operationId": "deleteChartLine",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "enum": [
+                "KR",
+                "US"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Security code; upper-cased",
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "description": "Security code; upper-cased",
+              "pattern": "^[A-Za-z0-9.-]{1,16}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Line id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Line id",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a line",
+        "tags": [
+          "chart"
+        ]
+      },
+      "put": {
+        "operationId": "moveChartLine",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "enum": [
+                "KR",
+                "US"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Security code; upper-cased",
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "description": "Security code; upper-cased",
+              "pattern": "^[A-Za-z0-9.-]{1,16}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Line id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Line id",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveLineInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Move a line; its kind stays",
         "tags": [
           "chart"
         ]

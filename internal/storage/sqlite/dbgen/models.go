@@ -34,6 +34,20 @@ type BarSet struct {
 	CapturedAt string
 }
 
+type ChartLine struct {
+	ID        string
+	Market    string
+	Code      string
+	Kind      string
+	Date1     string
+	Price1    string
+	Date2     sql.NullString
+	Price2    sql.NullString
+	RefDate   string
+	RefClose  string
+	CreatedAt string
+}
+
 type Classification struct {
 	Market     string
 	Code       string

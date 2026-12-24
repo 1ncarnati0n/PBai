@@ -100,7 +100,7 @@ func run(log *slog.Logger) error {
 		Handler: httpapi.NewHandler(httpapi.Deps{
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
-			Charts: app.NewCharts(provider, store, cfg.Source), Securities: securities, Principles: app.NewPrinciples(store, portfolio),
+			Charts: app.NewCharts(provider, store, cfg.Source), Lines: app.NewLines(store), Securities: securities, Principles: app.NewPrinciples(store, portfolio),
 			Ledger: app.NewLedger(provider, portfolio, securities), Profiles: app.NewProfiles(store), DailyCapture: dailyStatus,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,

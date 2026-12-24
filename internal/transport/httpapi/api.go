@@ -28,6 +28,7 @@ type Deps struct {
 	Workspaces    *workspace.Service
 	Portfolio     *app.Portfolio
 	Charts        *app.Charts
+	Lines         *app.Lines
 	Securities    *app.Securities
 	Principles    *app.Principles
 	Ledger        *app.Ledger
@@ -55,6 +56,7 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 	register(api, d)
 	registerPortfolio(api, d)
 	registerCharts(api, d)
+	registerLines(api, d)
 	registerSecurities(api, d)
 	registerPrinciples(api, d)
 	registerProfile(api, d)
