@@ -85,6 +85,9 @@ func TestUnfinishedBarStaysOutOfIndicators(t *testing.T) {
 	if sma.Window != 20 || len(sma.Values) != 21 || sma.Values[18] != nil || sma.Values[19] == nil || sma.Values[19].String() != "100" || sma.Values[20] != nil {
 		t.Errorf("SMA = %+v", sma)
 	}
+	if f, l := v.Bars[0], v.Bars[20]; f.Change != nil || f.ChangeRatePct != nil || l.Change.String() != "800" || l.ChangeRatePct.String() != "800" {
+		t.Errorf("changes = %v %v, %v %v", f.Change, f.ChangeRatePct, l.Change, l.ChangeRatePct)
+	}
 	if !v.Bars[19].Finished || v.Bars[20].Finished {
 		t.Error("only the last bar is unfinished")
 	}

@@ -66,14 +66,17 @@ type IndicatorLine struct {
 }
 
 type ChartBar struct {
-	Date     string          `json:"date" format:"date" doc:"Trading date in the market's own time zone; the first one of a week or month"`
-	Through  string          `json:"through" format:"date" doc:"Last trading date in the bar; the same as date for a daily bar"`
-	Open     decimal.Decimal `json:"open"`
-	High     decimal.Decimal `json:"high"`
-	Low      decimal.Decimal `json:"low"`
-	Close    decimal.Decimal `json:"close"`
-	Volume   decimal.Decimal `json:"volume" doc:"0 on a halted day"`
-	Finished bool            `json:"finished" doc:"False when the day, week or month was not over at asOf; indicators skip such a bar"`
+	Date    string          `json:"date" format:"date" doc:"Trading date in the market's own time zone; the first one of a week or month"`
+	Through string          `json:"through" format:"date" doc:"Last trading date in the bar; the same as date for a daily bar"`
+	Open    decimal.Decimal `json:"open"`
+	High    decimal.Decimal `json:"high"`
+	Low     decimal.Decimal `json:"low"`
+	Close   decimal.Decimal `json:"close"`
+	Volume  decimal.Decimal `json:"volume" doc:"0 on a halted day"`
+	// Against the bar before, which a price from an after-market session can end.
+	Change        *decimal.Decimal `json:"change" nullable:"true" doc:"close less the close of the bar before; null for the first bar"`
+	ChangeRatePct *decimal.Decimal `json:"changeRatePct" nullable:"true" doc:"change over the close of the bar before, in percent"`
+	Finished      bool             `json:"finished" doc:"False when the day, week or month was not over at asOf; indicators skip such a bar"`
 }
 
 type SMALine struct {
@@ -204,6 +207,12 @@ func (c *Charts) view(s domain.BarSet, interval domain.Interval, requests []indi
 	series := indicator.Series{High: make([]float64, finished), Low: make([]float64, finished), Close: make([]float64, finished), Volume: make([]float64, finished)}
 	for i, b := range bars {
 		v.Bars[i] = ChartBar{Date: b.Date, Through: b.Through, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume, Finished: i < finished}
+		if i > 0 {
+			prev := bars[i-1].Close
+			change := b.Close.Sub(prev)
+			rate := change.Mul(decimal.NewFromInt(100)).DivRound(prev, 4)
+			v.Bars[i].Change, v.Bars[i].ChangeRatePct = &change, &rate
+		}
 		if i < finished {
 			closes[i] = b.Close
 			series.High[i], series.Low[i] = b.High.InexactFloat64(), b.Low.InexactFloat64()

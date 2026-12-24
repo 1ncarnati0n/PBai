@@ -399,6 +399,20 @@
       "ChartBar": {
         "additionalProperties": false,
         "properties": {
+          "change": {
+            "description": "close less the close of the bar before; null for the first bar",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changeRatePct": {
+            "description": "change over the close of the bar before, in percent",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "close": {
             "type": "string"
           },
@@ -438,6 +452,8 @@
           "low",
           "close",
           "volume",
+          "change",
+          "changeRatePct",
           "finished"
         ],
         "type": "object"
