@@ -66,19 +66,21 @@ type Snapshot struct {
 }
 
 type SnapshotHolding struct {
-	SnapshotID string
-	Position   int64
-	Market     string
-	Code       string
-	Name       string
-	Currency   string
-	Quantity   string
-	AvgPrice   string
-	LastPrice  string
-	Evaluation string
-	Purchase   string
-	ProfitLoss string
-	Leverage   sql.NullString
+	SnapshotID          string
+	Position            int64
+	Market              string
+	Code                string
+	Name                string
+	Currency            string
+	Quantity            string
+	AvgPrice            string
+	LastPrice           string
+	Evaluation          string
+	Purchase            string
+	ProfitLoss          string
+	Leverage            sql.NullString
+	DailyProfitLoss     sql.NullString
+	ProfitLossAfterCost sql.NullString
 }
 
 type SnapshotItem struct {

@@ -114,24 +114,27 @@ func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) er
 const insertHolding = `-- name: InsertHolding :exec
 INSERT INTO snapshot_holdings (
     snapshot_id, position, market, code, name, currency,
-    quantity, avg_price, last_price, evaluation, purchase, profit_loss, leverage
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    quantity, avg_price, last_price, evaluation, purchase, profit_loss, leverage,
+    daily_profit_loss, profit_loss_after_cost
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertHoldingParams struct {
-	SnapshotID string
-	Position   int64
-	Market     string
-	Code       string
-	Name       string
-	Currency   string
-	Quantity   string
-	AvgPrice   string
-	LastPrice  string
-	Evaluation string
-	Purchase   string
-	ProfitLoss string
-	Leverage   sql.NullString
+	SnapshotID          string
+	Position            int64
+	Market              string
+	Code                string
+	Name                string
+	Currency            string
+	Quantity            string
+	AvgPrice            string
+	LastPrice           string
+	Evaluation          string
+	Purchase            string
+	ProfitLoss          string
+	Leverage            sql.NullString
+	DailyProfitLoss     sql.NullString
+	ProfitLossAfterCost sql.NullString
 }
 
 func (q *Queries) InsertHolding(ctx context.Context, arg InsertHoldingParams) error {
@@ -149,6 +152,8 @@ func (q *Queries) InsertHolding(ctx context.Context, arg InsertHoldingParams) er
 		arg.Purchase,
 		arg.ProfitLoss,
 		arg.Leverage,
+		arg.DailyProfitLoss,
+		arg.ProfitLossAfterCost,
 	)
 	return err
 }
@@ -268,7 +273,7 @@ func (q *Queries) ListClassifications(ctx context.Context) ([]Classification, er
 }
 
 const listHoldings = `-- name: ListHoldings :many
-SELECT snapshot_id, position, market, code, name, currency, quantity, avg_price, last_price, evaluation, purchase, profit_loss, leverage FROM snapshot_holdings WHERE snapshot_id = ? ORDER BY position
+SELECT snapshot_id, position, market, code, name, currency, quantity, avg_price, last_price, evaluation, purchase, profit_loss, leverage, daily_profit_loss, profit_loss_after_cost FROM snapshot_holdings WHERE snapshot_id = ? ORDER BY position
 `
 
 func (q *Queries) ListHoldings(ctx context.Context, snapshotID string) ([]SnapshotHolding, error) {
@@ -294,6 +299,8 @@ func (q *Queries) ListHoldings(ctx context.Context, snapshotID string) ([]Snapsh
 			&i.Purchase,
 			&i.ProfitLoss,
 			&i.Leverage,
+			&i.DailyProfitLoss,
+			&i.ProfitLossAfterCost,
 		); err != nil {
 			return nil, err
 		}

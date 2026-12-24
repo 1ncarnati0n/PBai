@@ -89,6 +89,7 @@ func (s *Store) AddSnapshot(ctx context.Context, snap domain.Snapshot) error {
 			SnapshotID: snap.ID, Position: int64(i), Market: string(h.Market), Code: h.Code, Name: h.Name, Currency: string(h.Currency),
 			Quantity: h.Quantity.String(), AvgPrice: h.AvgPrice.String(), LastPrice: h.LastPrice.String(),
 			Evaluation: h.Evaluation.String(), Purchase: h.Purchase.String(), ProfitLoss: h.ProfitLoss.String(), Leverage: optional(h.Leverage),
+			DailyProfitLoss: optional(h.DailyProfitLoss), ProfitLossAfterCost: optional(h.ProfitLossAfterCost),
 		}); err != nil {
 			return fmt.Errorf("holding %s: %w", h.Code, err)
 		}
@@ -122,6 +123,7 @@ func (s *Store) Snapshot(ctx context.Context, id string) (domain.Snapshot, error
 			Market: domain.Market(h.Market), Code: h.Code, Name: h.Name, Currency: domain.Currency(h.Currency),
 			Quantity: p.parse(h.Quantity), AvgPrice: p.parse(h.AvgPrice), LastPrice: p.parse(h.LastPrice),
 			Evaluation: p.parse(h.Evaluation), Purchase: p.parse(h.Purchase), ProfitLoss: p.parse(h.ProfitLoss), Leverage: p.optional(h.Leverage),
+			DailyProfitLoss: p.optional(h.DailyProfitLoss), ProfitLossAfterCost: p.optional(h.ProfitLossAfterCost),
 		})
 	}
 	items, err := s.q.ListItems(ctx, id)

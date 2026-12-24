@@ -205,3 +205,15 @@ func (s *Securities) fetch(ctx context.Context) ([]entry, error) {
 	s.listed, s.next = listed, s.now().Add(directoryAge)
 	return listed, nil
 }
+
+// listedName is the security's name when the listing is already here; it never
+// waits for the download.
+func (s *Securities) listedName(k classify.Key) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.listed, func(e entry) bool { return e.Market == k.Market && e.Code == k.Code })
+	if i < 0 {
+		return ""
+	}
+	return s.listed[i].Name
+}

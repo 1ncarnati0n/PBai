@@ -551,6 +551,31 @@
         ],
         "type": "object"
       },
+      "Commission": {
+        "additionalProperties": false,
+        "properties": {
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          },
+          "ratePct": {
+            "type": "string"
+          },
+          "until": {
+            "description": "Last day it applies; empty when open-ended",
+            "type": "string"
+          }
+        },
+        "required": [
+          "market",
+          "ratePct",
+          "until"
+        ],
+        "type": "object"
+      },
       "Concentration": {
         "additionalProperties": false,
         "properties": {
@@ -792,6 +817,38 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "Gain": {
+        "additionalProperties": false,
+        "properties": {
+          "asOf": {
+            "description": "The snapshot whose total was used",
+            "format": "date-time",
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "gainKrw": {
+            "description": "Null when withheld",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totalKrw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "decision",
+          "totalKrw",
+          "gainKrw"
+        ],
         "type": "object"
       },
       "Gates": {
@@ -1072,6 +1129,18 @@
             ],
             "type": "string"
           },
+          "dailyProfitLossKrw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dailyProfitLossRatePct": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "evaluationKrw": {
             "type": "string"
           },
@@ -1153,6 +1222,8 @@
           "profitLossNative",
           "profitLossKrw",
           "profitLossRatePct",
+          "dailyProfitLossKrw",
+          "dailyProfitLossRatePct",
           "portfolioWeightPct",
           "trackWeightPct",
           "leverage",
@@ -1160,6 +1231,236 @@
           "track",
           "assetClass",
           "fxExposure"
+        ],
+        "type": "object"
+      },
+      "LedgerEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "description": "Reverses a row that is no longer listed",
+            "type": "boolean"
+          },
+          "code": {
+            "description": "Empty for cash and bonds",
+            "type": "string"
+          },
+          "commission": {
+            "type": "string"
+          },
+          "currency": {
+            "enum": [
+              "KRW",
+              "USD"
+            ],
+            "type": "string"
+          },
+          "date": {
+            "description": "Settlement day in Korea; expected when not settled",
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "The code or ISIN when the name is not known",
+            "type": "string"
+          },
+          "net": {
+            "description": "After commission and tax, without a sign; null for securities moved in or out",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "tax": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "buy",
+              "sell",
+              "security_in",
+              "security_out",
+              "deposit",
+              "withdrawal",
+              "exchange_in",
+              "exchange_out",
+              "dividend",
+              "interest",
+              "fee",
+              "other"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "date",
+          "settled",
+          "cancelled",
+          "market",
+          "currency",
+          "code",
+          "name",
+          "quantity",
+          "price",
+          "net",
+          "commission",
+          "tax"
+        ],
+        "type": "object"
+      },
+      "LedgerSum": {
+        "additionalProperties": false,
+        "properties": {
+          "costsKrw": {
+            "description": "Commissions, fees and taxes, dividend tax included",
+            "type": "string"
+          },
+          "dividendsKrw": {
+            "description": "After tax",
+            "type": "string"
+          },
+          "interestKrw": {
+            "description": "After tax",
+            "type": "string"
+          },
+          "netPaidInKrw": {
+            "type": "string"
+          },
+          "paidInKrw": {
+            "description": "Deposits from outside; bond redemptions are not counted",
+            "type": "string"
+          },
+          "withdrawnKrw": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "paidInKrw",
+          "withdrawnKrw",
+          "netPaidInKrw",
+          "dividendsKrw",
+          "interestKrw",
+          "costsKrw"
+        ],
+        "type": "object"
+      },
+      "LedgerView": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "description": "Not yet settled first, then newest first",
+            "items": {
+              "$ref": "#/components/schemas/LedgerEntry"
+            },
+            "type": "array"
+          },
+          "fees": {
+            "description": "The account's own trading fees; empty when they could not be read",
+            "items": {
+              "$ref": "#/components/schemas/Commission"
+            },
+            "type": "array"
+          },
+          "gain": {
+            "$ref": "#/components/schemas/Gain"
+          },
+          "notices": {
+            "description": "What the sums leave out",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "readAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/LedgerSum"
+          },
+          "truncated": {
+            "description": "The record is too long to read whole; the oldest rows are missing from every sum",
+            "type": "boolean"
+          },
+          "years": {
+            "description": "Newest first, by settlement day",
+            "items": {
+              "$ref": "#/components/schemas/LedgerYear"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "readAt",
+          "truncated",
+          "total",
+          "years",
+          "gain",
+          "notices",
+          "fees",
+          "entries"
+        ],
+        "type": "object"
+      },
+      "LedgerYear": {
+        "additionalProperties": false,
+        "properties": {
+          "costsKrw": {
+            "description": "Commissions, fees and taxes, dividend tax included",
+            "type": "string"
+          },
+          "dividendsKrw": {
+            "description": "After tax",
+            "type": "string"
+          },
+          "interestKrw": {
+            "description": "After tax",
+            "type": "string"
+          },
+          "netPaidInKrw": {
+            "type": "string"
+          },
+          "paidInKrw": {
+            "description": "Deposits from outside; bond redemptions are not counted",
+            "type": "string"
+          },
+          "withdrawnKrw": {
+            "type": "string"
+          },
+          "year": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "year",
+          "paidInKrw",
+          "withdrawnKrw",
+          "netPaidInKrw",
+          "dividendsKrw",
+          "interestKrw",
+          "costsKrw"
         ],
         "type": "object"
       },
@@ -1318,6 +1619,19 @@
           "currencyExposure": {
             "$ref": "#/components/schemas/CurrencyExposure"
           },
+          "dailyProfitLossKrw": {
+            "description": "The latest trading day's profit, dollars at today's rate",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dailyProfitLossRatePct": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "fxUsdKrw": {
             "description": "Rate actually used; see quality.fxSource",
             "type": "string"
@@ -1344,6 +1658,13 @@
           },
           "marketExposure": {
             "$ref": "#/components/schemas/MarketExposure"
+          },
+          "profitLossAfterCostKrw": {
+            "description": "Profit left after the commission and tax of selling everything now",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "profitLossKrw": {
             "type": "string"
@@ -1418,6 +1739,9 @@
           "totalCashPct",
           "profitLossKrw",
           "profitLossRatePct",
+          "dailyProfitLossKrw",
+          "dailyProfitLossRatePct",
+          "profitLossAfterCostKrw",
           "trackA",
           "trackB",
           "geography",
@@ -2413,6 +2737,50 @@
           }
         },
         "summary": "Total assets and exposures over time, one point per Korean day",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/v1/accounts/{account}/ledger": {
+      "get": {
+        "operationId": "getAccountLedger",
+        "parameters": [
+          {
+            "description": "Account id from listAccounts",
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "description": "Account id from listAccounts",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Deposits, dividends, costs and trades since the account was opened, read from the provider and not stored",
         "tags": [
           "portfolio"
         ]

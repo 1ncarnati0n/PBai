@@ -40,6 +40,10 @@ type HistoryOutput struct {
 	Body app.HistoryView
 }
 
+type LedgerOutput struct {
+	Body app.LedgerView
+}
+
 type changeInput struct {
 	ID   string `path:"id" maxLength:"64" doc:"Snapshot id"`
 	From string `query:"from" maxLength:"64" doc:"Earlier snapshot id; empty picks the last complete one of an earlier Korean day"`
@@ -161,6 +165,17 @@ func registerPortfolio(api huma.API, d Deps) {
 			return nil, problem(ctx, err)
 		}
 		return &HistoryOutput{Body: v}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "getAccountLedger", Method: http.MethodGet, Path: "/api/v1/accounts/{account}/ledger",
+		Summary: "Deposits, dividends, costs and trades since the account was opened, read from the provider and not stored", Tags: []string{"portfolio"},
+	}, func(ctx context.Context, in *accountInput) (*LedgerOutput, error) {
+		v, err := d.Ledger.Read(ctx, in.Account)
+		if err != nil {
+			return nil, problem(ctx, err)
+		}
+		return &LedgerOutput{Body: v}, nil
 	})
 
 	huma.Register(api, huma.Operation{

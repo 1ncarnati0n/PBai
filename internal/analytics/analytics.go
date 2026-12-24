@@ -33,12 +33,16 @@ type Analytics struct {
 	TotalCashPct       *decimal.Decimal   `json:"totalCashPct" nullable:"true"`
 	ProfitLossKRW      decimal.Decimal    `json:"profitLossKrw"`
 	ProfitLossRatePct  decimal.Decimal    `json:"profitLossRatePct"`
-	TrackA             TrackMetric        `json:"trackA"`
-	TrackB             TrackMetric        `json:"trackB"`
-	Geography          Geography          `json:"geography"`
-	CurrencyExposure   CurrencyExposure   `json:"currencyExposure"`
-	MarketExposure     MarketExposure     `json:"marketExposure"`
-	Holdings           []HoldingMetric    `json:"holdings" doc:"Largest KRW value first"`
+	// Null when any holding lacks the figure: a partial sum would read as the whole.
+	DailyProfitLossKRW     *decimal.Decimal `json:"dailyProfitLossKrw" nullable:"true" doc:"The latest trading day's profit, dollars at today's rate"`
+	DailyProfitLossRatePct *decimal.Decimal `json:"dailyProfitLossRatePct" nullable:"true"`
+	ProfitLossAfterCostKRW *decimal.Decimal `json:"profitLossAfterCostKrw" nullable:"true" doc:"Profit left after the commission and tax of selling everything now"`
+	TrackA                 TrackMetric      `json:"trackA"`
+	TrackB                 TrackMetric      `json:"trackB"`
+	Geography              Geography        `json:"geography"`
+	CurrencyExposure       CurrencyExposure `json:"currencyExposure"`
+	MarketExposure         MarketExposure   `json:"marketExposure"`
+	Holdings               []HoldingMetric  `json:"holdings" doc:"Largest KRW value first"`
 }
 
 type TrackMetric struct {
@@ -115,18 +119,20 @@ type HoldingMetric struct {
 	Name     string          `json:"name"`
 	Currency domain.Currency `json:"currency" enum:"KRW,USD"`
 	domain.Classification
-	Quantity           decimal.Decimal  `json:"quantity"`
-	AvgPrice           decimal.Decimal  `json:"avgPrice"`
-	LastPrice          decimal.Decimal  `json:"lastPrice"`
-	EvaluationNative   decimal.Decimal  `json:"evaluationNative"`
-	EvaluationKRW      decimal.Decimal  `json:"evaluationKrw"`
-	ProfitLossNative   decimal.Decimal  `json:"profitLossNative"`
-	ProfitLossKRW      decimal.Decimal  `json:"profitLossKrw"`
-	ProfitLossRatePct  decimal.Decimal  `json:"profitLossRatePct"`
-	PortfolioWeightPct decimal.Decimal  `json:"portfolioWeightPct"`
-	TrackWeightPct     decimal.Decimal  `json:"trackWeightPct"`
-	Leverage           *decimal.Decimal `json:"leverage" nullable:"true" doc:"Times its underlying it moves in a day; negative for inverse; null when unknown"`
-	ExposurePct        *decimal.Decimal `json:"exposurePct" nullable:"true" doc:"leverage x value as a share of total assets"`
+	Quantity               decimal.Decimal  `json:"quantity"`
+	AvgPrice               decimal.Decimal  `json:"avgPrice"`
+	LastPrice              decimal.Decimal  `json:"lastPrice"`
+	EvaluationNative       decimal.Decimal  `json:"evaluationNative"`
+	EvaluationKRW          decimal.Decimal  `json:"evaluationKrw"`
+	ProfitLossNative       decimal.Decimal  `json:"profitLossNative"`
+	ProfitLossKRW          decimal.Decimal  `json:"profitLossKrw"`
+	ProfitLossRatePct      decimal.Decimal  `json:"profitLossRatePct"`
+	DailyProfitLossKRW     *decimal.Decimal `json:"dailyProfitLossKrw" nullable:"true"`
+	DailyProfitLossRatePct *decimal.Decimal `json:"dailyProfitLossRatePct" nullable:"true"`
+	PortfolioWeightPct     decimal.Decimal  `json:"portfolioWeightPct"`
+	TrackWeightPct         decimal.Decimal  `json:"trackWeightPct"`
+	Leverage               *decimal.Decimal `json:"leverage" nullable:"true" doc:"Times its underlying it moves in a day; negative for inverse; null when unknown"`
+	ExposurePct            *decimal.Decimal `json:"exposurePct" nullable:"true" doc:"leverage x value as a share of total assets"`
 }
 
 // Compute classifies each holding at read time and builds the analytics.
@@ -225,6 +231,22 @@ func Compute(s domain.Snapshot, o classify.Overrides) Analytics {
 		MarketExposure:   marketExposure(s, fx, total),
 		Holdings:         make([]HoldingMetric, len(s.Holdings)),
 	}
+	sumKRW := func(of func(domain.Holding) *decimal.Decimal) *decimal.Decimal {
+		sum := decimal.Zero
+		for _, h := range s.Holdings {
+			v := of(h)
+			if v == nil {
+				return nil
+			}
+			sum = sum.Add(toKRW(*v, h.Currency, fx))
+		}
+		return ptr(round2(sum))
+	}
+	a.ProfitLossAfterCostKRW = sumKRW(func(h domain.Holding) *decimal.Decimal { return h.ProfitLossAfterCost })
+	a.DailyProfitLossKRW = sumKRW(func(h domain.Holding) *decimal.Decimal { return h.DailyProfitLoss })
+	a.DailyProfitLossRatePct = mapOpt(a.DailyProfitLossKRW, func(v decimal.Decimal) decimal.Decimal {
+		return pct(v, aInv.Add(bInvUSD.Mul(fx)).Sub(v))
+	})
 	for i, h := range s.Holdings {
 		evalKRW := round2(toKRW(h.Evaluation, h.Currency, fx))
 		trackTotal := aTotal
@@ -236,8 +258,10 @@ func Compute(s domain.Snapshot, o classify.Overrides) Analytics {
 			Quantity: h.Quantity, AvgPrice: round2(h.AvgPrice), LastPrice: round2(h.LastPrice),
 			EvaluationNative: round2(h.Evaluation), EvaluationKRW: evalKRW,
 			ProfitLossNative: round2(h.ProfitLoss), ProfitLossKRW: round2(toKRW(h.ProfitLoss, h.Currency, fx)),
-			ProfitLossRatePct:  pct(h.ProfitLoss, h.Purchase),
-			PortfolioWeightPct: pct(evalKRW, total), TrackWeightPct: pct(evalKRW, trackTotal),
+			ProfitLossRatePct:      pct(h.ProfitLoss, h.Purchase),
+			DailyProfitLossKRW:     mapOpt(h.DailyProfitLoss, func(v decimal.Decimal) decimal.Decimal { return round2(toKRW(v, h.Currency, fx)) }),
+			DailyProfitLossRatePct: mapOpt(h.DailyProfitLoss, func(v decimal.Decimal) decimal.Decimal { return pct(v, h.Evaluation.Sub(v)) }),
+			PortfolioWeightPct:     pct(evalKRW, total), TrackWeightPct: pct(evalKRW, trackTotal),
 			Leverage:    h.Leverage,
 			ExposurePct: mapOpt(h.Leverage, func(f decimal.Decimal) decimal.Decimal { return pct(toKRW(h.Evaluation, h.Currency, fx).Mul(f), total) }),
 		}

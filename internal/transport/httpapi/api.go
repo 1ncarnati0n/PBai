@@ -30,6 +30,7 @@ type Deps struct {
 	Charts        *app.Charts
 	Securities    *app.Securities
 	Principles    *app.Principles
+	Ledger        *app.Ledger
 	// DailyCapture reports the job's state; nil when the job is off.
 	DailyCapture func() app.DailyCaptureStatus
 }
