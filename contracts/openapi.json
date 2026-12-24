@@ -69,6 +69,31 @@
         ],
         "type": "object"
       },
+      "ArrangeInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "description": "Every group in the new order; one left out is gone. None when absent",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "items": {
+            "description": "Every item of the watchlist once, in the new order",
+            "items": {
+              "$ref": "#/components/schemas/WatchPlaceBody"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "Assessment": {
         "additionalProperties": false,
         "properties": {
@@ -2280,23 +2305,6 @@
         ],
         "type": "object"
       },
-      "OrderInputBody": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "description": "Every item of the watchlist once, in the new order",
-            "items": {
-              "$ref": "#/components/schemas/WatchKeyBody"
-            },
-            "maxItems": 1000,
-            "type": "array"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
       "OutsideAccount": {
         "additionalProperties": false,
         "properties": {
@@ -3035,6 +3043,37 @@
         ],
         "type": "object"
       },
+      "RecentView": {
+        "additionalProperties": false,
+        "properties": {
+          "closes": {
+            "description": "Finished trading days, oldest first",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "from": {
+            "description": "Date of the first close",
+            "type": "string"
+          },
+          "returnPct": {
+            "description": "Last close over the first, less one, in percent",
+            "type": "string"
+          },
+          "to": {
+            "description": "Date of the last close",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "closes",
+          "returnPct"
+        ],
+        "type": "object"
+      },
       "RestSplit": {
         "additionalProperties": false,
         "properties": {
@@ -3708,6 +3747,10 @@
           "code": {
             "type": "string"
           },
+          "group": {
+            "description": "Empty when in no group",
+            "type": "string"
+          },
           "market": {
             "enum": [
               "KR",
@@ -3723,15 +3766,20 @@
           "market",
           "code",
           "name",
-          "addedAt"
+          "addedAt",
+          "group"
         ],
         "type": "object"
       },
-      "WatchKeyBody": {
+      "WatchPlaceBody": {
         "additionalProperties": false,
         "properties": {
           "code": {
             "pattern": "^[A-Za-z0-9.-]{1,16}$",
+            "type": "string"
+          },
+          "group": {
+            "description": "One of groups; in none when empty",
             "type": "string"
           },
           "market": {
@@ -3751,6 +3799,13 @@
       "WatchlistOutputBody": {
         "additionalProperties": false,
         "properties": {
+          "groups": {
+            "description": "In the user's order, empty ones included",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "items": {
             "description": "In the user's order; a new item goes last",
             "items": {
@@ -3760,6 +3815,7 @@
           }
         },
         "required": [
+          "groups",
           "items"
         ],
         "type": "object"
@@ -4759,6 +4815,62 @@
           }
         },
         "summary": "Move a line; its kind stays",
+        "tags": [
+          "chart"
+        ]
+      }
+    },
+    "/api/v1/charts/{market}/{code}/recent": {
+      "post": {
+        "operationId": "readRecentCloses",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "enum": [
+                "KR",
+                "US"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Security code; upper-cased",
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "description": "Security code; upper-cased",
+              "pattern": "^[A-Za-z0-9.-]{1,16}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecentView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "About three months of finished daily closes, read from the provider at most once an hour and not stored",
         "tags": [
           "chart"
         ]
@@ -5779,12 +5891,12 @@
         ]
       },
       "put": {
-        "operationId": "reorderWatchlist",
+        "operationId": "arrangeWatchlist",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/OrderInputBody"
+                "$ref": "#/components/schemas/ArrangeInputBody"
               }
             }
           },
@@ -5812,7 +5924,7 @@
             "description": "Error"
           }
         },
-        "summary": "Put the watchlist in a new order; 409 when it does not name exactly the current items",
+        "summary": "Put the watchlist in a new order and grouping; 409 when it does not name exactly the current items",
         "tags": [
           "watchlist"
         ]

@@ -28,6 +28,10 @@ func (s *scripted) DailyBars(context.Context, domain.Market, string) (domain.Bar
 	return domain.BarSet{Provider: "mock", Adjusted: true, Bars: s.bars}, s.err
 }
 
+func (s *scripted) RecentBars(ctx context.Context, m domain.Market, code string) (domain.BarSet, error) {
+	return s.DailyBars(ctx, m, code)
+}
+
 // flat is n daily bars at price from 2026-01-01.
 func flat(n int, price int64) []domain.Bar {
 	p := decimal.NewFromInt(price)

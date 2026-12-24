@@ -57,6 +57,10 @@ type compareInput struct {
 	To         string   `query:"to" format:"date" doc:"Compare up to this date; the last shared one when empty"`
 }
 
+type RecentOutput struct {
+	Body app.RecentView
+}
+
 type CompareOutput struct {
 	Body app.CompareView
 }
@@ -101,6 +105,17 @@ func registerCharts(api huma.API, d Deps) {
 		out := &IndicatorsOutput{}
 		out.Body.Version, out.Body.Max, out.Body.Indicators = app.IndicatorVersion, app.MaxIndicators, app.Indicators()
 		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "readRecentCloses", Method: http.MethodPost, Path: "/api/v1/charts/{market}/{code}/recent",
+		Summary: "About three months of finished daily closes, read from the provider at most once an hour and not stored", Tags: []string{"chart"},
+	}, func(ctx context.Context, in *SymbolInput) (*RecentOutput, error) {
+		v, err := d.Charts.Recent(ctx, domain.Market(in.Market), in.Code)
+		if err != nil {
+			return nil, problem(ctx, err)
+		}
+		return &RecentOutput{Body: v}, nil
 	})
 
 	huma.Register(api, huma.Operation{

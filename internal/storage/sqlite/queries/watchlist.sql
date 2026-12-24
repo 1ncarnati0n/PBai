@@ -9,5 +9,14 @@ DELETE FROM watchlist WHERE market = ? AND code = ?;
 -- name: ListWatch :many
 SELECT * FROM watchlist ORDER BY position, added_at, market, code;
 
--- name: SetWatchPosition :execrows
-UPDATE watchlist SET position = ? WHERE market = ? AND code = ?;
+-- name: PlaceWatch :execrows
+UPDATE watchlist SET position = ?, group_name = ? WHERE market = ? AND code = ?;
+
+-- name: ListWatchGroups :many
+SELECT name FROM watch_groups ORDER BY position;
+
+-- name: ClearWatchGroups :exec
+DELETE FROM watch_groups;
+
+-- name: InsertWatchGroup :exec
+INSERT INTO watch_groups (name, position) VALUES (?, ?);
