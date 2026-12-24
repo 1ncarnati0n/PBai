@@ -51,6 +51,16 @@ type IndicatorsOutput struct {
 	}
 }
 
+type compareInput struct {
+	Securities []string `query:"security,explode" required:"true" minItems:"1" maxItems:"5" doc:"Repeat for each one: market and code, such as KR:005930"`
+	From       string   `query:"from" format:"date" doc:"Compare from this date on; the first shared one when empty"`
+	To         string   `query:"to" format:"date" doc:"Compare up to this date; the last shared one when empty"`
+}
+
+type CompareOutput struct {
+	Body app.CompareView
+}
+
 func registerCharts(api huma.API, d Deps) {
 	view := func(ctx context.Context, v app.ChartView, err error) (*ChartOutput, error) {
 		if err != nil {
@@ -93,8 +103,19 @@ func registerCharts(api huma.API, d Deps) {
 		return out, nil
 	})
 
+	huma.Register(api, huma.Operation{
+		OperationID: "compareSecurities", Method: http.MethodGet, Path: "/api/v1/compare",
+		Summary: "Returns, drawdowns and volatility of stored daily closes over the days all of them traded; one security measures a span of its own", Tags: []string{"chart"},
+	}, func(ctx context.Context, in *compareInput) (*CompareOutput, error) {
+		v, err := d.Charts.Compare(ctx, in.Securities, in.From, in.To)
+		if err != nil {
+			return nil, problem(ctx, err)
+		}
+		return &CompareOutput{Body: v}, nil
+	})
+
 	// Huma does not mark []*T items nullable, and warm-up values are null.
-	for _, name := range []string{"SMALine", "IndicatorLine"} {
+	for _, name := range []string{"SMALine", "IndicatorLine", "CompareItem"} {
 		api.OpenAPI().Components.Schemas.Map()[name].Properties["values"].Items.Nullable = true
 	}
 }

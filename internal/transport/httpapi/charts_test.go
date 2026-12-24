@@ -57,6 +57,42 @@ func TestChartRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCompareRoundTrip(t *testing.T) {
+	srv := newServer(t)
+	auth, url := "Bearer "+token, srv.URL+"/api/v1/compare?security=KR:379810&security=US:VOO"
+	var v struct {
+		From    string                  `json:"from"`
+		Missing []struct{ Code string } `json:"missing"`
+		Items   []struct {
+			Code      string    `json:"code"`
+			ReturnPct string    `json:"returnPct"`
+			FirstDate string    `json:"firstDate"`
+			Values    []*string `json:"values"`
+		} `json:"items"`
+	}
+	read := func() {
+		t.Helper()
+		res := do(t, "GET", url, auth, "")
+		if err := json.NewDecoder(res.Body).Decode(&v); err != nil || res.StatusCode != 200 {
+			t.Fatal(res.StatusCode, err)
+		}
+	}
+	if read(); len(v.Missing) != 2 {
+		t.Fatalf("missing = %v", v.Missing)
+	}
+	for _, s := range []string{"KR/379810", "US/VOO"} {
+		do(t, "POST", srv.URL+"/api/v1/charts/"+s+"/bar-sets", auth, "")
+	}
+	if read(); len(v.Items) != 2 || v.From != v.Items[0].FirstDate || v.Items[1].Code != "VOO" || v.Items[1].ReturnPct == "" || *v.Items[1].Values[0] != "0" {
+		t.Errorf("compare = %+v", v)
+	}
+	for _, bad := range []string{"", "?security=KR:379810&from=yesterday", "?security=JP:7203"} {
+		if res := do(t, "GET", srv.URL+"/api/v1/compare"+bad, auth, ""); res.StatusCode != 422 {
+			t.Errorf("%q: %d", bad, res.StatusCode)
+		}
+	}
+}
+
 func TestContractMarksWarmUpNullable(t *testing.T) {
 	b, err := json.Marshal(NewAPI(chi.NewRouter(), Deps{}).OpenAPI().Components.Schemas.Map()["SMALine"])
 	if err != nil || !strings.Contains(string(b), `"items":{"type":["string","null"]}`) {

@@ -623,6 +623,178 @@
         ],
         "type": "object"
       },
+      "CompareItem": {
+        "additionalProperties": false,
+        "properties": {
+          "adjusted": {
+            "type": "boolean"
+          },
+          "asOf": {
+            "description": "When the bars were downloaded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "barSetId": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "currency": {
+            "description": "Returns are in this currency; exchange rates are not applied",
+            "enum": [
+              "KRW",
+              "USD"
+            ],
+            "type": "string"
+          },
+          "days": {
+            "description": "Trading days after the first close",
+            "format": "int64",
+            "type": "integer"
+          },
+          "endClose": {
+            "type": "string"
+          },
+          "firstDate": {
+            "description": "First stored date",
+            "type": "string"
+          },
+          "lastDate": {
+            "description": "Last stored date with a finished bar",
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          },
+          "maxDrawdownPct": {
+            "description": "Largest fall from an earlier close within the period; 0 when it never fell",
+            "type": "string"
+          },
+          "peakDate": {
+            "description": "Where that fall began; empty when it never fell",
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "returnPct": {
+            "description": "Last close over the first, less one, in percent. Price only: dividends are not added",
+            "type": "string"
+          },
+          "startClose": {
+            "type": "string"
+          },
+          "troughDate": {
+            "description": "Where it ended; empty when it never fell",
+            "type": "string"
+          },
+          "values": {
+            "description": "Return since from in percent, one per date; null on a day it did not trade",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": "array"
+          },
+          "volatilityPct": {
+            "description": "Sample standard deviation of daily log returns, over 252 days a year, as the hv indicator; null under 20 returns",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "barSetId",
+          "currency",
+          "provider",
+          "adjusted",
+          "asOf",
+          "firstDate",
+          "lastDate",
+          "startClose",
+          "endClose",
+          "values",
+          "market",
+          "code",
+          "returnPct",
+          "maxDrawdownPct",
+          "peakDate",
+          "troughDate",
+          "volatilityPct",
+          "days"
+        ],
+        "type": "object"
+      },
+      "CompareView": {
+        "additionalProperties": false,
+        "properties": {
+          "dates": {
+            "description": "Every date from from to to on which any of them traded",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "from": {
+            "description": "First compared date; empty while missing is not",
+            "type": "string"
+          },
+          "items": {
+            "description": "In the requested order",
+            "items": {
+              "$ref": "#/components/schemas/CompareItem"
+            },
+            "type": "array"
+          },
+          "missing": {
+            "description": "Securities without a stored bar set. When any, nothing is compared: capture them and ask again",
+            "items": {
+              "$ref": "#/components/schemas/ComparedKey"
+            },
+            "type": "array"
+          },
+          "to": {
+            "description": "Last compared date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "dates",
+          "items",
+          "missing"
+        ],
+        "type": "object"
+      },
+      "ComparedKey": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "market",
+          "code"
+        ],
+        "type": "object"
+      },
       "Concentration": {
         "additionalProperties": false,
         "properties": {
@@ -3625,6 +3797,77 @@
         "summary": "Classify a security by hand; stored snapshots do not change",
         "tags": [
           "classification"
+        ]
+      }
+    },
+    "/api/v1/compare": {
+      "get": {
+        "operationId": "compareSecurities",
+        "parameters": [
+          {
+            "description": "Repeat for each one: market and code, such as KR:005930",
+            "explode": true,
+            "in": "query",
+            "name": "security",
+            "required": true,
+            "schema": {
+              "description": "Repeat for each one: market and code, such as KR:005930",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 5,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          {
+            "description": "Compare from this date on; the first shared one when empty",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "description": "Compare from this date on; the first shared one when empty",
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Compare up to this date; the last shared one when empty",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "description": "Compare up to this date; the last shared one when empty",
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompareView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Returns, drawdowns and volatility of stored daily closes over the days all of them traded; one security measures a span of its own",
+        "tags": [
+          "chart"
         ]
       }
     },

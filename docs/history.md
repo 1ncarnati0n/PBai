@@ -7,7 +7,7 @@
 | 저장소 | 내용 | 검증 |
 |---|---|---|
 | [PBai_backEnd](https://github.com/1ncarnati0n/PBai_backEnd) | Go API. 계좌 읽기(모의 · 토스), 분석, 일봉, 관심종목, 자동 기록 | `make verify` |
-| [PBai_front](https://github.com/1ncarnati0n/PBai_front) | Svelte SPA. 작업공간과 패널 4개(관심종목 · 차트 · 보유 · 분류) | `pnpm verify` |
+| [PBai_front](https://github.com/1ncarnati0n/PBai_front) | Svelte SPA. 작업공간과 패널 5개(관심종목 · 차트 · 비교 · 보유 · 분류) | `pnpm verify` |
 
 - **브랜치:** `main` ← `rev`(개발 종합) ← `feat/...`. 작업은 `rev`로 올리고, `main`에는 사용자가 요청할 때 올린다. 2026-12-23에 두 저장소의 `rev`를 `main`에 올렸다.
 - **동작하는 기능** (자세한 결정은 §6의 날짜별 항목):
@@ -236,6 +236,13 @@ cd ../PBai_front && pnpm install && pnpm exec playwright install chromium && pnp
 - 전일 종가는 종목 · 거래일마다 한 번만 받아 메모리에 둔다. 35종목 첫 조회 2.7초, 그다음 0.2초.
 - KIS 복수종목 시세(`FHKST11300006`, 30개씩)의 `inter2_sdpr`도 30개 모두 같은 기준가를 준다(서버 밖 스크립트로 확인). 토스만으로 되어 붙이지 않았다.
 - 손익 · 등락 색(`signClass`)을 캔들과 같게 했다: 상승 빨강, 하락 파랑. 부호를 함께 적는다. `ui-review.md`의 "색은 등락 방향을 뜻하지 않는다"는 아직 고치지 않았다.
+
+**2026-12-24 종목 비교 · 구간 재기:**
+- `GET /api/v1/compare?security=KR:005930&security=US:VOO&from=&to=`가 저장된 최신 일봉으로 최대 5종목을 견준다. 차트의 구간 재기도 같은 API를 한 종목으로 부른다. 산식은 `internal/analytics/performance.go` 한 곳이다.
+- 기간은 요청한 범위에서 **모든 종목이 거래한 첫날부터 마지막 날까지**다. 끝나지 않은 봉은 뺀다. 자료가 짧은 종목이 전체 기간을 정하므로 화면에 그 이름을 적는다.
+- 수익률은 종가의 가격 변화만이다. 배당은 더하지 않고, 통화가 다른 종목도 환산하지 않는다(과거 환율 자료가 없음). 최대 낙폭은 종가 기준이다. 변동성은 지표 `hv`와 같은 산식이고 수익률이 20개보다 적으면 `null`이다.
+- 받아 둔 일봉이 없는 종목은 `missing`으로 답하고 계산하지 않는다. 읽기는 공급자를 부르지 않으므로 프론트가 받은 뒤 다시 묻는다.
+- 아직 없는 것: 원화 환산 비교, 배당 포함 성과, 비교 결과 저장(당시 일봉 묶음 고정).
 
 **2026-12-24 차트 지표 · 봉 주기 · 관심종목 순서:**
 - API(필드와 경로를 더하기만 했다): `GET /indicators`(지표 27종의 이름 · 설명 · 값 범위 · 선 · 그릴 자리), 차트 읽기와 수집의 `interval=day|week|month`와 `indicator=bb:20:2`(되풀이, 16개까지), `PUT /watchlist`(순서). 옛 `sma` 필드는 `main`의 프론트가 쓰므로 남겨 두었다. 새 프론트가 `main`에 간 뒤 지운다.
