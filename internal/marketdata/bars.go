@@ -8,10 +8,15 @@ import (
 	"github.com/1ncarnati0n/PBai_backEnd/internal/domain"
 )
 
+// RecentCount is about three months of trading days, and an unfinished one.
+const RecentCount = 64
+
 // BarReader downloads adjusted daily bars. The provider fills Provider,
 // Adjusted and Bars; the app stamps the rest.
 type BarReader interface {
 	DailyBars(ctx context.Context, m domain.Market, code string) (domain.BarSet, error)
+	// RecentBars is the end of DailyBars in one call: at least RecentCount of them when there are.
+	RecentBars(ctx context.Context, m domain.Market, code string) (domain.BarSet, error)
 }
 
 // CheckBars rejects a series a chart or indicator could not trust: empty, not

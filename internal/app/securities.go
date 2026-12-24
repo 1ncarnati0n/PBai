@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -25,6 +26,8 @@ const (
 	directoryRetry   = 5 * time.Minute
 	directoryTimeout = time.Minute
 	searchLimit      = 20
+	maxWatchGroups   = 20
+	maxGroupName     = 30
 )
 
 // WatchStore keeps the watchlist. Removing an absent item is ErrNotFound.
@@ -32,8 +35,9 @@ type WatchStore interface {
 	AddWatch(ctx context.Context, w domain.WatchItem) error
 	RemoveWatch(ctx context.Context, m domain.Market, code string) error
 	Watchlist(ctx context.Context) ([]domain.WatchItem, error)
-	// ReorderWatch refuses with ErrStaleOrder unless order names every item once.
-	ReorderWatch(ctx context.Context, order []domain.WatchKey) error
+	WatchGroups(ctx context.Context) ([]string, error)
+	// ArrangeWatch refuses with ErrStaleOrder unless order names every item once.
+	ArrangeWatch(ctx context.Context, groups []string, order []domain.WatchPlace) error
 }
 
 type SecurityMatch struct {
@@ -158,13 +162,32 @@ func (s *Securities) Unwatch(ctx context.Context, m domain.Market, code string) 
 	return s.store.RemoveWatch(ctx, k.Market, k.Code)
 }
 
-// Reorder puts the watchlist in the given order.
-func (s *Securities) Reorder(ctx context.Context, order []domain.WatchKey) error {
-	for i, w := range order {
-		k := classify.KeyOf(w.Market, w.Code)
-		order[i] = domain.WatchKey{Market: k.Market, Code: k.Code}
+func (s *Securities) WatchGroups(ctx context.Context) ([]string, error) {
+	return s.store.WatchGroups(ctx)
+}
+
+// Arrange replaces the groups and puts every item in its place, all or
+// nothing. A new, renamed or deleted group is just another arrangement.
+func (s *Securities) Arrange(ctx context.Context, groups []string, order []domain.WatchPlace) error {
+	if len(groups) > maxWatchGroups {
+		return fmt.Errorf("%w: 묶음은 %d개까지입니다", ErrInvalid, maxWatchGroups)
 	}
-	return s.store.ReorderWatch(ctx, order)
+	for i, name := range groups {
+		if name == "" || name != strings.TrimSpace(name) || utf8.RuneCountInString(name) > maxGroupName {
+			return fmt.Errorf("%w: 묶음 이름은 앞뒤 공백 없이 1~%d자여야 합니다", ErrInvalid, maxGroupName)
+		}
+		if slices.Contains(groups[:i], name) {
+			return fmt.Errorf("%w: 묶음 이름 %q이(가) 두 번 들어 있습니다", ErrInvalid, name)
+		}
+	}
+	for i, w := range order {
+		if w.Group != "" && !slices.Contains(groups, w.Group) {
+			return fmt.Errorf("%w: 묶음 %q이(가) 목록에 없습니다", ErrInvalid, w.Group)
+		}
+		k := classify.KeyOf(w.Market, w.Code)
+		order[i].WatchKey = domain.WatchKey{Market: k.Market, Code: k.Code}
+	}
+	return s.store.ArrangeWatch(ctx, groups, order)
 }
 
 // entries returns the listing. The first caller waits for the download; later

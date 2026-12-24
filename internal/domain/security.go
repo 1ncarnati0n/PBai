@@ -19,6 +19,12 @@ type WatchKey struct {
 	Code   string
 }
 
+// WatchPlace is where an item goes: its group, or none when empty.
+type WatchPlace struct {
+	WatchKey
+	Group string
+}
+
 // ErrStaleOrder means a new order does not name exactly the current items.
 var ErrStaleOrder = errors.New("관심종목이 그사이 바뀌었습니다. 목록을 다시 읽고 옮겨 주세요")
 
@@ -28,4 +34,5 @@ type WatchItem struct {
 	Code    string
 	Name    string
 	AddedAt time.Time
+	Group   string // empty when in none
 }

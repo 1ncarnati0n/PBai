@@ -21,8 +21,8 @@ func (s *Store) RemoveWatch(ctx context.Context, m domain.Market, code string) e
 	return err
 }
 
-// ReorderWatch puts the list in the given order, which must name every item once.
-func (s *Store) ReorderWatch(ctx context.Context, order []domain.WatchKey) error {
+// ArrangeWatch replaces the groups and puts the list in the given order, which must name every item once.
+func (s *Store) ArrangeWatch(ctx context.Context, groups []string, order []domain.WatchPlace) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -34,8 +34,9 @@ func (s *Store) ReorderWatch(ctx context.Context, order []domain.WatchKey) error
 		return err
 	}
 	seen := map[domain.WatchKey]bool{}
-	for i, k := range order {
-		n, err := q.SetWatchPosition(ctx, dbgen.SetWatchPositionParams{Position: int64(i + 1), Market: string(k.Market), Code: k.Code})
+	for i, p := range order {
+		k := p.WatchKey
+		n, err := q.PlaceWatch(ctx, dbgen.PlaceWatchParams{Position: int64(i + 1), GroupName: p.Group, Market: string(k.Market), Code: k.Code})
 		if err != nil {
 			return err
 		}
@@ -47,7 +48,20 @@ func (s *Store) ReorderWatch(ctx context.Context, order []domain.WatchKey) error
 	if len(seen) != len(rows) {
 		return domain.ErrStaleOrder
 	}
+	if err := q.ClearWatchGroups(ctx); err != nil {
+		return err
+	}
+	for i, name := range groups {
+		if err := q.InsertWatchGroup(ctx, dbgen.InsertWatchGroupParams{Name: name, Position: int64(i + 1)}); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// WatchGroups are the group names in the user's order, empty groups included.
+func (s *Store) WatchGroups(ctx context.Context) ([]string, error) {
+	return s.q.ListWatchGroups(ctx)
 }
 
 // Watchlist is in the user's order; a new item goes last.
@@ -62,7 +76,7 @@ func (s *Store) Watchlist(ctx context.Context) ([]domain.WatchItem, error) {
 		if err != nil {
 			return nil, err
 		}
-		out[i] = domain.WatchItem{Market: domain.Market(r.Market), Code: r.Code, Name: r.Name, AddedAt: at}
+		out[i] = domain.WatchItem{Market: domain.Market(r.Market), Code: r.Code, Name: r.Name, AddedAt: at, Group: r.GroupName}
 	}
 	return out, nil
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -31,13 +32,21 @@ type candle struct {
 }
 
 func (p *Provider) DailyBars(ctx context.Context, m domain.Market, code string) (domain.BarSet, error) {
+	return p.bars(ctx, m, code, pageSize, maxPages)
+}
+
+func (p *Provider) RecentBars(ctx context.Context, m domain.Market, code string) (domain.BarSet, error) {
+	return p.bars(ctx, m, code, strconv.Itoa(marketdata.RecentCount), 1)
+}
+
+func (p *Provider) bars(ctx context.Context, m domain.Market, code, count string, pages int) (domain.BarSet, error) {
 	zone, err := m.Zone()
 	if err != nil {
 		return domain.BarSet{}, err
 	}
-	q := url.Values{"symbol": {code}, "interval": {"1d"}, "count": {pageSize}, "adjusted": {"true"}}
+	q := url.Values{"symbol": {code}, "interval": {"1d"}, "count": {count}, "adjusted": {"true"}}
 	var bars []domain.Bar // newest first, as Toss sends them
-	for range maxPages {
+	for range pages {
 		var page struct {
 			Candles []candle `json:"candles"`
 			Next    *string  `json:"nextBefore"`

@@ -127,12 +127,18 @@ type Underlying struct {
 	UpdatedAt  string
 }
 
-type Watchlist struct {
-	Market   string
-	Code     string
+type WatchGroup struct {
 	Name     string
-	AddedAt  string
 	Position int64
+}
+
+type Watchlist struct {
+	Market    string
+	Code      string
+	Name      string
+	AddedAt   string
+	Position  int64
+	GroupName string
 }
 
 type Workspace struct {

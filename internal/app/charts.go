@@ -91,6 +91,7 @@ type Charts struct {
 	now      func() time.Time
 	newID    func() string
 	captures singleflight.Group
+	recent   recentCloses
 }
 
 // NewCharts accepts a nil reader: stored sets stay readable and captures return ErrUnavailable.

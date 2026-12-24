@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -151,7 +152,7 @@ func TestWatchlist(t *testing.T) {
 	}
 }
 
-func TestReorderWatchlist(t *testing.T) {
+func TestArrangeWatchlist(t *testing.T) {
 	l := &listed{all: []domain.Security{sec(domain.MarketUS, "A", "a", "STOCK"), sec(domain.MarketUS, "B", "b", "STOCK"), sec(domain.MarketUS, "C", "c", "STOCK")}}
 	s := NewSecurities(l, nil, newStore(t))
 	codes := func() string {
@@ -161,25 +162,56 @@ func TestReorderWatchlist(t *testing.T) {
 		}
 		out := ""
 		for _, w := range items {
-			out += w.Code
+			out += w.Code + w.Group
 		}
 		return out
 	}
-	key := func(code string) domain.WatchKey { return domain.WatchKey{Market: domain.MarketUS, Code: code} }
+	key := func(code string) domain.WatchPlace {
+		return domain.WatchPlace{WatchKey: domain.WatchKey{Market: domain.MarketUS, Code: code}}
+	}
+	in := func(code, group string) domain.WatchPlace { p := key(code); p.Group = group; return p }
 	for _, c := range []string{"A", "B"} {
 		if err := s.Watch(ctx, domain.MarketUS, c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Reorder(ctx, []domain.WatchKey{key("b"), key("a")}); err != nil || codes() != "BA" {
+	if err := s.Arrange(ctx, nil, []domain.WatchPlace{key("b"), key("a")}); err != nil || codes() != "BA" {
 		t.Fatalf("reordered = %s, %v", codes(), err)
 	}
 	if err := s.Watch(ctx, domain.MarketUS, "C"); err != nil || codes() != "BAC" {
 		t.Errorf("a new item: %s, %v", codes(), err)
 	}
-	for _, bad := range [][]domain.WatchKey{{}, {key("A"), key("B")}, {key("A"), key("B"), key("B")}, {key("A"), key("B"), key("C"), key("D")}} {
-		if err := s.Reorder(ctx, bad); !errors.Is(err, domain.ErrStaleOrder) || codes() != "BAC" {
+	for _, bad := range [][]domain.WatchPlace{{}, {key("A"), key("B")}, {key("A"), key("B"), key("B")}, {key("A"), key("B"), key("C"), key("D")}} {
+		if err := s.Arrange(ctx, []string{"x"}, bad); !errors.Is(err, domain.ErrStaleOrder) || codes() != "BAC" {
 			t.Errorf("%v: %v, now %s", bad, err, codes())
+		}
+	}
+	groups := func() string {
+		g, err := s.WatchGroups(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(g, ",")
+	}
+	if groups() != "" {
+		t.Errorf("a refused arrangement left groups %s", groups())
+	}
+	// An empty group stays; adding an item again keeps its group.
+	if err := s.Arrange(ctx, []string{"y", "x"}, []domain.WatchPlace{key("C"), in("A", "x"), key("B")}); err != nil || codes() != "CAxB" || groups() != "y,x" {
+		t.Errorf("grouped = %s in %s, %v", codes(), groups(), err)
+	}
+	if err := s.Watch(ctx, domain.MarketUS, "A"); err != nil || codes() != "CAxB" {
+		t.Errorf("added again: %s, %v", codes(), err)
+	}
+	all := []domain.WatchPlace{key("C"), key("A"), key("B")}
+	for name, err := range map[string]error{
+		"unknown group": s.Arrange(ctx, []string{"x"}, []domain.WatchPlace{key("C"), in("A", "y"), key("B")}),
+		"twice":         s.Arrange(ctx, []string{"x", "x"}, all),
+		"blank":         s.Arrange(ctx, []string{" "}, all),
+		"long":          s.Arrange(ctx, []string{strings.Repeat("가", 31)}, all),
+	} {
+		if !errors.Is(err, ErrInvalid) || codes() != "CAxB" {
+			t.Errorf("%s: %v, now %s", name, err, codes())
 		}
 	}
 }
