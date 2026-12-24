@@ -150,3 +150,36 @@ func TestWatchlist(t *testing.T) {
 		t.Errorf("offline: %+v, %v", got, err)
 	}
 }
+
+func TestReorderWatchlist(t *testing.T) {
+	l := &listed{all: []domain.Security{sec(domain.MarketUS, "A", "a", "STOCK"), sec(domain.MarketUS, "B", "b", "STOCK"), sec(domain.MarketUS, "C", "c", "STOCK")}}
+	s := NewSecurities(l, nil, newStore(t))
+	codes := func() string {
+		items, err := s.Watchlist(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := ""
+		for _, w := range items {
+			out += w.Code
+		}
+		return out
+	}
+	key := func(code string) domain.WatchKey { return domain.WatchKey{Market: domain.MarketUS, Code: code} }
+	for _, c := range []string{"A", "B"} {
+		if err := s.Watch(ctx, domain.MarketUS, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Reorder(ctx, []domain.WatchKey{key("b"), key("a")}); err != nil || codes() != "BA" {
+		t.Fatalf("reordered = %s, %v", codes(), err)
+	}
+	if err := s.Watch(ctx, domain.MarketUS, "C"); err != nil || codes() != "BAC" {
+		t.Errorf("a new item: %s, %v", codes(), err)
+	}
+	for _, bad := range [][]domain.WatchKey{{}, {key("A"), key("B")}, {key("A"), key("B"), key("B")}, {key("A"), key("B"), key("C"), key("D")}} {
+		if err := s.Reorder(ctx, bad); !errors.Is(err, domain.ErrStaleOrder) || codes() != "BAC" {
+			t.Errorf("%v: %v, now %s", bad, err, codes())
+		}
+	}
+}

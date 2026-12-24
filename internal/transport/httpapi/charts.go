@@ -14,13 +14,41 @@ type ChartOutput struct {
 	Body app.ChartView
 }
 
-type symbolInput struct {
+// Huma reads only exported embedded structs, hence the exported inputs.
+type SymbolInput struct {
 	Market string `path:"market" enum:"KR,US"`
 	Code   string `path:"code" pattern:"^[A-Za-z0-9.-]{1,16}$" doc:"Security code; upper-cased"`
 }
 
-type barSetInput struct {
+type BarSetInput struct {
 	ID string `path:"id" maxLength:"64" doc:"Bar set id"`
+}
+
+type ChartQuery struct {
+	Interval   string   `query:"interval" enum:"day,week,month" default:"day" doc:"Bars to build from the stored daily ones"`
+	Indicators []string `query:"indicator,explode" maxItems:"16" doc:"Repeat for each one: an id from the indicator list and its parameters, such as bb:20:2"`
+}
+
+func (o ChartQuery) app() app.ChartOptions {
+	return app.ChartOptions{Interval: domain.Interval(o.Interval), Indicators: o.Indicators}
+}
+
+type symbolChartInput struct {
+	SymbolInput
+	ChartQuery
+}
+
+type barSetChartInput struct {
+	BarSetInput
+	ChartQuery
+}
+
+type IndicatorsOutput struct {
+	Body struct {
+		Version    string                    `json:"version" doc:"Changes when a formula changes any result"`
+		Max        int                       `json:"max" doc:"How many one chart may ask for"`
+		Indicators []app.IndicatorDefinition `json:"indicators"`
+	}
 }
 
 func registerCharts(api huma.API, d Deps) {
@@ -35,27 +63,38 @@ func registerCharts(api huma.API, d Deps) {
 		OperationID: "captureBars", Method: http.MethodPost, Path: "/api/v1/charts/{market}/{code}/bar-sets",
 		Summary: "Download daily bars from the provider and store them as a new set", Tags: []string{"chart"},
 		DefaultStatus: http.StatusCreated,
-	}, func(ctx context.Context, in *symbolInput) (*ChartOutput, error) {
-		v, err := d.Charts.Capture(ctx, domain.Market(in.Market), in.Code)
+	}, func(ctx context.Context, in *symbolChartInput) (*ChartOutput, error) {
+		v, err := d.Charts.Capture(ctx, domain.Market(in.Market), in.Code, in.app())
 		return view(ctx, v, err)
 	})
 
 	huma.Register(api, huma.Operation{
 		OperationID: "getLatestChart", Method: http.MethodGet, Path: "/api/v1/charts/{market}/{code}/latest",
-		Summary: "Daily chart from the newest stored bar set; 404 until one is captured", Tags: []string{"chart"},
-	}, func(ctx context.Context, in *symbolInput) (*ChartOutput, error) {
-		v, err := d.Charts.Latest(ctx, domain.Market(in.Market), in.Code)
+		Summary: "Chart from the newest stored bar set; 404 until one is captured", Tags: []string{"chart"},
+	}, func(ctx context.Context, in *symbolChartInput) (*ChartOutput, error) {
+		v, err := d.Charts.Latest(ctx, domain.Market(in.Market), in.Code, in.app())
 		return view(ctx, v, err)
 	})
 
 	huma.Register(api, huma.Operation{
 		OperationID: "getBarSetChart", Method: http.MethodGet, Path: "/api/v1/bar-sets/{id}/chart",
-		Summary: "Daily chart from one stored bar set", Tags: []string{"chart"},
-	}, func(ctx context.Context, in *barSetInput) (*ChartOutput, error) {
-		v, err := d.Charts.BarSet(ctx, in.ID)
+		Summary: "Chart from one stored bar set", Tags: []string{"chart"},
+	}, func(ctx context.Context, in *barSetChartInput) (*ChartOutput, error) {
+		v, err := d.Charts.BarSet(ctx, in.ID, in.app())
 		return view(ctx, v, err)
 	})
 
+	huma.Register(api, huma.Operation{
+		OperationID: "listIndicators", Method: http.MethodGet, Path: "/api/v1/indicators",
+		Summary: "Every indicator a chart can ask for, with its parameters and lines", Tags: []string{"chart"},
+	}, func(ctx context.Context, _ *struct{}) (*IndicatorsOutput, error) {
+		out := &IndicatorsOutput{}
+		out.Body.Version, out.Body.Max, out.Body.Indicators = app.IndicatorVersion, app.MaxIndicators, app.Indicators()
+		return out, nil
+	})
+
 	// Huma does not mark []*T items nullable, and warm-up values are null.
-	api.OpenAPI().Components.Schemas.Map()["SMALine"].Properties["values"].Items.Nullable = true
+	for _, name := range []string{"SMALine", "IndicatorLine"} {
+		api.OpenAPI().Components.Schemas.Map()[name].Properties["values"].Items.Nullable = true
+	}
 }

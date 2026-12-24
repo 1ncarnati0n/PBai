@@ -32,6 +32,8 @@ type WatchStore interface {
 	AddWatch(ctx context.Context, w domain.WatchItem) error
 	RemoveWatch(ctx context.Context, m domain.Market, code string) error
 	Watchlist(ctx context.Context) ([]domain.WatchItem, error)
+	// ReorderWatch refuses with ErrStaleOrder unless order names every item once.
+	ReorderWatch(ctx context.Context, order []domain.WatchKey) error
 }
 
 type SecurityMatch struct {
@@ -154,6 +156,15 @@ func (s *Securities) Watch(ctx context.Context, m domain.Market, code string) er
 func (s *Securities) Unwatch(ctx context.Context, m domain.Market, code string) error {
 	k := classify.KeyOf(m, code)
 	return s.store.RemoveWatch(ctx, k.Market, k.Code)
+}
+
+// Reorder puts the watchlist in the given order.
+func (s *Securities) Reorder(ctx context.Context, order []domain.WatchKey) error {
+	for i, w := range order {
+		k := classify.KeyOf(w.Market, w.Code)
+		order[i] = domain.WatchKey{Market: k.Market, Code: k.Code}
+	}
+	return s.store.ReorderWatch(ctx, order)
 }
 
 // entries returns the listing. The first caller waits for the download; later

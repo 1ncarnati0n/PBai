@@ -424,16 +424,30 @@
       "ChartBar": {
         "additionalProperties": false,
         "properties": {
+          "change": {
+            "description": "close less the close of the bar before; null for the first bar",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changeRatePct": {
+            "description": "change over the close of the bar before, in percent",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "close": {
             "type": "string"
           },
           "date": {
-            "description": "Trading date in the market's own time zone",
+            "description": "Trading date in the market's own time zone; the first one of a week or month",
             "format": "date",
             "type": "string"
           },
           "finished": {
-            "description": "False when the trading day was not over at asOf; indicators skip such a bar",
+            "description": "False when the day, week or month was not over at asOf; indicators skip such a bar",
             "type": "boolean"
           },
           "high": {
@@ -445,6 +459,11 @@
           "open": {
             "type": "string"
           },
+          "through": {
+            "description": "Last trading date in the bar; the same as date for a daily bar",
+            "format": "date",
+            "type": "string"
+          },
           "volume": {
             "description": "0 on a halted day",
             "type": "string"
@@ -452,11 +471,14 @@
         },
         "required": [
           "date",
+          "through",
           "open",
           "high",
           "low",
           "close",
           "volume",
+          "change",
+          "changeRatePct",
           "finished"
         ],
         "type": "object"
@@ -477,7 +499,7 @@
             "type": "string"
           },
           "bars": {
-            "description": "Oldest first",
+            "description": "Oldest first. The first week or month may be partial, when the download began inside it",
             "items": {
               "$ref": "#/components/schemas/ChartBar"
             },
@@ -493,7 +515,29 @@
             ],
             "type": "string"
           },
+          "futureDates": {
+            "description": "Dates after the last bar for lines drawn ahead: weekdays, so holidays are not left out",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "indicatorVersion": {
+            "type": "string"
+          },
+          "indicators": {
+            "description": "The requested indicators, in the requested order",
+            "items": {
+              "$ref": "#/components/schemas/IndicatorView"
+            },
+            "type": "array"
+          },
+          "interval": {
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
             "type": "string"
           },
           "market": {
@@ -531,8 +575,11 @@
           "adjusted",
           "asOf",
           "indicatorVersion",
+          "interval",
           "bars",
-          "sma"
+          "sma",
+          "indicators",
+          "futureDates"
         ],
         "type": "object"
       },
@@ -747,6 +794,84 @@
         "required": [
           "state",
           "reason"
+        ],
+        "type": "object"
+      },
+      "Definition": {
+        "additionalProperties": false,
+        "properties": {
+          "fill": {
+            "description": "Two line ids whose gap is shaded, or empty",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "group": {
+            "enum": [
+              "trend",
+              "band",
+              "momentum",
+              "volatility",
+              "volume"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "levels": {
+            "description": "Customary reference levels, not advice",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/LineDef"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pane": {
+            "description": "Drawn over the prices, over the volume, or in a pane of its own",
+            "enum": [
+              "price",
+              "volume",
+              "own"
+            ],
+            "type": "string"
+          },
+          "params": {
+            "items": {
+              "$ref": "#/components/schemas/Parameter"
+            },
+            "type": "array"
+          },
+          "short": {
+            "description": "Name for a chart legend",
+            "type": "string"
+          },
+          "summary": {
+            "description": "What it shows and how it is calculated here",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "short",
+          "group",
+          "pane",
+          "summary",
+          "params",
+          "lines",
+          "levels",
+          "fill"
         ],
         "type": "object"
       },
@@ -1234,6 +1359,93 @@
         ],
         "type": "object"
       },
+      "IndicatorLine": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "offset": {
+            "description": "Draw value i at bar i+offset",
+            "format": "int64",
+            "type": "integer"
+          },
+          "values": {
+            "description": "One per bar; null when unknown: warm-up, undefined, or an unfinished bar",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "offset",
+          "values"
+        ],
+        "type": "object"
+      },
+      "IndicatorView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "description": "The indicator with every parameter written out, such as bb:20:2",
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/IndicatorLine"
+            },
+            "type": "array"
+          },
+          "params": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "id",
+          "params",
+          "lines"
+        ],
+        "type": "object"
+      },
+      "IndicatorsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "indicators": {
+            "items": {
+              "$ref": "#/components/schemas/Definition"
+            },
+            "type": "array"
+          },
+          "max": {
+            "description": "How many one chart may ask for",
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "description": "Changes when a formula changes any result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "max",
+          "indicators"
+        ],
+        "type": "object"
+      },
       "LedgerEntry": {
         "additionalProperties": false,
         "properties": {
@@ -1464,6 +1676,31 @@
         ],
         "type": "object"
       },
+      "LineDef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "line",
+              "histogram",
+              "dots"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "kind"
+        ],
+        "type": "object"
+      },
       "MarketExposure": {
         "additionalProperties": false,
         "properties": {
@@ -1504,6 +1741,23 @@
           "netPct",
           "leveraged",
           "unknown"
+        ],
+        "type": "object"
+      },
+      "OrderInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Every item of the watchlist once, in the new order",
+            "items": {
+              "$ref": "#/components/schemas/WatchKeyBody"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -1589,6 +1843,39 @@
         "required": [
           "underlying",
           "maxPct"
+        ],
+        "type": "object"
+      },
+      "Parameter": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "format": "double",
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          },
+          "max": {
+            "format": "double",
+            "type": "number"
+          },
+          "min": {
+            "format": "double",
+            "type": "number"
+          },
+          "step": {
+            "description": "1 for whole numbers",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "default",
+          "min",
+          "max",
+          "step"
         ],
         "type": "object"
       },
@@ -2265,7 +2552,7 @@
             "type": "array"
           },
           "window": {
-            "description": "Trading days averaged",
+            "description": "Bars averaged",
             "format": "int64",
             "type": "integer"
           }
@@ -2642,11 +2929,32 @@
         ],
         "type": "object"
       },
+      "WatchKeyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "pattern": "^[A-Za-z0-9.-]{1,16}$",
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "market",
+          "code"
+        ],
+        "type": "object"
+      },
       "WatchlistOutputBody": {
         "additionalProperties": false,
         "properties": {
           "items": {
-            "description": "In the order they were added",
+            "description": "In the user's order; a new item goes last",
             "items": {
               "$ref": "#/components/schemas/WatchItemBody"
             },
@@ -2944,6 +3252,36 @@
               "maxLength": 64,
               "type": "string"
             }
+          },
+          {
+            "description": "Bars to build from the stored daily ones",
+            "explode": false,
+            "in": "query",
+            "name": "interval",
+            "schema": {
+              "default": "day",
+              "description": "Bars to build from the stored daily ones",
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Repeat for each one: an id from the indicator list and its parameters, such as bb:20:2",
+            "explode": true,
+            "in": "query",
+            "name": "indicator",
+            "schema": {
+              "description": "Repeat for each one: an id from the indicator list and its parameters, such as bb:20:2",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 16,
+              "type": "array"
+            }
           }
         ],
         "responses": {
@@ -2968,7 +3306,7 @@
             "description": "Error"
           }
         },
-        "summary": "Daily chart from one stored bar set",
+        "summary": "Chart from one stored bar set",
         "tags": [
           "chart"
         ]
@@ -2999,6 +3337,36 @@
               "description": "Security code; upper-cased",
               "pattern": "^[A-Za-z0-9.-]{1,16}$",
               "type": "string"
+            }
+          },
+          {
+            "description": "Bars to build from the stored daily ones",
+            "explode": false,
+            "in": "query",
+            "name": "interval",
+            "schema": {
+              "default": "day",
+              "description": "Bars to build from the stored daily ones",
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Repeat for each one: an id from the indicator list and its parameters, such as bb:20:2",
+            "explode": true,
+            "in": "query",
+            "name": "indicator",
+            "schema": {
+              "description": "Repeat for each one: an id from the indicator list and its parameters, such as bb:20:2",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 16,
+              "type": "array"
             }
           }
         ],
@@ -3056,6 +3424,36 @@
               "pattern": "^[A-Za-z0-9.-]{1,16}$",
               "type": "string"
             }
+          },
+          {
+            "description": "Bars to build from the stored daily ones",
+            "explode": false,
+            "in": "query",
+            "name": "interval",
+            "schema": {
+              "default": "day",
+              "description": "Bars to build from the stored daily ones",
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Repeat for each one: an id from the indicator list and its parameters, such as bb:20:2",
+            "explode": true,
+            "in": "query",
+            "name": "indicator",
+            "schema": {
+              "description": "Repeat for each one: an id from the indicator list and its parameters, such as bb:20:2",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 16,
+              "type": "array"
+            }
           }
         ],
         "responses": {
@@ -3080,7 +3478,7 @@
             "description": "Error"
           }
         },
-        "summary": "Daily chart from the newest stored bar set; 404 until one is captured",
+        "summary": "Chart from the newest stored bar set; 404 until one is captured",
         "tags": [
           "chart"
         ]
@@ -3326,6 +3724,37 @@
         "summary": "Server version, data source and schema version",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/v1/indicators": {
+      "get": {
+        "operationId": "listIndicators",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndicatorsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Every indicator a chart can ask for, with its parameters and lines",
+        "tags": [
+          "chart"
         ]
       }
     },
@@ -3939,6 +4368,45 @@
           }
         },
         "summary": "The watchlist",
+        "tags": [
+          "watchlist"
+        ]
+      },
+      "put": {
+        "operationId": "reorderWatchlist",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchlistOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Put the watchlist in a new order; 409 when it does not name exactly the current items",
         "tags": [
           "watchlist"
         ]

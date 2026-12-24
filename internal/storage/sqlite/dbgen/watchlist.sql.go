@@ -27,7 +27,7 @@ func (q *Queries) DeleteWatch(ctx context.Context, arg DeleteWatchParams) (int64
 }
 
 const listWatch = `-- name: ListWatch :many
-SELECT market, code, name, added_at FROM watchlist ORDER BY added_at, market, code
+SELECT market, code, name, added_at, position FROM watchlist ORDER BY position, added_at, market, code
 `
 
 func (q *Queries) ListWatch(ctx context.Context) ([]Watchlist, error) {
@@ -44,6 +44,7 @@ func (q *Queries) ListWatch(ctx context.Context) ([]Watchlist, error) {
 			&i.Code,
 			&i.Name,
 			&i.AddedAt,
+			&i.Position,
 		); err != nil {
 			return nil, err
 		}
@@ -58,8 +59,27 @@ func (q *Queries) ListWatch(ctx context.Context) ([]Watchlist, error) {
 	return items, nil
 }
 
+const setWatchPosition = `-- name: SetWatchPosition :execrows
+UPDATE watchlist SET position = ? WHERE market = ? AND code = ?
+`
+
+type SetWatchPositionParams struct {
+	Position int64
+	Market   string
+	Code     string
+}
+
+func (q *Queries) SetWatchPosition(ctx context.Context, arg SetWatchPositionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setWatchPosition, arg.Position, arg.Market, arg.Code)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const upsertWatch = `-- name: UpsertWatch :exec
-INSERT INTO watchlist (market, code, name, added_at) VALUES (?, ?, ?, ?)
+INSERT INTO watchlist (market, code, name, added_at, position)
+VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM watchlist))
 ON CONFLICT (market, code) DO UPDATE SET name = excluded.name
 `
 

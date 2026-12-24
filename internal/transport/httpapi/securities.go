@@ -24,8 +24,19 @@ type WatchItemBody struct {
 
 type WatchlistOutput struct {
 	Body struct {
-		Items []WatchItemBody `json:"items" doc:"In the order they were added"`
+		Items []WatchItemBody `json:"items" doc:"In the user's order; a new item goes last"`
 	}
+}
+
+type orderInput struct {
+	Body struct {
+		Items []WatchKeyBody `json:"items" maxItems:"1000" doc:"Every item of the watchlist once, in the new order"`
+	}
+}
+
+type WatchKeyBody struct {
+	Market domain.Market `json:"market" enum:"KR,US"`
+	Code   string        `json:"code" pattern:"^[A-Za-z0-9.-]{1,16}$"`
 }
 
 type QuotesOutput struct {
@@ -75,15 +86,26 @@ func registerSecurities(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{
 		OperationID: "addToWatchlist", Method: http.MethodPut, Path: "/api/v1/watchlist/{market}/{code}",
 		Summary: "Add a listed security; adding it again changes nothing", Tags: []string{"watchlist"},
-	}, func(ctx context.Context, in *symbolInput) (*WatchlistOutput, error) {
+	}, func(ctx context.Context, in *SymbolInput) (*WatchlistOutput, error) {
 		return list(ctx, d.Securities.Watch(ctx, domain.Market(in.Market), in.Code))
 	})
 
 	huma.Register(api, huma.Operation{
 		OperationID: "removeFromWatchlist", Method: http.MethodDelete, Path: "/api/v1/watchlist/{market}/{code}",
 		Summary: "Remove a security; stored charts stay", Tags: []string{"watchlist"},
-	}, func(ctx context.Context, in *symbolInput) (*WatchlistOutput, error) {
+	}, func(ctx context.Context, in *SymbolInput) (*WatchlistOutput, error) {
 		return list(ctx, d.Securities.Unwatch(ctx, domain.Market(in.Market), in.Code))
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "reorderWatchlist", Method: http.MethodPut, Path: "/api/v1/watchlist",
+		Summary: "Put the watchlist in a new order; 409 when it does not name exactly the current items", Tags: []string{"watchlist"},
+	}, func(ctx context.Context, in *orderInput) (*WatchlistOutput, error) {
+		order := make([]domain.WatchKey, len(in.Body.Items))
+		for i, k := range in.Body.Items {
+			order[i] = domain.WatchKey(k)
+		}
+		return list(ctx, d.Securities.Reorder(ctx, order))
 	})
 
 	huma.Register(api, huma.Operation{
