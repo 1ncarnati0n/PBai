@@ -4,6 +4,9 @@
     "checkedOn": "2026-12-24",
     "pensionSavingsCredit": 6000000,
     "pensionCredit": 9000000,
-    "isaYearly": 20000000
+    "isaYearly": 20000000,
+    "pensionAge": 55,
+    "pensionCreditPctLow": 16.5,
+    "pensionCreditPctHigh": 13.2
   }
 ]

@@ -59,6 +59,14 @@ type Principle struct {
 	Body    string
 }
 
+type Profile struct {
+	Version    int64
+	SavedAt    string
+	Name       string
+	BirthYear  sql.NullInt64
+	IncomeBand string
+}
+
 type Snapshot struct {
 	ID         string
 	AccountID  string

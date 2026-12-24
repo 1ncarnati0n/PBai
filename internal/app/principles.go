@@ -59,6 +59,9 @@ type taxLimits struct {
 	PensionSavingsCredit decimal.Decimal
 	PensionCredit        decimal.Decimal
 	IsaYearly            decimal.Decimal
+	PensionAge           int
+	PensionCreditPctLow  decimal.Decimal // gross pay up to 55 million won; local tax included
+	PensionCreditPctHigh decimal.Decimal
 }
 
 //go:embed taxlimits.json
@@ -71,6 +74,18 @@ var taxTable = func() []taxLimits {
 	}
 	return t
 }()
+
+// taxLimitsOn is the row in force at t, nil before the first.
+func taxLimitsOn(t time.Time) *taxLimits {
+	day := t.In(korea).Format(time.DateOnly)
+	var in *taxLimits
+	for i := range taxTable {
+		if taxTable[i].From <= day {
+			in = &taxTable[i]
+		}
+	}
+	return in
+}
 
 var (
 	korea = time.FixedZone("KST", 9*60*60)
@@ -278,12 +293,7 @@ func (s *Principles) assess(p domain.Principles, b brokerage) Assessment {
 func (s *Principles) taxRooms(p domain.Principles) []TaxRoom {
 	rooms := []TaxRoom{}
 	today := s.now().In(korea).Format(time.DateOnly)
-	var limits *taxLimits
-	for i := range taxTable {
-		if taxTable[i].From <= today {
-			limits = &taxTable[i]
-		}
-	}
+	limits := taxLimitsOn(s.now())
 	if limits == nil {
 		return rooms
 	}
