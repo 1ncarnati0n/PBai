@@ -83,19 +83,25 @@ func NewLedger(p marketdata.TransactionReader, portfolio *Portfolio, securities 
 	return &Ledger{provider: p, portfolio: portfolio, securities: securities, now: time.Now, last: map[string]record{}}
 }
 
-func (s *Ledger) Read(ctx context.Context, accountID string) (LedgerView, error) {
+// read returns the newest stored snapshot and the provider's record.
+func (s *Ledger) read(ctx context.Context, accountID string) (PortfolioView, record, error) {
 	acc, err := s.portfolio.store.Account(ctx, accountID)
 	if err != nil {
-		return LedgerView{}, err
+		return PortfolioView{}, record{}, err
 	}
 	if s.provider == nil {
-		return LedgerView{}, ErrUnavailable
+		return PortfolioView{}, record{}, ErrUnavailable
 	}
 	r, err := s.record(ctx, acc)
 	if err != nil {
-		return LedgerView{}, err
+		return PortfolioView{}, record{}, err
 	}
 	snap, err := s.portfolio.Latest(ctx, accountID)
+	return snap, r, err
+}
+
+func (s *Ledger) Read(ctx context.Context, accountID string) (LedgerView, error) {
+	snap, r, err := s.read(ctx, accountID)
 	if err != nil {
 		return LedgerView{}, err
 	}

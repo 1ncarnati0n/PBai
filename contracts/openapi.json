@@ -250,6 +250,69 @@
         ],
         "type": "object"
       },
+      "Benchmark": {
+        "additionalProperties": false,
+        "properties": {
+          "aheadKrw": {
+            "description": "The account's total less valueKrw",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Empty when compared",
+            "type": "string"
+          },
+          "return": {
+            "$ref": "#/components/schemas/MoneyReturn"
+          },
+          "state": {
+            "description": "needs_bars: capture the security's bars and ask again",
+            "enum": [
+              "compared",
+              "needs_bars",
+              "withheld"
+            ],
+            "type": "string"
+          },
+          "through": {
+            "description": "Day of the last close used; empty unless compared",
+            "type": "string"
+          },
+          "valueKrw": {
+            "description": "Price only: no dividends, costs or taxes",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "market",
+          "code",
+          "name",
+          "state",
+          "reason",
+          "through",
+          "valueKrw",
+          "aheadKrw"
+        ],
+        "type": "object"
+      },
       "Breach": {
         "additionalProperties": false,
         "properties": {
@@ -2165,6 +2228,27 @@
         ],
         "type": "object"
       },
+      "MoneyReturn": {
+        "additionalProperties": false,
+        "properties": {
+          "periodPct": {
+            "description": "Money-weighted return over the whole period, not per year",
+            "type": "string"
+          },
+          "yearlyPct": {
+            "description": "The same per year; null under 365 days, where a yearly figure would be a guess",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "periodPct",
+          "yearlyPct"
+        ],
+        "type": "object"
+      },
       "MoveLineInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -2948,6 +3032,112 @@
         "required": [
           "asOf",
           "quotes"
+        ],
+        "type": "object"
+      },
+      "RestSplit": {
+        "additionalProperties": false,
+        "properties": {
+          "costsKrw": {
+            "description": "Commissions, fees and taxes on trades",
+            "type": "string"
+          },
+          "dividendsKrw": {
+            "description": "After tax",
+            "type": "string"
+          },
+          "interestKrw": {
+            "description": "After tax",
+            "type": "string"
+          },
+          "netPaidInKrw": {
+            "description": "Deposits less withdrawals",
+            "type": "string"
+          },
+          "restKrw": {
+            "description": "Not explained by the record: price moves after a buy or before a sale, trades not settled yet, currency exchange",
+            "type": "string"
+          }
+        },
+        "required": [
+          "netPaidInKrw",
+          "dividendsKrw",
+          "interestKrw",
+          "costsKrw",
+          "restKrw"
+        ],
+        "type": "object"
+      },
+      "RestView": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision",
+            "description": "withheld: split is absent"
+          },
+          "split": {
+            "$ref": "#/components/schemas/RestSplit"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "type": "object"
+      },
+      "ReturnsView": {
+        "additionalProperties": false,
+        "properties": {
+          "asOf": {
+            "description": "The snapshot whose total was used",
+            "format": "date-time",
+            "type": "string"
+          },
+          "benchmark": {
+            "$ref": "#/components/schemas/Benchmark",
+            "description": "Absent unless asked for"
+          },
+          "days": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/Decision",
+            "description": "withheld: every figure is absent"
+          },
+          "gainKrw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "netPaidInKrw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "return": {
+            "$ref": "#/components/schemas/MoneyReturn"
+          },
+          "since": {
+            "description": "Korean day of the first deposit; empty when withheld",
+            "type": "string"
+          },
+          "totalKrw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asOf",
+          "since",
+          "days",
+          "decision",
+          "netPaidInKrw",
+          "totalKrw",
+          "gainKrw"
         ],
         "type": "object"
       },
@@ -3797,6 +3987,61 @@
           }
         },
         "summary": "Deposits, dividends, costs and trades since the account was opened, read from the provider and not stored",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/v1/accounts/{account}/returns": {
+      "get": {
+        "operationId": "getReturns",
+        "parameters": [
+          {
+            "description": "Account id from listAccounts",
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "description": "Account id from listAccounts",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Code of a Korean-listed security to compare with; empty for none",
+            "explode": false,
+            "in": "query",
+            "name": "benchmark",
+            "schema": {
+              "description": "Code of a Korean-listed security to compare with; empty for none",
+              "pattern": "^([A-Za-z0-9]{1,16})?$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnsView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Money-weighted return since the first deposit, and the same money in one fund",
         "tags": [
           "portfolio"
         ]
@@ -5330,6 +5575,61 @@
           }
         },
         "summary": "What changed since an earlier snapshot, split into price, currency and the rest",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/v1/snapshots/{id}/change/rest": {
+      "get": {
+        "operationId": "getSnapshotChangeRest",
+        "parameters": [
+          {
+            "description": "Snapshot id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Snapshot id",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Earlier snapshot id; empty picks the last complete one of an earlier Korean day",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "description": "Earlier snapshot id; empty picks the last complete one of an earlier Korean day",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "The rest of a change, split into money put in, income and costs from the provider's record",
         "tags": [
           "portfolio"
         ]

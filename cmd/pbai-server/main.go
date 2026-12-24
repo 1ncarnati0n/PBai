@@ -96,13 +96,14 @@ func run(log *slog.Logger) error {
 	}
 
 	principles := app.NewPrinciples(store, portfolio)
+	ledger := app.NewLedger(provider, portfolio, securities)
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: httpapi.NewHandler(httpapi.Deps{
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
 			Charts: app.NewCharts(provider, store, cfg.Source), Lines: app.NewLines(store), Securities: securities, Principles: principles, Targets: app.NewTargets(store, portfolio, principles),
-			Ledger: app.NewLedger(provider, portfolio, securities), Profiles: app.NewProfiles(store), DailyCapture: dailyStatus,
+			Ledger: ledger, Returns: app.NewReturns(ledger, store), Profiles: app.NewProfiles(store), DailyCapture: dailyStatus,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

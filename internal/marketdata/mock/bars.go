@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	barCount = 500
+	barCount = 1000
 	// ShortCode is listed too recently for the longest moving average.
 	ShortCode = "379810"
 	shortBars = 90

@@ -34,6 +34,7 @@ type Deps struct {
 	Ledger        *app.Ledger
 	Profiles      *app.Profiles
 	Targets       *app.Targets
+	Returns       *app.Returns
 	// DailyCapture reports the job's state; nil when the job is off.
 	DailyCapture func() app.DailyCaptureStatus
 }
@@ -62,6 +63,7 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 	registerPrinciples(api, d)
 	registerProfile(api, d)
 	registerTargets(api, d)
+	registerReturns(api, d)
 	return api
 }
 

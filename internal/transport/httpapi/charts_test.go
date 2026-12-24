@@ -120,7 +120,7 @@ func TestChartIndicators(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&v); err != nil {
 		t.Fatal(err)
 	}
-	if v.Interval != "week" || len(v.Bars) < 100 || len(v.Bars) > 102 || len(v.Indicators) != 2 || v.Indicators[1].Key != "rsi:14" || len(v.Indicators[0].Lines[0].Values) != len(v.Bars) {
+	if v.Interval != "week" || len(v.Bars) < 200 || len(v.Bars) > 202 || len(v.Indicators) != 2 || v.Indicators[1].Key != "rsi:14" || len(v.Indicators[0].Lines[0].Values) != len(v.Bars) {
 		t.Errorf("%s: %d bars, %+v", v.Interval, len(v.Bars), v.Indicators)
 	}
 	for _, q := range []string{"interval=hour", "indicator=nope", "indicator=bb:0"} {
