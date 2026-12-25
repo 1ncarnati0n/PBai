@@ -45,41 +45,15 @@ func (s *Portfolio) History(ctx context.Context, accountID string) (HistoryView,
 	if _, err := s.store.Account(ctx, accountID); err != nil {
 		return HistoryView{}, err
 	}
-	// Every snapshot up to now, newest first.
-	all, err := s.store.SnapshotsBefore(ctx, domain.Snapshot{AccountID: accountID, CapturedAt: s.now().Add(time.Hour)})
-	if err != nil {
-		return HistoryView{}, err
-	}
 	zone, err := domain.MarketKR.Zone()
 	if err != nil {
 		return HistoryView{}, err
 	}
-	out := HistoryView{Points: []HistoryPoint{}, Underlyings: []classify.Asset{}, IncompleteDays: []string{}}
-	// Newest first, so the first complete snapshot met for a day is that day's last.
-	var chosen []domain.Snapshot
-	picked, incomplete := map[string]bool{}, map[string]bool{}
-	for _, x := range all {
-		d := x.CapturedAt.In(zone).Format(time.DateOnly)
-		if picked[d] {
-			continue
-		}
-		if _, fx := x.Fx(); Gate(domain.QualityOf(x, fx)).PeriodChange.State != Allowed {
-			incomplete[d] = true
-			continue
-		}
-		if len(chosen) == maxHistoryDays {
-			out.Truncated = true
-			break
-		}
-		chosen = append(chosen, x)
-		picked[d] = true
-		delete(incomplete, d)
+	chosen, incomplete, truncated, err := s.days(ctx, accountID)
+	if err != nil {
+		return HistoryView{}, err
 	}
-	slices.Reverse(chosen)
-	for d := range incomplete {
-		out.IncompleteDays = append(out.IncompleteDays, d)
-	}
-	slices.Sort(out.IncompleteDays)
+	out := HistoryView{Points: []HistoryPoint{}, Underlyings: []classify.Asset{}, IncompleteDays: incomplete, Truncated: truncated}
 
 	labels := map[string]string{}
 	for _, x := range chosen {
@@ -115,4 +89,44 @@ func (s *Portfolio) History(ctx context.Context, accountID string) (HistoryView,
 	slices.SortFunc(past, func(a, b classify.Asset) int { return cmp.Or(cmp.Compare(a.Label, b.Label), cmp.Compare(a.ID, b.ID)) })
 	out.Underlyings = append(out.Underlyings, past...)
 	return out, nil
+}
+
+// days picks one snapshot per Korean day, the day's last complete one, oldest
+// first. incomplete lists the days that have none.
+func (s *Portfolio) days(ctx context.Context, accountID string) (chosen []domain.Snapshot, incomplete []string, truncated bool, err error) {
+	// Every snapshot up to now, newest first.
+	all, err := s.store.SnapshotsBefore(ctx, domain.Snapshot{AccountID: accountID, CapturedAt: s.now().Add(time.Hour)})
+	if err != nil {
+		return nil, nil, false, err
+	}
+	zone, err := domain.MarketKR.Zone()
+	if err != nil {
+		return nil, nil, false, err
+	}
+	// Newest first, so the first complete snapshot met for a day is that day's last.
+	picked, lacking := map[string]bool{}, map[string]bool{}
+	for _, x := range all {
+		d := x.CapturedAt.In(zone).Format(time.DateOnly)
+		if picked[d] {
+			continue
+		}
+		if _, fx := x.Fx(); Gate(domain.QualityOf(x, fx)).PeriodChange.State != Allowed {
+			lacking[d] = true
+			continue
+		}
+		if len(chosen) == maxHistoryDays {
+			truncated = true
+			break
+		}
+		chosen = append(chosen, x)
+		picked[d] = true
+		delete(lacking, d)
+	}
+	slices.Reverse(chosen)
+	incomplete = []string{}
+	for d := range lacking {
+		incomplete = append(incomplete, d)
+	}
+	slices.Sort(incomplete)
+	return chosen, incomplete, truncated, nil
 }

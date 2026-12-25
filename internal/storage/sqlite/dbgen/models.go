@@ -15,6 +15,49 @@ type Account struct {
 	CreatedAt   string
 }
 
+type AgentEvent struct {
+	ID    string
+	RunID string
+	At    string
+	Kind  string
+	Body  string
+}
+
+type AgentRun struct {
+	ID             string
+	ConversationID string
+	AccountID      string
+	Topic          string
+	StartedAt      string
+	Question       string
+}
+
+type AgentSetting struct {
+	Version         int64
+	SavedAt         string
+	MonthlyLimitUsd string
+}
+
+type Alert struct {
+	ID        string
+	AccountID string
+	Kind      string
+	Subject   string
+	Message   string
+	OpenedAt  string
+	ClosedAt  sql.NullString
+	ReadAt    sql.NullString
+}
+
+type Backtest struct {
+	ID        string
+	CreatedAt string
+	Engine    int64
+	Spec      string
+	Sets      string
+	Result    string
+}
+
 type Bar struct {
 	SetID     string
 	TradeDate string
@@ -34,6 +77,27 @@ type BarSet struct {
 	CapturedAt string
 }
 
+type Candidate struct {
+	ID    string
+	RunID string
+	At    string
+	Body  string
+}
+
+type ChartLine struct {
+	ID        string
+	Market    string
+	Code      string
+	Kind      string
+	Date1     string
+	Price1    string
+	Date2     sql.NullString
+	Price2    sql.NullString
+	RefDate   string
+	RefClose  string
+	CreatedAt string
+}
+
 type Classification struct {
 	Market     string
 	Code       string
@@ -48,9 +112,83 @@ type ConcentrationLimit struct {
 	UpdatedAt  string
 }
 
+type HistorySet struct {
+	ID         string
+	Key        string
+	Provider   string
+	Source     string
+	CapturedAt string
+	Points     string
+}
+
+type LearningEvent struct {
+	ID    string
+	Topic string
+	At    string
+	Kind  string
+	Body  string
+}
+
 type Meta struct {
 	ID     int64
 	Source string
+}
+
+type Paper struct {
+	ID      string
+	AddedAt string
+	ByUser  int64
+	Body    string
+}
+
+type PaperDay struct {
+	StrategyID string
+	Date       string
+	RecordedAt string
+	Levels     string
+	Value      float64
+}
+
+type PaperFetch struct {
+	ID    string
+	At    string
+	Added int64
+	Error string
+}
+
+type PaperNote struct {
+	ID      string
+	PaperID string
+	At      string
+	Text    string
+}
+
+type Principle struct {
+	Version int64
+	SavedAt string
+	Body    string
+}
+
+type Profile struct {
+	Version    int64
+	SavedAt    string
+	Name       string
+	BirthYear  sql.NullInt64
+	IncomeBand string
+}
+
+type ResearchRun struct {
+	RunID string
+	At    string
+	Read  string
+	None  string
+}
+
+type RiskRequest struct {
+	ID          string
+	Subject     string
+	Level       sql.NullString
+	RequestedAt string
 }
 
 type Snapshot struct {
@@ -60,19 +198,21 @@ type Snapshot struct {
 }
 
 type SnapshotHolding struct {
-	SnapshotID string
-	Position   int64
-	Market     string
-	Code       string
-	Name       string
-	Currency   string
-	Quantity   string
-	AvgPrice   string
-	LastPrice  string
-	Evaluation string
-	Purchase   string
-	ProfitLoss string
-	Leverage   sql.NullString
+	SnapshotID          string
+	Position            int64
+	Market              string
+	Code                string
+	Name                string
+	Currency            string
+	Quantity            string
+	AvgPrice            string
+	LastPrice           string
+	Evaluation          string
+	Purchase            string
+	ProfitLoss          string
+	Leverage            sql.NullString
+	DailyProfitLoss     sql.NullString
+	ProfitLossAfterCost sql.NullString
 }
 
 type SnapshotItem struct {
@@ -83,6 +223,27 @@ type SnapshotItem struct {
 	Detail     string
 }
 
+type Strategy struct {
+	ID        string
+	CreatedAt string
+	Record    string
+}
+
+type StrategyEvent struct {
+	ID         string
+	StrategyID string
+	At         string
+	Kind       string
+	Body       string
+}
+
+type Target struct {
+	AccountID string
+	Version   int64
+	SavedAt   string
+	Body      string
+}
+
 type Underlying struct {
 	Market     string
 	Code       string
@@ -90,11 +251,18 @@ type Underlying struct {
 	UpdatedAt  string
 }
 
+type WatchGroup struct {
+	Name     string
+	Position int64
+}
+
 type Watchlist struct {
-	Market  string
-	Code    string
-	Name    string
-	AddedAt string
+	Market    string
+	Code      string
+	Name      string
+	AddedAt   string
+	Position  int64
+	GroupName string
 }
 
 type Workspace struct {

@@ -35,6 +35,7 @@ type Provider struct {
 	http             *http.Client
 	listGap          time.Duration
 	closeGap         time.Duration
+	pageGap          time.Duration
 	closes           closes
 
 	// Toss keeps one valid token per client and issuing revokes the previous
@@ -45,7 +46,7 @@ type Provider struct {
 }
 
 func New(clientID, clientSecret string) *Provider {
-	return &Provider{base: baseURL, id: clientID, secret: clientSecret, listGap: listGap, closeGap: closeGap, http: &http.Client{
+	return &Provider{base: baseURL, id: clientID, secret: clientSecret, listGap: listGap, closeGap: closeGap, pageGap: pageGap, http: &http.Client{
 		Timeout: 10 * time.Second,
 		// The API does not redirect; following one could resend the secret elsewhere.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -92,8 +93,12 @@ type holding struct {
 		Amount   *decimal.Decimal `json:"amount"`
 	} `json:"marketValue"`
 	ProfitLoss struct {
-		Amount *decimal.Decimal `json:"amount"`
+		Amount    *decimal.Decimal `json:"amount"`
+		AfterCost *decimal.Decimal `json:"amountAfterCost"`
 	} `json:"profitLoss"`
+	Daily struct {
+		Amount *decimal.Decimal `json:"amount"`
+	} `json:"dailyProfitLoss"`
 }
 
 // Read fails when the holdings are unusable. Cash and the rate degrade to failed items.
@@ -136,7 +141,8 @@ func (h holding) toDomain() (domain.Holding, error) {
 	}
 	return domain.Holding{Market: m, Code: h.Symbol, Name: h.Name, Currency: c,
 		Quantity: *h.Quantity, AvgPrice: *h.Avg, LastPrice: *h.Last,
-		Evaluation: *h.Value.Amount, Purchase: *h.Value.Purchase, ProfitLoss: *h.ProfitLoss.Amount}, nil
+		Evaluation: *h.Value.Amount, Purchase: *h.Value.Purchase, ProfitLoss: *h.ProfitLoss.Amount,
+		DailyProfitLoss: h.Daily.Amount, ProfitLossAfterCost: h.ProfitLoss.AfterCost}, nil
 }
 
 func (p *Provider) cash(ctx context.Context, ref string, c domain.Currency) marketdata.CashLookup {

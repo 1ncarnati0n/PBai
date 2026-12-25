@@ -9,6 +9,15 @@ import (
 	"context"
 )
 
+const clearWatchGroups = `-- name: ClearWatchGroups :exec
+DELETE FROM watch_groups
+`
+
+func (q *Queries) ClearWatchGroups(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, clearWatchGroups)
+	return err
+}
+
 const deleteWatch = `-- name: DeleteWatch :execrows
 DELETE FROM watchlist WHERE market = ? AND code = ?
 `
@@ -26,8 +35,22 @@ func (q *Queries) DeleteWatch(ctx context.Context, arg DeleteWatchParams) (int64
 	return result.RowsAffected()
 }
 
+const insertWatchGroup = `-- name: InsertWatchGroup :exec
+INSERT INTO watch_groups (name, position) VALUES (?, ?)
+`
+
+type InsertWatchGroupParams struct {
+	Name     string
+	Position int64
+}
+
+func (q *Queries) InsertWatchGroup(ctx context.Context, arg InsertWatchGroupParams) error {
+	_, err := q.db.ExecContext(ctx, insertWatchGroup, arg.Name, arg.Position)
+	return err
+}
+
 const listWatch = `-- name: ListWatch :many
-SELECT market, code, name, added_at FROM watchlist ORDER BY added_at, market, code
+SELECT market, code, name, added_at, position, group_name FROM watchlist ORDER BY position, added_at, market, code
 `
 
 func (q *Queries) ListWatch(ctx context.Context) ([]Watchlist, error) {
@@ -44,6 +67,8 @@ func (q *Queries) ListWatch(ctx context.Context) ([]Watchlist, error) {
 			&i.Code,
 			&i.Name,
 			&i.AddedAt,
+			&i.Position,
+			&i.GroupName,
 		); err != nil {
 			return nil, err
 		}
@@ -58,8 +83,60 @@ func (q *Queries) ListWatch(ctx context.Context) ([]Watchlist, error) {
 	return items, nil
 }
 
+const listWatchGroups = `-- name: ListWatchGroups :many
+SELECT name FROM watch_groups ORDER BY position
+`
+
+func (q *Queries) ListWatchGroups(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWatchGroups)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const placeWatch = `-- name: PlaceWatch :execrows
+UPDATE watchlist SET position = ?, group_name = ? WHERE market = ? AND code = ?
+`
+
+type PlaceWatchParams struct {
+	Position  int64
+	GroupName string
+	Market    string
+	Code      string
+}
+
+func (q *Queries) PlaceWatch(ctx context.Context, arg PlaceWatchParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, placeWatch,
+		arg.Position,
+		arg.GroupName,
+		arg.Market,
+		arg.Code,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const upsertWatch = `-- name: UpsertWatch :exec
-INSERT INTO watchlist (market, code, name, added_at) VALUES (?, ?, ?, ?)
+INSERT INTO watchlist (market, code, name, added_at, position)
+VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM watchlist))
 ON CONFLICT (market, code) DO UPDATE SET name = excluded.name
 `
 

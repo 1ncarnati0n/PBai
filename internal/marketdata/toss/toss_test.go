@@ -74,7 +74,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			f.t.Errorf("%s %s: the provider must only read", r.Method, key)
 		}
-		if needs := strings.Contains(key, "holdings") || strings.Contains(key, "buying-power"); needs && r.Header.Get("X-Tossinvest-Account") != "7" {
+		if needs := strings.Contains(key, "holdings") || strings.Contains(key, "buying-power") || strings.Contains(key, "transactions") || strings.Contains(key, "commissions"); needs && r.Header.Get("X-Tossinvest-Account") != "7" {
 			f.t.Errorf("%s: account header %q", key, r.Header.Get("X-Tossinvest-Account"))
 		}
 		if !ok {

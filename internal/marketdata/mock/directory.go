@@ -39,6 +39,11 @@ func (p *Provider) listings(ctx context.Context) ([]listing, error) {
 		listing{domain.Security{Market: domain.MarketKR, Code: "069500", Name: "KODEX 200", Exchange: "KOSPI", Kind: "ETF"}, d("38500")},
 		listing{domain.Security{Market: domain.MarketUS, Code: "SPY", Name: "SPDR S&P 500 ETF", Exchange: "AMEX", Kind: "ETF"}, d("590.20")},
 		listing{domain.Security{Market: domain.MarketUS, Code: "AAPL", Name: "애플", Exchange: "NASDAQ", Kind: "STOCK"}, d("245.10")},
+		// What paper runs of strategies follow.
+		listing{domain.Security{Market: domain.MarketUS, Code: "VTI", Name: "Vanguard Total Stock Market ETF", Exchange: "AMEX", Kind: "ETF"}, d("330.40")},
+		listing{domain.Security{Market: domain.MarketUS, Code: "VEA", Name: "Vanguard FTSE Developed Markets ETF", Exchange: "AMEX", Kind: "ETF"}, d("62.15")},
+		listing{domain.Security{Market: domain.MarketUS, Code: "IEF", Name: "iShares 7-10 Year Treasury Bond ETF", Exchange: "NASDAQ", Kind: "ETF"}, d("96.80")},
+		listing{domain.Security{Market: domain.MarketUS, Code: "BIL", Name: "SPDR Bloomberg 1-3 Month T-Bill ETF", Exchange: "AMEX", Kind: "ETF"}, d("91.60")},
 	), nil
 }
 

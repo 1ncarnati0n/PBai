@@ -21,8 +21,9 @@ INSERT INTO snapshots (id, account_id, captured_at) VALUES (?, ?, ?);
 -- name: InsertHolding :exec
 INSERT INTO snapshot_holdings (
     snapshot_id, position, market, code, name, currency,
-    quantity, avg_price, last_price, evaluation, purchase, profit_loss, leverage
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    quantity, avg_price, last_price, evaluation, purchase, profit_loss, leverage,
+    daily_profit_loss, profit_loss_after_cost
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: InsertItem :exec
 INSERT INTO snapshot_items (snapshot_id, item, status, value, detail) VALUES (?, ?, ?, ?, ?);

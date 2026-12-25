@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/shopspring/decimal"
 
+	"github.com/1ncarnati0n/PBai_backEnd/internal/agent"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
 )
@@ -28,7 +29,22 @@ type Deps struct {
 	Workspaces    *workspace.Service
 	Portfolio     *app.Portfolio
 	Charts        *app.Charts
+	Lines         *app.Lines
 	Securities    *app.Securities
+	Principles    *app.Principles
+	Ledger        *app.Ledger
+	Profiles      *app.Profiles
+	Targets       *app.Targets
+	Returns       *app.Returns
+	Risk          *app.Risk
+	Alerts        *app.Alerts
+	Backtests     *app.Backtests
+	Strategies    *app.Strategies
+	Learning      *app.Learning
+	Agent         *agent.Agent
+	Research      *app.Research
+	// Recheck is told that something the alerts depend on may have changed; nil when nothing watches.
+	Recheck func()
 	// DailyCapture reports the job's state; nil when the job is off.
 	DailyCapture func() app.DailyCaptureStatus
 }
@@ -52,7 +68,18 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 	register(api, d)
 	registerPortfolio(api, d)
 	registerCharts(api, d)
+	registerLines(api, d)
 	registerSecurities(api, d)
+	registerPrinciples(api, d)
+	registerProfile(api, d)
+	registerTargets(api, d)
+	registerReturns(api, d)
+	registerAlerts(api, d)
+	registerBacktests(api, d)
+	registerStrategies(api, d)
+	registerLearning(api, d)
+	registerAgent(api, d)
+	registerResearch(api, d)
 	return api
 }
 
@@ -69,6 +96,7 @@ func NewHandler(d Deps, token string, allowedOrigins []string) http.Handler {
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusMethodNotAllowed, "method not allowed")
 	})
+	r.Use(recheck(d.Recheck))
 	NewAPI(r, d)
 	return r
 }

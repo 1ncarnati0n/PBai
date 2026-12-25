@@ -40,6 +40,9 @@ type DailyCapture struct {
 
 	mu   sync.Mutex
 	last *app.CaptureRun
+
+	// Done is told how a run went once it has stopped trying; nil is allowed.
+	Done func(ctx context.Context, run app.CaptureRun)
 }
 
 func NewDailyCapture(p Portfolio, hour, minute int, log *slog.Logger) (*DailyCapture, error) {
@@ -102,10 +105,12 @@ func (j *DailyCapture) record(ctx context.Context, t time.Time) {
 		j.mu.Unlock()
 		if state == "ok" {
 			j.log.Info("daily capture done", "attempts", n)
+			j.done(ctx, run)
 			return
 		}
 		j.log.Warn("daily capture not complete", "state", state, "attempt", n, "of", attempts, "detail", detail, "err", err)
 		if n == attempts {
+			j.done(ctx, run)
 			return
 		}
 		select {
@@ -113,6 +118,12 @@ func (j *DailyCapture) record(ctx context.Context, t time.Time) {
 			return
 		case <-time.After(retryWait):
 		}
+	}
+}
+
+func (j *DailyCapture) done(ctx context.Context, run app.CaptureRun) {
+	if j.Done != nil {
+		j.Done(ctx, run)
 	}
 }
 

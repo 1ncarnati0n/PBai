@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	barCount = 500
+	barCount = 1000
 	// ShortCode is listed too recently for the longest moving average.
 	ShortCode = "379810"
 	shortBars = 90
@@ -73,4 +73,12 @@ func (p *Provider) DailyBars(ctx context.Context, m domain.Market, code string) 
 	}
 	slices.Reverse(bars)
 	return domain.BarSet{Provider: "mock", Adjusted: true, Bars: bars}, marketdata.CheckBars(bars)
+}
+
+func (p *Provider) RecentBars(ctx context.Context, m domain.Market, code string) (domain.BarSet, error) {
+	s, err := p.DailyBars(ctx, m, code)
+	if err == nil {
+		s.Bars = s.Bars[max(0, len(s.Bars)-marketdata.RecentCount):]
+	}
+	return s, err
 }

@@ -21,6 +21,14 @@ type AccountReader interface {
 	Read(ctx context.Context, ref string) (domain.Snapshot, error)
 }
 
+// TransactionReader reads what happened in an account.
+type TransactionReader interface {
+	// Transactions gives every row, unsettled ones first, then newest first.
+	// truncated means the oldest are missing.
+	Transactions(ctx context.Context, ref string) (rows []domain.Transaction, truncated bool, err error)
+	Commissions(ctx context.Context, ref string) ([]domain.Commission, error)
+}
+
 // USD/KRW has stayed within about 700..2000 since 1997. The range rejects an
 // inverted quote (~0.0007) and most wrong pairs (USD/JPY ~150).
 var fxMin, fxMax = decimal.NewFromInt(500), decimal.NewFromInt(5000)

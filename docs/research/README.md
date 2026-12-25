@@ -17,5 +17,6 @@ PBai 화면 · 구조를 정하려고 모은 조사 보고서입니다. 각 보�
 | [ai-critique.md](ai-critique.md) | ACH · LLM 비판의 근거, 경쟁 설명을 낼 시점 (2026-12-20) | 기간 · 누락 검사는 코드로, 경쟁 설명은 요청할 때만. 결정 대기 |
 | [judgment-record.md](judgment-record.md) | 판단 노트의 확신도 · 대안 · 재검토 기록 (2026-12-20) | 확신도는 선택, 대안은 "변경"일 때만 필수, 재검토 기록은 별도. 결정 대기 |
 | [practitioner-books-notes.md](practitioner-books-notes.md) | Hilpisch 3권 · Karasan 실무서 선별 (2026-12-20) | 시연서라 결과 숫자는 근거로 안 씀. EWMA 변동성, VaR 사후검증, t+1 체결, 단순 기준 비교를 가져옴. RL 책은 범위 밖. 결정 대기 |
+| [backtest-data.md](backtest-data.md) | 백테스트용 긴 과거 자료의 출처 · 약관 · 함정 (2026-12-25) | French 자료와 연준 원자료. FRED · Tiingo 무료는 저장 금지라 제외 |
 
 Knowns UI 무료 컴포넌트는 MIT License, Copyright (c) 2026 Knowns Lab입니다. Pro 항목은 소스를 보지 않았고 공개 페이지 설명만 인용했습니다.

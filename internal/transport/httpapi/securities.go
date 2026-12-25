@@ -20,12 +20,27 @@ type WatchItemBody struct {
 	Code    string        `json:"code"`
 	Name    string        `json:"name"`
 	AddedAt time.Time     `json:"addedAt"`
+	Group   string        `json:"group" doc:"Empty when in no group"`
 }
 
 type WatchlistOutput struct {
 	Body struct {
-		Items []WatchItemBody `json:"items" doc:"In the order they were added"`
+		Groups []string        `json:"groups" doc:"In the user's order, empty ones included"`
+		Items  []WatchItemBody `json:"items" doc:"In the user's order; a new item goes last"`
 	}
+}
+
+type arrangeInput struct {
+	Body struct {
+		Groups []string         `json:"groups,omitempty" maxItems:"20" doc:"Every group in the new order; one left out is gone. None when absent"`
+		Items  []WatchPlaceBody `json:"items" maxItems:"1000" doc:"Every item of the watchlist once, in the new order"`
+	}
+}
+
+type WatchPlaceBody struct {
+	Market domain.Market `json:"market" enum:"KR,US"`
+	Code   string        `json:"code" pattern:"^[A-Za-z0-9.-]{1,16}$"`
+	Group  string        `json:"group,omitempty" doc:"One of groups; in none when empty"`
 }
 
 type QuotesOutput struct {
@@ -46,7 +61,12 @@ func registerSecurities(api huma.API, d Deps) {
 		if err != nil {
 			return nil, problem(ctx, err)
 		}
+		groups, err := d.Securities.WatchGroups(ctx)
+		if err != nil {
+			return nil, problem(ctx, err)
+		}
 		out := &WatchlistOutput{}
+		out.Body.Groups = append([]string{}, groups...)
 		out.Body.Items = make([]WatchItemBody, len(items))
 		for i, w := range items {
 			out.Body.Items[i] = WatchItemBody(w)
@@ -75,15 +95,26 @@ func registerSecurities(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{
 		OperationID: "addToWatchlist", Method: http.MethodPut, Path: "/api/v1/watchlist/{market}/{code}",
 		Summary: "Add a listed security; adding it again changes nothing", Tags: []string{"watchlist"},
-	}, func(ctx context.Context, in *symbolInput) (*WatchlistOutput, error) {
+	}, func(ctx context.Context, in *SymbolInput) (*WatchlistOutput, error) {
 		return list(ctx, d.Securities.Watch(ctx, domain.Market(in.Market), in.Code))
 	})
 
 	huma.Register(api, huma.Operation{
 		OperationID: "removeFromWatchlist", Method: http.MethodDelete, Path: "/api/v1/watchlist/{market}/{code}",
 		Summary: "Remove a security; stored charts stay", Tags: []string{"watchlist"},
-	}, func(ctx context.Context, in *symbolInput) (*WatchlistOutput, error) {
+	}, func(ctx context.Context, in *SymbolInput) (*WatchlistOutput, error) {
 		return list(ctx, d.Securities.Unwatch(ctx, domain.Market(in.Market), in.Code))
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "arrangeWatchlist", Method: http.MethodPut, Path: "/api/v1/watchlist",
+		Summary: "Put the watchlist in a new order and grouping; 409 when it does not name exactly the current items", Tags: []string{"watchlist"},
+	}, func(ctx context.Context, in *arrangeInput) (*WatchlistOutput, error) {
+		order := make([]domain.WatchPlace, len(in.Body.Items))
+		for i, p := range in.Body.Items {
+			order[i] = domain.WatchPlace{WatchKey: domain.WatchKey{Market: p.Market, Code: p.Code}, Group: p.Group}
+		}
+		return list(ctx, d.Securities.Arrange(ctx, in.Body.Groups, order))
 	})
 
 	huma.Register(api, huma.Operation{
