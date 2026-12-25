@@ -40,7 +40,17 @@ func newServer(t *testing.T) *httptest.Server {
 	securities := app.NewSecurities(mock.New(), mock.New(), store)
 	principles := app.NewPrinciples(store, portfolio)
 	ledger := app.NewLedger(mock.New(), portfolio, securities)
-	h := NewHandler(Deps{Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: portfolio, Charts: app.NewCharts(mock.New(), store, "mock"), Lines: app.NewLines(store), Securities: securities, Ledger: ledger, Returns: app.NewReturns(ledger, store), Profiles: app.NewProfiles(store), Principles: principles, Targets: app.NewTargets(store, portfolio, principles)}, token, []string{origin})
+	targets, risk := app.NewTargets(store, portfolio, principles), app.NewRisk(ledger)
+	alerts := app.NewAlerts(store, portfolio, targets, principles, risk)
+	recheck := func() { // at once, so that a test sees what came of it
+		accounts, _ := portfolio.Accounts(context.Background())
+		for _, a := range accounts {
+			if err := alerts.Check(context.Background(), a.ID); err != nil && !errors.Is(err, app.ErrNotFound) {
+				t.Error(err)
+			}
+		}
+	}
+	h := NewHandler(Deps{Risk: risk, Alerts: alerts, Recheck: recheck, Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: portfolio, Charts: app.NewCharts(mock.New(), store, "mock"), Lines: app.NewLines(store), Securities: securities, Ledger: ledger, Returns: app.NewReturns(ledger, store), Profiles: app.NewProfiles(store), Principles: principles, Targets: targets}, token, []string{origin})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv

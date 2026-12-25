@@ -15,6 +15,7 @@ import (
 type Flow struct {
 	Day time.Time
 	KRW decimal.Decimal
+	At  time.Time // when it was booked; the start of Day when that is not known
 }
 
 // Flows lists the settled deposits and withdrawals booked up to asOf, oldest
@@ -39,15 +40,19 @@ func Flows(rows []domain.Transaction, asOf time.Time, zone *time.Location) []Flo
 		if t.Type == domain.TxWithdrawal {
 			v = v.Neg()
 		}
-		date := t.Date
-		if t.At != nil {
-			date = t.At.In(zone).Format(time.DateOnly)
+		at := t.At
+		if at == nil {
+			day, err := time.ParseInLocation(time.DateOnly, t.Date, zone)
+			if err != nil {
+				continue
+			}
+			at = &day
 		}
-		if day, err := time.Parse(time.DateOnly, date); err == nil {
-			out = append(out, Flow{day, v})
+		if day, err := time.Parse(time.DateOnly, at.In(zone).Format(time.DateOnly)); err == nil {
+			out = append(out, Flow{Day: day, KRW: v, At: *at})
 		}
 	}
-	slices.SortStableFunc(out, func(a, b Flow) int { return a.Day.Compare(b.Day) })
+	slices.SortStableFunc(out, func(a, b Flow) int { return a.At.Compare(b.At) })
 	return out
 }
 

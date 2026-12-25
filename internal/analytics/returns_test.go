@@ -13,7 +13,7 @@ var day0 = time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC) // neither 2025 nor 2026 
 
 func flows(pairs ...int) (out []Flow) {
 	for i := 0; i < len(pairs); i += 2 {
-		out = append(out, Flow{day0.AddDate(0, 0, pairs[i]), decimal.NewFromInt(int64(pairs[i+1]))})
+		out = append(out, Flow{Day: day0.AddDate(0, 0, pairs[i]), KRW: decimal.NewFromInt(int64(pairs[i+1])), At: day0.AddDate(0, 0, pairs[i])})
 	}
 	return out
 }

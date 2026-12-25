@@ -69,6 +69,87 @@
         ],
         "type": "object"
       },
+      "Alert": {
+        "additionalProperties": false,
+        "properties": {
+          "accountId": {
+            "description": "Empty when it is not about one account",
+            "type": "string"
+          },
+          "closedAt": {
+            "description": "When it was over; null while it goes on",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "drawdown",
+              "risk_cap",
+              "concentration",
+              "drift",
+              "capture"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "The figures as they were when it opened",
+            "type": "string"
+          },
+          "openedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "readAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "description": "What within the kind, such as an underlying's id; may be empty",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "accountId",
+          "kind",
+          "subject",
+          "message",
+          "openedAt",
+          "closedAt",
+          "readAt"
+        ],
+        "type": "object"
+      },
+      "AlertsView": {
+        "additionalProperties": false,
+        "properties": {
+          "alerts": {
+            "description": "Open ones first, then the newest; at most 100",
+            "items": {
+              "$ref": "#/components/schemas/Alert"
+            },
+            "type": "array"
+          },
+          "unread": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "alerts",
+          "unread"
+        ],
+        "type": "object"
+      },
       "ArrangeInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -2594,6 +2675,14 @@
             "pattern": "^[0-9]{1,3}([.][0-9]{1,2})?$",
             "type": "string"
           },
+          "drawdownAlertPct": {
+            "description": "Tell the user when the account is this far below its highest point, in percent. Null or absent: 10",
+            "pattern": "^[0-9]{1,2}([.][0-9]{1,2})?$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "emergencyMonths": {
             "format": "int64",
             "maximum": 60,
@@ -3043,6 +3132,23 @@
         ],
         "type": "object"
       },
+      "ReadAlertsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "description": "Alerts the user has seen",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
       "RecentView": {
         "additionalProperties": false,
         "properties": {
@@ -3180,6 +3286,47 @@
         ],
         "type": "object"
       },
+      "Risk": {
+        "additionalProperties": false,
+        "properties": {
+          "drawdownPct": {
+            "description": "Now against the highest point on record; 0 at the top, negative below it",
+            "type": "string"
+          },
+          "maxDrawdownPct": {
+            "description": "Deepest fall on record. Not a limit on what may come",
+            "type": "string"
+          },
+          "maxPeakDate": {
+            "description": "Empty when it never fell",
+            "type": "string"
+          },
+          "maxTroughDate": {
+            "description": "Empty when it never fell",
+            "type": "string"
+          },
+          "peakDate": {
+            "description": "Day of that highest point",
+            "type": "string"
+          },
+          "volatilityPct": {
+            "description": "Per year, over the last 90 days; null under 20 records in them",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "drawdownPct",
+          "peakDate",
+          "maxDrawdownPct",
+          "maxPeakDate",
+          "maxTroughDate",
+          "volatilityPct"
+        ],
+        "type": "object"
+      },
       "RiskCap": {
         "additionalProperties": false,
         "properties": {
@@ -3240,6 +3387,38 @@
           "riskyKrw",
           "riskyPct",
           "over"
+        ],
+        "type": "object"
+      },
+      "RiskView": {
+        "additionalProperties": false,
+        "properties": {
+          "asOf": {
+            "description": "The last record used",
+            "format": "date-time",
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/Decision",
+            "description": "withheld: risk is absent"
+          },
+          "records": {
+            "description": "Days on record, one each",
+            "format": "int64",
+            "type": "integer"
+          },
+          "risk": {
+            "$ref": "#/components/schemas/Risk"
+          },
+          "since": {
+            "description": "Korean day of the first record; empty without one",
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "records",
+          "decision"
         ],
         "type": "object"
       },
@@ -4103,6 +4282,50 @@
         ]
       }
     },
+    "/api/v1/accounts/{account}/risk": {
+      "get": {
+        "operationId": "getRisk",
+        "parameters": [
+          {
+            "description": "Account id from listAccounts",
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "description": "Account id from listAccounts",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RiskView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "How far the account is below its highest point, and how much it moves, without deposits",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
     "/api/v1/accounts/{account}/snapshots": {
       "post": {
         "operationId": "captureSnapshot",
@@ -4237,7 +4460,7 @@
             "description": "Error"
           }
         },
-        "summary": "Save a new version; earlier versions stay. 409 when another version was saved first, 428 when targets above the risk cap need confirmed",
+        "summary": "Save a new version; earlier versions stay. 409 when another version was saved first, 428 when targets above the risk cap need confirmed, 423 when they add risk while the account is falling",
         "tags": [
           "targets"
         ]
@@ -4309,6 +4532,78 @@
         "summary": "How to split money over what is short of its target, without selling; saves and orders nothing",
         "tags": [
           "targets"
+        ]
+      }
+    },
+    "/api/v1/alerts": {
+      "get": {
+        "operationId": "listAlerts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertsView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "What the server noticed about the user's own rules and its daily record",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/api/v1/alerts/read": {
+      "post": {
+        "operationId": "readAlerts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadAlertsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertsView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Mark alerts as read; they stay listed",
+        "tags": [
+          "alerts"
         ]
       }
     },
@@ -5347,7 +5642,7 @@
             "description": "Error"
           }
         },
-        "summary": "Save a new version; earlier versions stay. 409 when another version was saved first, 428 when raising the risk cap needs confirmed",
+        "summary": "Save a new version; earlier versions stay. 409 when another version was saved first, 428 when raising the risk cap needs confirmed, 423 when it has to wait while the account is falling",
         "tags": [
           "principles"
         ]

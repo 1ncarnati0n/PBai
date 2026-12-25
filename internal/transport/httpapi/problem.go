@@ -32,6 +32,8 @@ func problem(ctx context.Context, err error) error {
 		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, app.ErrNeedsConfirmation):
 		return huma.NewError(http.StatusPreconditionRequired, err.Error())
+	case errors.Is(err, app.ErrCooling):
+		return huma.NewError(http.StatusLocked, err.Error())
 	case errors.Is(err, app.ErrUnavailable):
 		return huma.Error503ServiceUnavailable(err.Error())
 	}

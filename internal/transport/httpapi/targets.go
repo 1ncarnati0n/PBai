@@ -48,7 +48,7 @@ func registerTargets(api huma.API, d Deps) {
 
 	huma.Register(api, huma.Operation{
 		OperationID: "putTargets", Method: http.MethodPut, Path: "/api/v1/accounts/{account}/targets",
-		Summary: "Save a new version; earlier versions stay. 409 when another version was saved first, 428 when targets above the risk cap need confirmed", Tags: []string{"targets"},
+		Summary: "Save a new version; earlier versions stay. 409 when another version was saved first, 428 when targets above the risk cap need confirmed, 423 when they add risk while the account is falling", Tags: []string{"targets"},
 	}, func(ctx context.Context, in *putTargetsInput) (*TargetsOutput, error) {
 		v, err := d.Targets.Save(ctx, in.Account, in.Body.BaseVersion, in.Body.Targets, in.Body.Confirmed)
 		if err != nil {

@@ -85,25 +85,32 @@ func run(log *slog.Logger) error {
 		}
 	}()
 
+	principles := app.NewPrinciples(store, portfolio)
+	targets := app.NewTargets(store, portfolio, principles)
+	ledger := app.NewLedger(provider, portfolio, securities)
+	risk := app.NewRisk(ledger)
+	alerts := app.NewAlerts(store, portfolio, targets, principles, risk)
+	watch := jobs.NewWatch(portfolio, alerts, log)
+	go watch.Run(ctx)
+
 	var dailyStatus func() app.DailyCaptureStatus
 	if hour, minute, on, _ := cfg.DailyCaptureAt(); on {
 		daily, err := jobs.NewDailyCapture(portfolio, hour, minute, log)
 		if err != nil {
 			return err
 		}
-		dailyStatus = daily.Status
+		dailyStatus, daily.Done = daily.Status, watch.Captured
 		go daily.Run(ctx)
 	}
 
-	principles := app.NewPrinciples(store, portfolio)
-	ledger := app.NewLedger(provider, portfolio, securities)
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: httpapi.NewHandler(httpapi.Deps{
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
-			Charts: app.NewCharts(provider, store, cfg.Source), Lines: app.NewLines(store), Securities: securities, Principles: principles, Targets: app.NewTargets(store, portfolio, principles),
+			Charts: app.NewCharts(provider, store, cfg.Source), Lines: app.NewLines(store), Securities: securities, Principles: principles, Targets: targets,
 			Ledger: ledger, Returns: app.NewReturns(ledger, store), Profiles: app.NewProfiles(store), DailyCapture: dailyStatus,
+			Risk: risk, Alerts: alerts, Recheck: watch.Recheck,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

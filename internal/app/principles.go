@@ -24,6 +24,7 @@ var (
 
 // PrinciplesStore keeps every version. Reads list the newest first.
 type PrinciplesStore interface {
+	CoolingStore
 	AddPrinciples(ctx context.Context, r domain.PrinciplesRevision) error
 	PrinciplesHistory(ctx context.Context) ([]domain.PrinciplesRevision, error)
 }
@@ -178,6 +179,9 @@ func (s *Principles) Save(ctx context.Context, base int64, p domain.Principles, 
 			return PrinciplesView{}, err
 		}
 	}
+	if err := s.checkFall(ctx, history, p, b); err != nil {
+		return PrinciplesView{}, err
+	}
 	r := domain.PrinciplesRevision{Version: base + 1, SavedAt: s.now().UTC(), Principles: p}
 	if err := s.store.AddPrinciples(ctx, r); err != nil {
 		return PrinciplesView{}, err
@@ -185,9 +189,16 @@ func (s *Principles) Save(ctx context.Context, base int64, p domain.Principles, 
 	return PrinciplesView{Version: r.Version, SavedAt: &r.SavedAt, Principles: p, Assessment: s.assess(p, b)}, nil
 }
 
-// checkRaise compares p with the last version that had a cap, so that blanking
-// a field and filling it again does not slip past. Both are computed on p's
-// accounts: only the rules are compared, not a changed balance.
+// drawdownAlert is the fall that opens an alert, suggested until something is saved.
+func (s *Principles) drawdownAlert(ctx context.Context) (decimal.Decimal, error) {
+	history, err := s.store.PrinciplesHistory(ctx)
+	if err != nil || len(history) == 0 {
+		return domain.DefaultPrinciples().DrawdownAlert(), err
+	}
+	return history[0].Principles.DrawdownAlert(), nil
+}
+
+// checkRaise asks for a confirmation, unless the user has turned that off.
 func (s *Principles) checkRaise(history []domain.PrinciplesRevision, p domain.Principles, b brokerage) error {
 	if len(history) == 0 || !history[0].Principles.ConfirmCapRaises {
 		return nil
@@ -195,12 +206,39 @@ func (s *Principles) checkRaise(history []domain.PrinciplesRevision, p domain.Pr
 	if !p.ConfirmCapRaises {
 		return fmt.Errorf("%w: 상한을 올릴 때 묻지 않도록 바꿉니다", ErrNeedsConfirmation)
 	}
+	if what, _ := s.raised(history, p, b); what != "" {
+		return fmt.Errorf("%w: %s", ErrNeedsConfirmation, what)
+	}
+	return nil
+}
+
+// checkFall holds back a raised cap, or a later warning, while the account is falling.
+func (s *Principles) checkFall(ctx context.Context, history []domain.PrinciplesRevision, p domain.Principles, b brokerage) error {
+	if len(history) == 0 {
+		return nil
+	}
+	if what, level := s.raised(history, p, b); what != "" {
+		if err := cool(ctx, s.store, s.now(), "principles.cap", level); err != nil {
+			return err
+		}
+	}
+	if next := p.DrawdownAlert(); next.GreaterThan(history[0].Principles.DrawdownAlert()) {
+		return cool(ctx, s.store, s.now(), "principles.drawdown_alert", &next)
+	}
+	return nil
+}
+
+// raised says how p raises the risk cap, "" when it does not, and the new cap
+// when it can be computed. It compares p with the last version that had a cap,
+// so that blanking a field and filling it again does not slip past. Both are
+// computed on p's accounts: only the rules are compared, not a changed balance.
+func (s *Principles) raised(history []domain.PrinciplesRevision, p domain.Principles, b brokerage) (string, *decimal.Decimal) {
 	next := s.assess(p, b).RiskCap
 	if next == nil {
 		if loosened(history[0].Principles, p) {
-			return fmt.Errorf("%w: 지금은 상한을 계산할 수 없지만, 상한이 올라가는 쪽으로 기준을 바꿉니다", ErrNeedsConfirmation)
+			return "지금은 상한을 계산할 수 없지만, 상한이 올라가는 쪽으로 기준을 바꿉니다", nil
 		}
-		return nil
+		return "", nil
 	}
 	for _, r := range history {
 		old := r.Principles
@@ -210,11 +248,11 @@ func (s *Principles) checkRaise(history []domain.PrinciplesRevision, p domain.Pr
 			continue
 		}
 		if next.CapPct.GreaterThan(prev.CapPct) {
-			return fmt.Errorf("%w: 위험자산 상한이 %s%%에서 %s%%로 올라갑니다", ErrNeedsConfirmation, prev.CapPct, next.CapPct)
+			return fmt.Sprintf("위험자산 상한이 %s%%에서 %s%%로 올라갑니다", prev.CapPct, next.CapPct), &next.CapPct
 		}
-		return nil
+		return "", nil
 	}
-	return nil
+	return "", nil
 }
 
 // loosened: some rule moved in the direction that raises the cap. It decides
@@ -387,6 +425,9 @@ func (s *Principles) check(p domain.Principles) error {
 	hundred := decimal.NewFromInt(100)
 	if p.CrashPct.LessThan(decimal.NewFromInt(10)) || p.CrashPct.GreaterThan(hundred) {
 		return invalid("가정 급락률은 10%% 이상 100%% 이하여야 합니다")
+	}
+	if d := p.DrawdownAlert(); d.LessThan(decimal.NewFromInt(3)) || d.GreaterThan(decimal.NewFromInt(50)) {
+		return invalid("낙폭 알림 기준은 3%% 이상 50%% 이하여야 합니다")
 	}
 	if p.SatelliteMaxPct.IsNegative() || p.SatelliteMaxPct.GreaterThan(hundred) {
 		return invalid("적극적 투자 최대 비중은 0%% 이상 100%% 이하여야 합니다")

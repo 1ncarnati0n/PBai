@@ -50,7 +50,7 @@ func registerPrinciples(api huma.API, d Deps) {
 
 	huma.Register(api, huma.Operation{
 		OperationID: "putPrinciples", Method: http.MethodPut, Path: "/api/v1/principles",
-		Summary: "Save a new version; earlier versions stay. 409 when another version was saved first, 428 when raising the risk cap needs confirmed", Tags: []string{"principles"},
+		Summary: "Save a new version; earlier versions stay. 409 when another version was saved first, 428 when raising the risk cap needs confirmed, 423 when it has to wait while the account is falling", Tags: []string{"principles"},
 	}, func(ctx context.Context, in *putPrinciplesInput) (*PrinciplesOutput, error) {
 		v, err := d.Principles.Save(ctx, in.Body.BaseVersion, in.Body.Principles, in.Body.Confirmed)
 		if err != nil {

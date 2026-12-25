@@ -35,6 +35,10 @@ type Deps struct {
 	Profiles      *app.Profiles
 	Targets       *app.Targets
 	Returns       *app.Returns
+	Risk          *app.Risk
+	Alerts        *app.Alerts
+	// Recheck is told that something the alerts depend on may have changed; nil when nothing watches.
+	Recheck func()
 	// DailyCapture reports the job's state; nil when the job is off.
 	DailyCapture func() app.DailyCaptureStatus
 }
@@ -64,6 +68,7 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 	registerProfile(api, d)
 	registerTargets(api, d)
 	registerReturns(api, d)
+	registerAlerts(api, d)
 	return api
 }
 
@@ -80,6 +85,7 @@ func NewHandler(d Deps, token string, allowedOrigins []string) http.Handler {
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusMethodNotAllowed, "method not allowed")
 	})
+	r.Use(recheck(d.Recheck))
 	NewAPI(r, d)
 	return r
 }

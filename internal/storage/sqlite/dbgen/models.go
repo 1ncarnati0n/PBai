@@ -15,6 +15,17 @@ type Account struct {
 	CreatedAt   string
 }
 
+type Alert struct {
+	ID        string
+	AccountID string
+	Kind      string
+	Subject   string
+	Message   string
+	OpenedAt  string
+	ClosedAt  sql.NullString
+	ReadAt    sql.NullString
+}
+
 type Bar struct {
 	SetID     string
 	TradeDate string
@@ -79,6 +90,13 @@ type Profile struct {
 	Name       string
 	BirthYear  sql.NullInt64
 	IncomeBand string
+}
+
+type RiskRequest struct {
+	ID          string
+	Subject     string
+	Level       sql.NullString
+	RequestedAt string
 }
 
 type Snapshot struct {

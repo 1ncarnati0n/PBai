@@ -15,6 +15,7 @@ import (
 )
 
 type TargetsStore interface {
+	CoolingStore
 	AddTargets(ctx context.Context, r domain.TargetsRevision) error
 	LatestTargets(ctx context.Context, accountID string) (domain.TargetsRevision, error)
 }
@@ -92,6 +93,11 @@ func (s *Targets) Save(ctx context.Context, accountID string, base int64, t doma
 	}
 	if v.Cap.Over && !confirmed {
 		return TargetsView{}, fmt.Errorf("%w: 이 목표대로면 위험자산이 금융자산의 %s%%로, 투자 원칙의 상한 %s%%를 넘습니다", ErrNeedsConfirmation, v.Cap.TargetRiskyPct, v.Cap.CapPct)
+	}
+	if next := invested(t); latest.Version > 0 && next.GreaterThan(invested(latest.Targets)) {
+		if err := cool(ctx, s.store, s.now(), "targets:"+accountID, &next); err != nil {
+			return TargetsView{}, err
+		}
 	}
 	return v, s.store.AddTargets(ctx, rev)
 }
@@ -178,18 +184,23 @@ func (s *Targets) view(ctx context.Context, p PortfolioView, rev domain.TargetsR
 		for _, h := range p.Holdings {
 			risky = risky.Sub(h.EvaluationKRW)
 		}
-		invested := decimal.NewFromInt(100)
-		for _, l := range rev.Targets.Lines {
-			if l.ID == domain.TargetCash {
-				invested = invested.Sub(l.Pct)
-			}
-		}
-		risky = risky.Add(p.TotalKRW.Mul(invested).Div(decimal.NewFromInt(100)))
+		risky = risky.Add(p.TotalKRW.Mul(invested(rev.Targets)).Div(decimal.NewFromInt(100)))
 		share := risky.Mul(decimal.NewFromInt(100)).Div(c.AssetsKRW)
 		shown := share.Round(2)
 		v.Cap.CapPct, v.Cap.TargetRiskyPct, v.Cap.Over = &c.CapPct, &shown, share.GreaterThan(c.CapPct)
 	}
 	return v, nil
+}
+
+// invested is the share the targets put into anything but cash.
+func invested(t domain.Targets) decimal.Decimal {
+	pct := decimal.NewFromInt(100)
+	for _, l := range t.Lines {
+		if l.ID == domain.TargetCash {
+			pct = pct.Sub(l.Pct)
+		}
+	}
+	return pct
 }
 
 func (s *Targets) check(ctx context.Context, p PortfolioView, t domain.Targets) error {

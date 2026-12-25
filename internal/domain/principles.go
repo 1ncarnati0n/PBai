@@ -18,6 +18,8 @@ type Principles struct {
 	CrashPct         decimal.Decimal  `json:"crashPct" pattern:"^[0-9]{1,3}([.][0-9]{1,2})?$" doc:"Assumed fall of risky assets in a crash, in percent"`
 	ConfirmCapRaises bool             `json:"confirmCapRaises" doc:"Ask before saving anything that raises the cap on risky assets"`
 
+	DrawdownAlertPct *decimal.Decimal `json:"drawdownAlertPct,omitempty" nullable:"true" pattern:"^[0-9]{1,2}([.][0-9]{1,2})?$" doc:"Tell the user when the account is this far below its highest point, in percent. Null or absent: 10"`
+
 	SatelliteMaxPct decimal.Decimal `json:"satelliteMaxPct" pattern:"^[0-9]{1,3}([.][0-9]{1,2})?$" doc:"Largest share for rule-based active strategies, in percent"`
 
 	OutsideAccounts []OutsideAccount `json:"outsideAccounts" minItems:"4" maxItems:"4" doc:"One entry per kind; the provider does not report these"`
@@ -63,6 +65,15 @@ const (
 	AutoBacktest StrategyAutomation = "backtest"
 	AutoPaper    StrategyAutomation = "paper"
 )
+
+// DrawdownAlert is the fall that opens an alert. Versions saved before the
+// setting existed use the suggested value.
+func (p Principles) DrawdownAlert() decimal.Decimal {
+	if p.DrawdownAlertPct == nil {
+		return decimal.NewFromInt(10)
+	}
+	return *p.DrawdownAlertPct
+}
 
 // PrinciplesRevision is one saved version. Versions start at 1 and are never rewritten.
 type PrinciplesRevision struct {
