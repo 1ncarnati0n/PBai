@@ -12,6 +12,8 @@ type Index struct{}
 
 func New() Index { return Index{} }
 
+const page = "https://example.com/invented"
+
 var papers = []domain.Paper{
 	{ID: "doi:10.0000/pbai.trend", Title: "Invented Paper on Trend Rules", Venue: "지어낸 학술지", Published: "2026-11-02", Kind: "journal",
 		Abstract: "This abstract is invented for testing. A ten-month moving average rule reduced the drawdown of a stock and bond portfolio, at the cost of a lower return in rising markets."},
@@ -26,7 +28,7 @@ func (Index) Recent(context.Context, time.Time) ([]domain.Paper, error) {
 	out := make([]domain.Paper, 2)
 	for i := range out {
 		out[i] = papers[i]
-		out[i].Authors = []string{"지어낸 저자"}
+		out[i].Authors, out[i].URL = []string{"지어낸 저자"}, page
 	}
 	return out, nil
 }
@@ -34,7 +36,7 @@ func (Index) Recent(context.Context, time.Time) ([]domain.Paper, error) {
 func (Index) Find(_ context.Context, id string) (domain.Paper, error) {
 	for _, p := range papers {
 		if p.ID == id {
-			p.Authors = []string{"지어낸 저자"}
+			p.Authors, p.URL = []string{"지어낸 저자"}, page
 			return p, nil
 		}
 	}

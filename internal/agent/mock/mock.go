@@ -50,7 +50,7 @@ func (p *proposer) Next(ctx context.Context, in agent.Input) (agent.Reply, error
 		list := []m{}
 		if f := sourceRE.FindStringSubmatch(in.Text); f != nil {
 			quote := []rune(f[3])
-			list = append(list, candidate("지어낸 후보: 추세로 줄이기", 60, 10, f[1], f[2], string(quote[:min(len(quote), 160)])))
+			list = append(list, candidate("지어낸 후보: 추세로 줄이기", 50, 12, f[1], f[2], string(quote[:min(len(quote), 160)])))
 		}
 		list = append(list, candidate("지어낸 후보: 없는 논문", 80, 0, "doi:10.0000/does.not.exist", "A Paper That Was Never Written", "This sentence was never printed anywhere at all."))
 		text, err := json.Marshal(m{"none": "", "candidates": list})
