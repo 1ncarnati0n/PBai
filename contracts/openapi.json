@@ -69,6 +69,26 @@
         ],
         "type": "object"
       },
+      "AgentLimitInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "description": "Version the change was made on; 0 before the first save",
+            "format": "int64",
+            "type": "integer"
+          },
+          "limitUsd": {
+            "description": "Dollars for a calendar month",
+            "pattern": "^[0-9]{1,4}([.][0-9]{1,2})?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base",
+          "limitUsd"
+        ],
+        "type": "object"
+      },
       "Alert": {
         "additionalProperties": false,
         "properties": {
@@ -151,6 +171,27 @@
         ],
         "type": "object"
       },
+      "AnswerLessonInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "choice": {
+            "description": "Index into the question's choices",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key": {
+            "description": "From the question",
+            "maxLength": 60,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "choice"
+        ],
+        "type": "object"
+      },
       "ApproveInput": {
         "additionalProperties": false,
         "properties": {
@@ -204,6 +245,37 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "AskInput": {
+        "additionalProperties": false,
+        "properties": {
+          "accountId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "conversationId": {
+            "description": "Of an earlier run, to go on from it; empty starts anew",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "question": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "topic": {
+            "description": "The lesson the user is on; its question goes along so that the agent can give a hint. May be empty",
+            "maxLength": 40,
+            "type": "string"
+          }
+        },
+        "required": [
+          "accountId",
+          "conversationId",
+          "question",
+          "topic"
         ],
         "type": "object"
       },
@@ -1984,6 +2056,41 @@
         },
         "type": "object"
       },
+      "Fact": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "description": "An amount of money: its value was not sent to the model",
+            "type": "boolean"
+          },
+          "asOf": {
+            "description": "Korean day; may be empty",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "source": {
+            "description": "Where it comes from",
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "value",
+          "amount",
+          "source",
+          "asOf"
+        ],
+        "type": "object"
+      },
       "Gain": {
         "additionalProperties": false,
         "properties": {
@@ -2557,6 +2664,21 @@
         ],
         "type": "object"
       },
+      "LearningView": {
+        "additionalProperties": false,
+        "properties": {
+          "topics": {
+            "items": {
+              "$ref": "#/components/schemas/LessonStanding"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "topics"
+        ],
+        "type": "object"
+      },
       "LedgerEntry": {
         "additionalProperties": false,
         "properties": {
@@ -2784,6 +2906,208 @@
           "dividendsKrw",
           "interestKrw",
           "costsKrw"
+        ],
+        "type": "object"
+      },
+      "LessonQuestion": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "description": "Where its figures come from",
+            "type": "string"
+          },
+          "choices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "key": {
+            "description": "Send it back with the answer",
+            "type": "string"
+          },
+          "own": {
+            "description": "The figures are the account's",
+            "type": "boolean"
+          },
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "prompt",
+          "choices",
+          "basis",
+          "own"
+        ],
+        "type": "object"
+      },
+      "LessonResult": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "chosen": {
+            "type": "string"
+          },
+          "helped": {
+            "description": "It does not count towards knowing it",
+            "type": "boolean"
+          },
+          "prompt": {
+            "description": "The question that was answered",
+            "type": "string"
+          },
+          "right": {
+            "type": "boolean"
+          },
+          "working": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt",
+          "right",
+          "chosen",
+          "answer",
+          "working",
+          "helped"
+        ],
+        "type": "object"
+      },
+      "LessonStanding": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "daysNeeded": {
+            "description": "rightDays that make it known",
+            "format": "int64",
+            "type": "integer"
+          },
+          "due": {
+            "description": "Time to try it again",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "nextDate": {
+            "description": "Korean day to try it again; empty when new",
+            "type": "string"
+          },
+          "rightDays": {
+            "description": "Days on which it was answered right without help",
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "description": "known: answered right without help on enough separate days, and the last time too",
+            "enum": [
+              "new",
+              "learning",
+              "known"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "why": {
+            "description": "What knowing it is good for",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "why",
+          "state",
+          "answers",
+          "rightDays",
+          "daysNeeded",
+          "due",
+          "nextDate"
+        ],
+        "type": "object"
+      },
+      "LessonView": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "daysNeeded": {
+            "description": "rightDays that make it known",
+            "format": "int64",
+            "type": "integer"
+          },
+          "due": {
+            "description": "Time to try it again",
+            "type": "boolean"
+          },
+          "helped": {
+            "description": "The explanation, the agent or an answer was seen today, so an answer now is practice",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "nextDate": {
+            "description": "Korean day to try it again; empty when new",
+            "type": "string"
+          },
+          "question": {
+            "$ref": "#/components/schemas/LessonQuestion"
+          },
+          "result": {
+            "$ref": "#/components/schemas/LessonResult",
+            "description": "Only right after an answer"
+          },
+          "rightDays": {
+            "description": "Days on which it was answered right without help",
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "description": "known: answered right without help on enough separate days, and the last time too",
+            "enum": [
+              "new",
+              "learning",
+              "known"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "description": "The explanation, in paragraphs; empty until it was opened today",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "why": {
+            "description": "What knowing it is good for",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "helped",
+          "text",
+          "id",
+          "title",
+          "why",
+          "state",
+          "answers",
+          "rightDays",
+          "daysNeeded",
+          "due",
+          "nextDate"
         ],
         "type": "object"
       },
@@ -4154,6 +4478,111 @@
         ],
         "type": "object"
       },
+      "RunView": {
+        "additionalProperties": false,
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "answer": {
+            "items": {
+              "$ref": "#/components/schemas/Segment"
+            },
+            "type": "array"
+          },
+          "conversationId": {
+            "type": "string"
+          },
+          "costKnown": {
+            "description": "False when a call's cost never came back and its most is counted",
+            "type": "boolean"
+          },
+          "costUsd": {
+            "type": "string"
+          },
+          "facts": {
+            "description": "The figures the answer cites",
+            "items": {
+              "$ref": "#/components/schemas/Fact"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "model": {
+            "description": "Who answered",
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why there is no answer; empty otherwise",
+            "type": "string"
+          },
+          "startedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "description": "stopped: by the spending limit. interrupted: the server went down",
+            "enum": [
+              "running",
+              "done",
+              "failed",
+              "stopped",
+              "cancelled",
+              "interrupted"
+            ],
+            "type": "string"
+          },
+          "steps": {
+            "description": "What was handed to the model, in order",
+            "items": {
+              "$ref": "#/components/schemas/Step"
+            },
+            "type": "array"
+          },
+          "topic": {
+            "description": "The lesson it was about; may be empty",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "conversationId",
+          "accountId",
+          "topic",
+          "startedAt",
+          "question",
+          "state",
+          "reason",
+          "answer",
+          "facts",
+          "steps",
+          "model",
+          "costUsd",
+          "costKnown"
+        ],
+        "type": "object"
+      },
+      "RunsView": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Newest first; at most 50",
+            "items": {
+              "$ref": "#/components/schemas/RunView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "SMALine": {
         "additionalProperties": false,
         "properties": {
@@ -4232,6 +4661,106 @@
           "name",
           "exchange",
           "kind"
+        ],
+        "type": "object"
+      },
+      "Segment": {
+        "additionalProperties": false,
+        "properties": {
+          "fact": {
+            "description": "Id of the fact; empty for other kinds",
+            "type": "string"
+          },
+          "kind": {
+            "description": "fact: the server's figure. example: a made-up one, marked so. removed: a figure without evidence stood here",
+            "enum": [
+              "text",
+              "fact",
+              "example",
+              "removed"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "description": "Empty when removed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text",
+          "fact"
+        ],
+        "type": "object"
+      },
+      "StatusView": {
+        "additionalProperties": false,
+        "properties": {
+          "invented": {
+            "description": "Answers are made up and cost nothing",
+            "type": "boolean"
+          },
+          "limitUsd": {
+            "description": "For a calendar month, Korean time",
+            "type": "string"
+          },
+          "model": {
+            "description": "Empty when none is set up",
+            "type": "string"
+          },
+          "ready": {
+            "description": "A question can be asked now",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "Why not; empty when ready",
+            "type": "string"
+          },
+          "running": {
+            "description": "Id of the run under way; empty for none",
+            "type": "string"
+          },
+          "spentUsd": {
+            "description": "This month. A call whose cost never came back counts as the most it could cost",
+            "type": "string"
+          },
+          "version": {
+            "description": "Of the settings; 0 before the first save",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ready",
+          "reason",
+          "model",
+          "invented",
+          "version",
+          "limitUsd",
+          "spentUsd",
+          "running"
+        ],
+        "type": "object"
+      },
+      "Step": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "text": {
+            "description": "As it was sent",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "label",
+          "text"
         ],
         "type": "object"
       },
@@ -5624,6 +6153,230 @@
         ]
       }
     },
+    "/api/v1/agent": {
+      "get": {
+        "operationId": "getAgent",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Whether a question can be asked, and what this month has cost",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/limit": {
+      "put": {
+        "operationId": "setAgentLimit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentLimitInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change the monthly limit",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/runs": {
+      "get": {
+        "operationId": "listAgentRuns",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunsView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "The latest questions with their answers",
+        "tags": [
+          "agent"
+        ]
+      },
+      "post": {
+        "operationId": "askAgent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Ask a question. Returns at once with the run under way; may cost money. 409 when one is under way or the limit is reached",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/runs/{id}": {
+      "get": {
+        "operationId": "getAgentRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "One run, as far as it is",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/runs/{id}/cancel": {
+      "post": {
+        "operationId": "cancelAgentRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Stop a run. What was already called is still paid for",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
     "/api/v1/alerts": {
       "get": {
         "operationId": "listAlerts",
@@ -6806,6 +7559,200 @@
         "summary": "Whether the server records the account by itself each day, and how the last run went",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/v1/learning": {
+      "get": {
+        "operationId": "listLessons",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LearningView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Every lesson and how well it is known",
+        "tags": [
+          "learning"
+        ]
+      }
+    },
+    "/api/v1/learning/{id}": {
+      "get": {
+        "operationId": "getLesson",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Whose figures the question may use; empty for made-up ones",
+            "explode": false,
+            "in": "query",
+            "name": "accountId",
+            "schema": {
+              "description": "Whose figures the question may use; empty for made-up ones",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LessonView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "A lesson's question, on the account's own figures where they fit. Records nothing",
+        "tags": [
+          "learning"
+        ]
+      }
+    },
+    "/api/v1/learning/{id}/answer": {
+      "post": {
+        "operationId": "answerLesson",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Whose figures the next question may use",
+            "explode": false,
+            "in": "query",
+            "name": "accountId",
+            "schema": {
+              "description": "Whose figures the next question may use",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerLessonInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LessonView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Mark an answer and keep it; the reply also holds the next question",
+        "tags": [
+          "learning"
+        ]
+      }
+    },
+    "/api/v1/learning/{id}/read": {
+      "post": {
+        "operationId": "readLesson",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Whose figures the question may use; empty for made-up ones",
+            "explode": false,
+            "in": "query",
+            "name": "accountId",
+            "schema": {
+              "description": "Whose figures the question may use; empty for made-up ones",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LessonView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Open the explanation. Answers on the same day are then practice",
+        "tags": [
+          "learning"
         ]
       }
     },

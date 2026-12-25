@@ -15,6 +15,29 @@ type Account struct {
 	CreatedAt   string
 }
 
+type AgentEvent struct {
+	ID    string
+	RunID string
+	At    string
+	Kind  string
+	Body  string
+}
+
+type AgentRun struct {
+	ID             string
+	ConversationID string
+	AccountID      string
+	Topic          string
+	StartedAt      string
+	Question       string
+}
+
+type AgentSetting struct {
+	Version         int64
+	SavedAt         string
+	MonthlyLimitUsd string
+}
+
 type Alert struct {
 	ID        string
 	AccountID string
@@ -89,6 +112,14 @@ type HistorySet struct {
 	Source     string
 	CapturedAt string
 	Points     string
+}
+
+type LearningEvent struct {
+	ID    string
+	Topic string
+	At    string
+	Kind  string
+	Body  string
 }
 
 type Meta struct {

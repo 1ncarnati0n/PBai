@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/shopspring/decimal"
 
+	"github.com/1ncarnati0n/PBai_backEnd/internal/agent"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
 )
@@ -39,6 +40,8 @@ type Deps struct {
 	Alerts        *app.Alerts
 	Backtests     *app.Backtests
 	Strategies    *app.Strategies
+	Learning      *app.Learning
+	Agent         *agent.Agent
 	// Recheck is told that something the alerts depend on may have changed; nil when nothing watches.
 	Recheck func()
 	// DailyCapture reports the job's state; nil when the job is off.
@@ -73,6 +76,8 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 	registerAlerts(api, d)
 	registerBacktests(api, d)
 	registerStrategies(api, d)
+	registerLearning(api, d)
+	registerAgent(api, d)
 	return api
 }
 

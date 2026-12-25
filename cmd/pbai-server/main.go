@@ -12,6 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/1ncarnati0n/PBai_backEnd/internal/agent"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/agent/claude"
+	agentmock "github.com/1ncarnati0n/PBai_backEnd/internal/agent/mock"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/config"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/jobs"
@@ -98,6 +101,22 @@ func run(log *slog.Logger) error {
 	backtests := app.NewBacktests(store, history)
 	strategies := app.NewStrategies(store, backtests, principles, alerts, provider)
 	go jobs.KeepStrategies(ctx, strategies, log)
+	returns, profiles := app.NewReturns(ledger, store), app.NewProfiles(store)
+	learning := app.NewLearning(store, portfolio, principles, risk, backtests)
+	var model agent.Model
+	switch cfg.Agent {
+	case "claude":
+		if model, err = claude.New(cfg.AnthropicKey, cfg.AgentModel); err != nil {
+			return err
+		}
+	case "mock":
+		model = agentmock.New()
+	}
+	helper := agent.New(store, agent.Sources{
+		Portfolio: portfolio, Targets: targets, Returns: returns, Risk: risk, Principles: principles, Alerts: alerts,
+		Strategies: strategies, Backtests: backtests, Learning: learning, Profiles: profiles,
+	}, model, log)
+	defer helper.Close() // before the database: its end is stored
 	watch := jobs.NewWatch(portfolio, alerts, log)
 	go watch.Run(ctx)
 
@@ -117,14 +136,14 @@ func run(log *slog.Logger) error {
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
 			Charts: app.NewCharts(provider, store, cfg.Source), Lines: app.NewLines(store), Securities: securities, Principles: principles, Targets: targets,
-			Ledger: ledger, Returns: app.NewReturns(ledger, store), Profiles: app.NewProfiles(store), DailyCapture: dailyStatus,
+			Ledger: ledger, Returns: returns, Profiles: profiles, Learning: learning, Agent: helper, DailyCapture: dailyStatus,
 			Risk: risk, Alerts: alerts, Backtests: backtests, Strategies: strategies, Recheck: watch.Recheck,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	log.Info("pbai-server listening", "addr", cfg.Addr, "source", cfg.Source, "db", cfg.DBPath(), "schema", schemaVersion, "version", version, "dailyCapture", cfg.DailyCapture)
+	log.Info("pbai-server listening", "addr", cfg.Addr, "source", cfg.Source, "db", cfg.DBPath(), "schema", schemaVersion, "version", version, "dailyCapture", cfg.DailyCapture, "agent", cfg.Agent)
 
 	select {
 	case err := <-errc:

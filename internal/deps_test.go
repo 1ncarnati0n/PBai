@@ -25,11 +25,15 @@ var allowed = map[string][]string{
 	"internal/storage/sqlite":       {"internal/domain", "internal/storage/sqlite/dbgen"},
 	"internal/storage/sqlite/dbgen": {},
 	"internal/app":                  {"internal/domain", "internal/classify", "internal/analytics", "internal/indicator", "internal/marketdata"},
-	"internal/config":               {},
-	"internal/jobs":                 {"internal/app", "internal/domain"},
+	// The tools of the agent are an entrance like REST: they call app and nothing below it.
+	"internal/agent":        {"internal/app", "internal/domain"},
+	"internal/agent/claude": {"internal/agent"},
+	"internal/agent/mock":   {"internal/agent"},
+	"internal/config":       {},
+	"internal/jobs":         {"internal/app", "internal/domain"},
 	// Exception from the first slice: layouts skip app and use the queries directly.
 	"internal/workspace":         {"internal/storage/sqlite/dbgen"},
-	"internal/transport/httpapi": {"internal/app", "internal/domain", "internal/workspace"},
+	"internal/transport/httpapi": {"internal/agent", "internal/app", "internal/domain", "internal/workspace"},
 }
 
 func TestDependencyDirection(t *testing.T) {
