@@ -180,9 +180,11 @@ func (a *Agent) propose(ctx context.Context, run domain.AgentRun, papers []app.S
 		}
 		label, in = "다시 쓰기 요청", "서버가 확인한 결과 문제가 있습니다.\n"+wrong.String()+"바로잡을 수 있으면 바로잡고, 근거를 댈 수 없는 후보는 빼서 답 전체를 다시 내세요. 자료를 지어내지 마세요."
 	}
-	read := make([]string, len(papers))
-	for i, p := range papers {
-		read[i] = p.ID
+	read := []string{}
+	if !a.model.Invented() { // an invented answer leaves the papers for a real one
+		for _, p := range papers {
+			read = append(read, p.ID)
+		}
 	}
 	none := ""
 	if len(found) == 0 {

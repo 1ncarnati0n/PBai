@@ -75,7 +75,7 @@ func TestResearchOverHTTP(t *testing.T) {
 		run = call[agent.RunView](t, "GET", srv.URL+"/api/v1/agent/runs/"+run.ID, "", 200)
 	}
 	v := call[app.ResearchView](t, "GET", url, "", 200)
-	if run.State != "done" || len(v.Candidates) != 2 || (len(v.Candidates[0].Problems) == 0) == (len(v.Candidates[1].Problems) == 0) {
+	if run.State != "done" || v.Unread != 3 || len(v.Candidates) != 2 || (len(v.Candidates[0].Problems) == 0) == (len(v.Candidates[1].Problems) == 0) {
 		t.Errorf("%+v %+v", run, v.Candidates)
 	}
 }
