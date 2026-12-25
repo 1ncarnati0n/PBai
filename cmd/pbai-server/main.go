@@ -95,6 +95,9 @@ func run(log *slog.Logger) error {
 	if cfg.History == "mock" {
 		history = mock.New()
 	}
+	backtests := app.NewBacktests(store, history)
+	strategies := app.NewStrategies(store, backtests, principles, alerts, provider)
+	go jobs.KeepStrategies(ctx, strategies, log)
 	watch := jobs.NewWatch(portfolio, alerts, log)
 	go watch.Run(ctx)
 
@@ -115,7 +118,7 @@ func run(log *slog.Logger) error {
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
 			Charts: app.NewCharts(provider, store, cfg.Source), Lines: app.NewLines(store), Securities: securities, Principles: principles, Targets: targets,
 			Ledger: ledger, Returns: app.NewReturns(ledger, store), Profiles: app.NewProfiles(store), DailyCapture: dailyStatus,
-			Risk: risk, Alerts: alerts, Backtests: app.NewBacktests(store, history), Recheck: watch.Recheck,
+			Risk: risk, Alerts: alerts, Backtests: backtests, Strategies: strategies, Recheck: watch.Recheck,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

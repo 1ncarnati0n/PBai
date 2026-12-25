@@ -30,12 +30,11 @@ type PrinciplesStore interface {
 }
 
 type PrinciplesView struct {
-	Version    int64             `json:"version" doc:"0 when nothing is saved yet and principles holds the suggested values"`
-	SavedAt    *time.Time        `json:"savedAt" nullable:"true"`
-	Principles domain.Principles `json:"principles"`
-	Assessment Assessment        `json:"assessment"`
-	// StrategyUpdatesRun is false until the feature exists; the settings are only stored.
-	StrategyUpdatesRun bool `json:"strategyUpdatesRun" doc:"Whether the server acts on the strategy settings yet"`
+	Version            int64             `json:"version" doc:"0 when nothing is saved yet and principles holds the suggested values"`
+	SavedAt            *time.Time        `json:"savedAt" nullable:"true"`
+	Principles         domain.Principles `json:"principles"`
+	Assessment         Assessment        `json:"assessment"`
+	StrategyUpdatesRun bool              `json:"strategyUpdatesRun" doc:"Whether the server acts on the strategy settings yet"`
 }
 
 // Assessment is what the principles mean for the assets known now.
@@ -110,7 +109,7 @@ func (s *Principles) Get(ctx context.Context) (PrinciplesView, error) {
 	if err != nil {
 		return PrinciplesView{}, err
 	}
-	v := PrinciplesView{Principles: domain.DefaultPrinciples()}
+	v := PrinciplesView{Principles: domain.DefaultPrinciples(), StrategyUpdatesRun: true}
 	if len(history) > 0 {
 		r := history[0]
 		v.Version, v.SavedAt, v.Principles = r.Version, &r.SavedAt, r.Principles
@@ -186,7 +185,7 @@ func (s *Principles) Save(ctx context.Context, base int64, p domain.Principles, 
 	if err := s.store.AddPrinciples(ctx, r); err != nil {
 		return PrinciplesView{}, err
 	}
-	return PrinciplesView{Version: r.Version, SavedAt: &r.SavedAt, Principles: p, Assessment: s.assess(p, b)}, nil
+	return PrinciplesView{StrategyUpdatesRun: true, Version: r.Version, SavedAt: &r.SavedAt, Principles: p, Assessment: s.assess(p, b)}, nil
 }
 
 // drawdownAlert is the fall that opens an alert, suggested until something is saved.

@@ -50,7 +50,8 @@ func newServer(t *testing.T) *httptest.Server {
 			}
 		}
 	}
-	h := NewHandler(Deps{Risk: risk, Alerts: alerts, Backtests: app.NewBacktests(store, mock.New()), Recheck: recheck, Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: portfolio, Charts: app.NewCharts(mock.New(), store, "mock"), Lines: app.NewLines(store), Securities: securities, Ledger: ledger, Returns: app.NewReturns(ledger, store), Profiles: app.NewProfiles(store), Principles: principles, Targets: targets}, token, []string{origin})
+	backtests := app.NewBacktests(store, mock.New())
+	h := NewHandler(Deps{Risk: risk, Alerts: alerts, Backtests: backtests, Strategies: app.NewStrategies(store, backtests, principles, alerts, mock.New()), Recheck: recheck, Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: portfolio, Charts: app.NewCharts(mock.New(), store, "mock"), Lines: app.NewLines(store), Securities: securities, Ledger: ledger, Returns: app.NewReturns(ledger, store), Profiles: app.NewProfiles(store), Principles: principles, Targets: targets}, token, []string{origin})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv

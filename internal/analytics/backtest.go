@@ -239,36 +239,10 @@ func (m Market) Simulate(r Rules, c Costs, krw bool, start, end int) Path {
 }
 
 func (m Market) simulate(r Rules, c Costs, krw bool, start, end, lag int) Path {
-	var assets []domain.BacktestAsset // a fixed order: adding floats in map order would vary
-	for _, a := range domain.BacktestAssets {
-		if r.Weights[a] > 0 || (a == domain.USBill && r.TrendMonths > 0) {
-			assets = append(assets, a)
-		}
-	}
+	assets := r.assets()
 	held, basis := make([]float64, len(assets)), make([]float64, len(assets))
 	// What to hold by the last month end the decision could have been made on.
-	target := func(i int) []float64 {
-		out, bills := make([]float64, len(assets)), 0.0
-		decided := i - lag
-		for decided > 0 && !m.monthEnd(decided) {
-			decided--
-		}
-		for k, a := range assets {
-			w := r.Weights[a]
-			if r.TrendMonths > 0 && a != domain.USBill && !m.above(a, decided, r.TrendMonths) {
-				bills, w = bills+w, 0
-			}
-			out[k] = w
-		}
-		if bills > 0 {
-			for k, a := range assets {
-				if a == domain.USBill {
-					out[k] += bills
-				}
-			}
-		}
-		return out
-	}
+	target := func(i int) []float64 { return m.wanted(r, assets, m.lastMonthEnd(i-lag)) }
 
 	now := target(start)
 	copy(held, now)
@@ -361,6 +335,45 @@ func (m Market) simulate(r Rules, c Costs, krw bool, start, end, lag int) Path {
 		p.Values = append(p.Values, v)
 	}
 	return p
+}
+
+// assets are what the rules can hold, in a fixed order: adding floats in map order would vary.
+func (r Rules) assets() []domain.BacktestAsset {
+	var out []domain.BacktestAsset
+	for _, a := range domain.BacktestAssets {
+		if r.Weights[a] > 0 || (a == domain.USBill && r.TrendMonths > 0) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// lastMonthEnd is the newest one at or before i; 0 when there is none.
+func (m Market) lastMonthEnd(i int) int {
+	for i > 0 && !m.monthEnd(i) {
+		i--
+	}
+	return max(i, 0)
+}
+
+// wanted is what to hold by the closes up to decided, a month's last day.
+func (m Market) wanted(r Rules, assets []domain.BacktestAsset, decided int) []float64 {
+	out, bills := make([]float64, len(assets)), 0.0
+	for k, a := range assets {
+		w := r.Weights[a]
+		if r.TrendMonths > 0 && a != domain.USBill && !m.above(a, decided, r.TrendMonths) {
+			bills, w = bills+w, 0
+		}
+		out[k] = w
+	}
+	if bills > 0 {
+		for k, a := range assets {
+			if a == domain.USBill {
+				out[k] += bills
+			}
+		}
+	}
+	return out
 }
 
 // moved turns a change of the wanted weights into one of what is held: an

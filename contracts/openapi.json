@@ -93,7 +93,8 @@
               "risk_cap",
               "concentration",
               "drift",
-              "capture"
+              "capture",
+              "strategy"
             ],
             "type": "string"
           },
@@ -147,6 +148,37 @@
         "required": [
           "alerts",
           "unread"
+        ],
+        "type": "object"
+      },
+      "ApproveInput": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "description": "The user has read what a first request was refused with (428)",
+            "type": "boolean"
+          },
+          "current": {
+            "description": "The strategy in use as the caller saw it; empty for none",
+            "type": "string"
+          },
+          "note": {
+            "description": "Why",
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sharePct": {
+            "description": "Of the brokerage accounts",
+            "pattern": "^[0-9]{1,3}([.][0-9]{1,2})?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current",
+          "sharePct",
+          "note",
+          "confirmed"
         ],
         "type": "object"
       },
@@ -2491,6 +2523,40 @@
         ],
         "type": "object"
       },
+      "Instrument": {
+        "additionalProperties": false,
+        "properties": {
+          "asset": {
+            "enum": [
+              "us_stock",
+              "exus_stock",
+              "us_bond",
+              "us_bill"
+            ],
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "market": {
+            "enum": [
+              "KR",
+              "US"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset",
+          "market",
+          "code",
+          "name"
+        ],
+        "type": "object"
+      },
       "LedgerEntry": {
         "additionalProperties": false,
         "properties": {
@@ -2957,6 +3023,163 @@
         "required": [
           "underlying",
           "maxPct"
+        ],
+        "type": "object"
+      },
+      "PaperCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "time",
+              "decisions",
+              "replay",
+              "data",
+              "revised",
+              "official"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "state": {
+            "description": "wait and bad stand in the way of approval; note does not",
+            "enum": [
+              "ok",
+              "wait",
+              "bad",
+              "note"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "state",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "PaperDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "description": "Different from the month before",
+            "type": "boolean"
+          },
+          "date": {
+            "description": "The month end it was made on",
+            "type": "string"
+          },
+          "late": {
+            "description": "Recorded after the day it should have been traded",
+            "type": "boolean"
+          },
+          "rebalance": {
+            "description": "Time to restore the weights",
+            "type": "boolean"
+          },
+          "recordedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "weights": {
+            "items": {
+              "$ref": "#/components/schemas/BacktestWeight"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "date",
+          "recordedAt",
+          "weights",
+          "changed",
+          "rebalance",
+          "late"
+        ],
+        "type": "object"
+      },
+      "PaperView": {
+        "additionalProperties": false,
+        "properties": {
+          "changePct": {
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/PaperCheck"
+            },
+            "type": "array"
+          },
+          "dates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "decisions": {
+            "description": "Newest first",
+            "items": {
+              "$ref": "#/components/schemas/PaperDecision"
+            },
+            "type": "array"
+          },
+          "drawdownPct": {
+            "description": "Below its highest close now",
+            "type": "string"
+          },
+          "from": {
+            "description": "Its first close, where it is worth 100",
+            "type": "string"
+          },
+          "holding": {
+            "items": {
+              "$ref": "#/components/schemas/BacktestWeight"
+            },
+            "type": "array"
+          },
+          "holdingFrom": {
+            "description": "The month end whose decision holds now",
+            "type": "string"
+          },
+          "mock": {
+            "description": "Follows invented prices",
+            "type": "boolean"
+          },
+          "ready": {
+            "description": "It can be approved",
+            "type": "boolean"
+          },
+          "to": {
+            "type": "string"
+          },
+          "values": {
+            "description": "In dollars after trading costs, without dividends",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "mock",
+          "dates",
+          "values",
+          "changePct",
+          "drawdownPct",
+          "checks",
+          "ready",
+          "decisions",
+          "holdingFrom",
+          "holding"
         ],
         "type": "object"
       },
@@ -3775,6 +3998,26 @@
         ],
         "type": "object"
       },
+      "RevertStrategyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "description": "The strategy in use as the caller saw it",
+            "type": "string"
+          },
+          "note": {
+            "description": "Why",
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "current",
+          "note"
+        ],
+        "type": "object"
+      },
       "Risk": {
         "additionalProperties": false,
         "properties": {
@@ -3989,6 +4232,363 @@
           "name",
           "exchange",
           "kind"
+        ],
+        "type": "object"
+      },
+      "StrategiesView": {
+        "additionalProperties": false,
+        "properties": {
+          "automation": {
+            "description": "From the principles: the last step the system takes by itself",
+            "enum": [
+              "propose",
+              "backtest",
+              "paper"
+            ],
+            "type": "string"
+          },
+          "current": {
+            "description": "Id of the strategy in use; empty for none",
+            "type": "string"
+          },
+          "items": {
+            "description": "Newest first",
+            "items": {
+              "$ref": "#/components/schemas/StrategyView"
+            },
+            "type": "array"
+          },
+          "nextDecision": {
+            "description": "Before this, only a defect is reason to approve another; null when it can be decided now",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notice": {
+            "description": "Why a step was not taken by itself just now; empty otherwise",
+            "type": "string"
+          },
+          "previous": {
+            "description": "Id of the one in use before it, to go back to; empty for none",
+            "type": "string"
+          },
+          "satelliteMaxPct": {
+            "description": "From the principles: the most a strategy with a trend rule may have",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "current",
+          "previous",
+          "nextDecision",
+          "automation",
+          "satelliteMaxPct",
+          "notice"
+        ],
+        "type": "object"
+      },
+      "StrategyCard": {
+        "additionalProperties": false,
+        "properties": {
+          "dropWhen": {
+            "description": "Other reasons to drop it, judged by the user; may be empty",
+            "maxLength": 1000,
+            "type": "string"
+          },
+          "evidence": {
+            "description": "Where the idea comes from; may be empty. Nothing checks that a source exists",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "hypothesis": {
+            "description": "Why it should work, in the user's words",
+            "maxLength": 1000,
+            "type": "string"
+          },
+          "maxDrawdownPct": {
+            "description": "Dropped when the backtest fell further than this, after tax; in use it opens a review",
+            "pattern": "^[0-9]{1,3}([.][0-9]{1,2})?$",
+            "type": "string"
+          },
+          "maxLagPct": {
+            "description": "Dropped when the backtest earned this much less a year, in percentage points after tax, than the same weights left alone",
+            "pattern": "^[0-9]{1,2}([.][0-9]{1,2})?$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why it is considered now. Only a defect may be decided before the next date",
+            "enum": [
+              "goal",
+              "cost",
+              "defect",
+              "performance"
+            ],
+            "type": "string"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/BacktestSpec"
+          }
+        },
+        "required": [
+          "name",
+          "hypothesis",
+          "reason",
+          "evidence",
+          "spec",
+          "maxDrawdownPct",
+          "maxLagPct",
+          "dropWhen"
+        ],
+        "type": "object"
+      },
+      "StrategyNote": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "tested",
+              "paper",
+              "approved",
+              "reverted",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "In the user's words; may be empty",
+            "type": "string"
+          },
+          "sharePct": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "kind",
+          "note"
+        ],
+        "type": "object"
+      },
+      "StrategyNoteBody": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "description": "Why",
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "StrategyTest": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "backtestId": {
+            "type": "string"
+          },
+          "confidencePct": {
+            "description": "As in the backtest, judged by the attempts made since as well",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failures": {
+            "description": "Conditions of the card it did not meet",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "leftAlone": {
+            "$ref": "#/components/schemas/BacktestFigures",
+            "description": "The same weights left alone, after tax; absent when that is the strategy"
+          },
+          "mock": {
+            "type": "boolean"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/BacktestFigures",
+            "description": "After tax"
+          },
+          "yearsToTell": {
+            "description": "How long results would have to be watched to show the edge is real, if it is half the backtest's; null when there was none",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "backtestId",
+          "at",
+          "passed",
+          "failures",
+          "strategy",
+          "confidencePct",
+          "yearsToTell",
+          "mock"
+        ],
+        "type": "object"
+      },
+      "StrategyUse": {
+        "additionalProperties": false,
+        "properties": {
+          "amountKrw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decision": {
+            "$ref": "#/components/schemas/Decision",
+            "description": "withheld: amounts are null"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/StrategyUseLine"
+            },
+            "type": "array"
+          },
+          "over": {
+            "description": "The principles now allow less",
+            "type": "boolean"
+          },
+          "sharePct": {
+            "description": "Of the brokerage accounts, as approved",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sharePct",
+          "decision",
+          "amountKrw",
+          "lines",
+          "over"
+        ],
+        "type": "object"
+      },
+      "StrategyUseLine": {
+        "additionalProperties": false,
+        "properties": {
+          "amountKrw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "asset": {
+            "enum": [
+              "us_stock",
+              "exus_stock",
+              "us_bond",
+              "us_bill"
+            ],
+            "type": "string"
+          },
+          "pct": {
+            "description": "Of the brokerage accounts",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset",
+          "pct",
+          "amountKrw"
+        ],
+        "type": "object"
+      },
+      "StrategyView": {
+        "additionalProperties": false,
+        "properties": {
+          "card": {
+            "$ref": "#/components/schemas/StrategyCard"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "instruments": {
+            "description": "Whose prices the paper run follows",
+            "items": {
+              "$ref": "#/components/schemas/Instrument"
+            },
+            "type": "array"
+          },
+          "log": {
+            "description": "What was decided about it, oldest first",
+            "items": {
+              "$ref": "#/components/schemas/StrategyNote"
+            },
+            "type": "array"
+          },
+          "paper": {
+            "$ref": "#/components/schemas/PaperView"
+          },
+          "state": {
+            "enum": [
+              "registered",
+              "failed",
+              "tested",
+              "paper",
+              "active",
+              "former",
+              "dropped"
+            ],
+            "type": "string"
+          },
+          "test": {
+            "$ref": "#/components/schemas/StrategyTest"
+          },
+          "triedBefore": {
+            "description": "The same rules had been backtested before the card was written",
+            "type": "boolean"
+          },
+          "tries": {
+            "description": "Different specs run by then",
+            "format": "int64",
+            "type": "integer"
+          },
+          "use": {
+            "$ref": "#/components/schemas/StrategyUse",
+            "description": "Only for the one in use"
+          }
+        },
+        "required": [
+          "id",
+          "createdAt",
+          "card",
+          "instruments",
+          "triedBefore",
+          "tries",
+          "state",
+          "log"
         ],
         "type": "object"
       },
@@ -6701,6 +7301,301 @@
         "summary": "The rest of a change, split into money put in, income and costs from the provider's record",
         "tags": [
           "portfolio"
+        ]
+      }
+    },
+    "/api/v1/strategies": {
+      "get": {
+        "operationId": "listStrategies",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategiesView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Every registered strategy, where it stands, and which is in use",
+        "tags": [
+          "strategies"
+        ]
+      },
+      "post": {
+        "operationId": "registerStrategy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StrategyCard"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategiesView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Write a strategy down before it is judged; the principles decide how far it then goes by itself",
+        "tags": [
+          "strategies"
+        ]
+      }
+    },
+    "/api/v1/strategies/revert": {
+      "post": {
+        "operationId": "revertStrategy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevertStrategyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategiesView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Go back to the strategy in use before this one, or to none",
+        "tags": [
+          "strategies"
+        ]
+      }
+    },
+    "/api/v1/strategies/{id}/approve": {
+      "post": {
+        "operationId": "approveStrategy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategiesView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Put it in use for a share of the accounts. 428 says what that means until confirmed. Orders nothing",
+        "tags": [
+          "strategies"
+        ]
+      }
+    },
+    "/api/v1/strategies/{id}/drop": {
+      "post": {
+        "operationId": "dropStrategy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StrategyNoteBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategiesView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Give up on one that is not in use; its record stays",
+        "tags": [
+          "strategies"
+        ]
+      }
+    },
+    "/api/v1/strategies/{id}/paper": {
+      "post": {
+        "operationId": "startStrategyPaper",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategiesView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start following it on real prices, without money",
+        "tags": [
+          "strategies"
+        ]
+      }
+    },
+    "/api/v1/strategies/{id}/test": {
+      "post": {
+        "operationId": "testStrategy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategiesView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run the backtest its card describes and hold it to the card's conditions",
+        "tags": [
+          "strategies"
         ]
       }
     },

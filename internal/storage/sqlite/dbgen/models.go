@@ -96,6 +96,14 @@ type Meta struct {
 	Source string
 }
 
+type PaperDay struct {
+	StrategyID string
+	Date       string
+	RecordedAt string
+	Levels     string
+	Value      float64
+}
+
 type Principle struct {
 	Version int64
 	SavedAt string
@@ -147,6 +155,20 @@ type SnapshotItem struct {
 	Status     string
 	Value      sql.NullString
 	Detail     string
+}
+
+type Strategy struct {
+	ID        string
+	CreatedAt string
+	Record    string
+}
+
+type StrategyEvent struct {
+	ID         string
+	StrategyID string
+	At         string
+	Kind       string
+	Body       string
 }
 
 type Target struct {

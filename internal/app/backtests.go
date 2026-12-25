@@ -227,29 +227,67 @@ func (b *Backtests) Refresh(ctx context.Context) (BacktestDataView, error) {
 	return b.Data(ctx)
 }
 
-// Run tests the spec and keeps the attempt, whatever came of it.
-func (b *Backtests) Run(ctx context.Context, spec domain.BacktestSpec) (BacktestView, error) {
-	spec, err := normalise(spec)
-	if err != nil {
-		return BacktestView{}, err
-	}
+// ready is load for someone about to run a backtest.
+func (b *Backtests) ready(ctx context.Context) (analytics.Market, []HistorySource, error) {
 	m, sources, err := b.load(ctx)
 	if errors.Is(err, ErrNotFound) {
-		return BacktestView{}, fmt.Errorf("%w: 과거 자료를 먼저 내려받으세요", ErrInvalid)
+		err = fmt.Errorf("%w: 과거 자료를 먼저 내려받으세요", ErrInvalid)
 	}
+	return m, sources, err
+}
+
+// tried says whether the same rules were run before, over any period or cost, and how many specs were.
+func (b *Backtests) tried(ctx context.Context, spec domain.BacktestSpec) (bool, int, error) {
+	n, err := b.store.BacktestTries(ctx)
 	if err != nil {
-		return BacktestView{}, err
+		return false, 0, err
+	}
+	all, err := b.store.Backtests(ctx, -1) // every one
+	if err != nil {
+		return false, 0, err
+	}
+	for _, kept := range all {
+		var old domain.BacktestSpec
+		if err := json.Unmarshal([]byte(kept.Spec), &old); err != nil {
+			return false, 0, err
+		}
+		if sameRules(old, spec) {
+			return true, n, nil
+		}
+	}
+	return false, n, nil
+}
+
+func (b *Backtests) summary(ctx context.Context, id string) (BacktestSummary, error) {
+	v, err := b.Get(ctx, id)
+	return v.BacktestSummary, err
+}
+
+// Run tests the spec and keeps the attempt, whatever came of it.
+func (b *Backtests) Run(ctx context.Context, spec domain.BacktestSpec) (BacktestView, error) {
+	v, _, err := b.run(ctx, spec)
+	return v, err
+}
+
+func (b *Backtests) run(ctx context.Context, spec domain.BacktestSpec) (BacktestView, *analytics.Edge, error) {
+	spec, err := normalise(spec)
+	if err != nil {
+		return BacktestView{}, nil, err
+	}
+	m, sources, err := b.ready(ctx)
+	if err != nil {
+		return BacktestView{}, nil, err
 	}
 	result, err := runBacktest(m, spec)
 	if err != nil {
-		return BacktestView{}, err
+		return BacktestView{}, nil, err
 	}
 	result.Source = sources
 	result.Mock = slices.ContainsFunc(sources, func(s HistorySource) bool { return s.Provider == "mock" })
 
 	id, err := uuid.NewV7()
 	if err != nil {
-		return BacktestView{}, err
+		return BacktestView{}, nil, err
 	}
 	kept := domain.Backtest{ID: id.String(), CreatedAt: b.now().UTC(), Engine: backtestEngine}
 	for _, s := range sources {
@@ -257,17 +295,18 @@ func (b *Backtests) Run(ctx context.Context, spec domain.BacktestSpec) (Backtest
 	}
 	text, err := json.Marshal(spec)
 	if err != nil {
-		return BacktestView{}, err
+		return BacktestView{}, nil, err
 	}
 	kept.Spec = string(text)
 	if text, err = json.Marshal(result); err != nil {
-		return BacktestView{}, err
+		return BacktestView{}, nil, err
 	}
 	kept.Result = string(text)
 	if err := b.store.AddBacktest(ctx, kept); err != nil {
-		return BacktestView{}, err
+		return BacktestView{}, nil, err
 	}
-	return b.view(ctx, kept)
+	v, err := b.view(ctx, kept)
+	return v, result.Edge, err
 }
 
 func (b *Backtests) Get(ctx context.Context, id string) (BacktestView, error) {
