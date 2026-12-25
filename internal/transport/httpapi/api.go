@@ -37,6 +37,7 @@ type Deps struct {
 	Returns       *app.Returns
 	Risk          *app.Risk
 	Alerts        *app.Alerts
+	Backtests     *app.Backtests
 	// Recheck is told that something the alerts depend on may have changed; nil when nothing watches.
 	Recheck func()
 	// DailyCapture reports the job's state; nil when the job is off.
@@ -69,6 +70,7 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 	registerTargets(api, d)
 	registerReturns(api, d)
 	registerAlerts(api, d)
+	registerBacktests(api, d)
 	return api
 }
 

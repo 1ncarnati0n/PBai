@@ -17,6 +17,7 @@ import (
 	"github.com/1ncarnati0n/PBai_backEnd/internal/jobs"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/mock"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/public"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/toss"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/storage/sqlite"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/transport/httpapi"
@@ -90,6 +91,10 @@ func run(log *slog.Logger) error {
 	ledger := app.NewLedger(provider, portfolio, securities)
 	risk := app.NewRisk(ledger)
 	alerts := app.NewAlerts(store, portfolio, targets, principles, risk)
+	var history marketdata.HistoryReader = public.New()
+	if cfg.History == "mock" {
+		history = mock.New()
+	}
 	watch := jobs.NewWatch(portfolio, alerts, log)
 	go watch.Run(ctx)
 
@@ -110,7 +115,7 @@ func run(log *slog.Logger) error {
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
 			Charts: app.NewCharts(provider, store, cfg.Source), Lines: app.NewLines(store), Securities: securities, Principles: principles, Targets: targets,
 			Ledger: ledger, Returns: app.NewReturns(ledger, store), Profiles: app.NewProfiles(store), DailyCapture: dailyStatus,
-			Risk: risk, Alerts: alerts, Recheck: watch.Recheck,
+			Risk: risk, Alerts: alerts, Backtests: app.NewBacktests(store, history), Recheck: watch.Recheck,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

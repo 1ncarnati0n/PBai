@@ -26,6 +26,15 @@ type Alert struct {
 	ReadAt    sql.NullString
 }
 
+type Backtest struct {
+	ID        string
+	CreatedAt string
+	Engine    int64
+	Spec      string
+	Sets      string
+	Result    string
+}
+
 type Bar struct {
 	SetID     string
 	TradeDate string
@@ -71,6 +80,15 @@ type ConcentrationLimit struct {
 	Underlying string
 	MaxPct     string
 	UpdatedAt  string
+}
+
+type HistorySet struct {
+	ID         string
+	Key        string
+	Provider   string
+	Source     string
+	CapturedAt string
+	Points     string
 }
 
 type Meta struct {

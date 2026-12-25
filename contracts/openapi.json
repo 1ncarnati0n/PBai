@@ -339,6 +339,458 @@
         ],
         "type": "object"
       },
+      "BacktestAssetView": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "us_stock",
+              "exus_stock",
+              "us_bond",
+              "us_bill"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "note": {
+            "description": "What the figures are, and what they leave out",
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "note",
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "BacktestDataView": {
+        "additionalProperties": false,
+        "properties": {
+          "assets": {
+            "description": "What can be held; empty until data is downloaded",
+            "items": {
+              "$ref": "#/components/schemas/BacktestAssetView"
+            },
+            "type": "array"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/BacktestSpec"
+          },
+          "sources": {
+            "description": "What was downloaded, and whom to cite",
+            "items": {
+              "$ref": "#/components/schemas/HistorySource"
+            },
+            "type": "array"
+          },
+          "tries": {
+            "description": "Different specs run so far",
+            "format": "int64",
+            "type": "integer"
+          },
+          "wonFrom": {
+            "description": "First date results can be measured in won; empty without data",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assets",
+          "sources",
+          "wonFrom",
+          "defaults",
+          "tries"
+        ],
+        "type": "object"
+      },
+      "BacktestFigures": {
+        "additionalProperties": false,
+        "properties": {
+          "cagrPct": {
+            "description": "A year, compounded",
+            "type": "string"
+          },
+          "firstHalfPct": {
+            "description": "A year, in the first half of the period",
+            "type": "string"
+          },
+          "maxDrawdownPct": {
+            "description": "Between daily closes",
+            "type": "string"
+          },
+          "multiple": {
+            "description": "End over start",
+            "type": "string"
+          },
+          "peakDate": {
+            "type": "string"
+          },
+          "secondHalfPct": {
+            "type": "string"
+          },
+          "sharpe": {
+            "description": "Return over US bills for each unit of volatility, a year",
+            "type": "string"
+          },
+          "troughDate": {
+            "type": "string"
+          },
+          "turnoverPct": {
+            "description": "Swapped a year, of what was held",
+            "type": "string"
+          },
+          "underwaterMonths": {
+            "description": "Longest time below an earlier month end",
+            "format": "int64",
+            "type": "integer"
+          },
+          "volatilityPct": {
+            "description": "Of monthly returns, a year",
+            "type": "string"
+          },
+          "worstYear": {
+            "description": "Empty when no calendar year is whole",
+            "type": "string"
+          },
+          "worstYearPct": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "multiple",
+          "cagrPct",
+          "volatilityPct",
+          "sharpe",
+          "maxDrawdownPct",
+          "peakDate",
+          "troughDate",
+          "underwaterMonths",
+          "worstYearPct",
+          "worstYear",
+          "turnoverPct",
+          "firstHalfPct",
+          "secondHalfPct"
+        ],
+        "type": "object"
+      },
+      "BacktestRun": {
+        "additionalProperties": false,
+        "properties": {
+          "afterTax": {
+            "$ref": "#/components/schemas/BacktestFigures",
+            "description": "With tax each year, and on selling everything at the end"
+          },
+          "beforeTax": {
+            "$ref": "#/components/schemas/BacktestFigures",
+            "description": "After trading costs only"
+          },
+          "id": {
+            "enum": [
+              "strategy",
+              "left_alone",
+              "equal",
+              "us_stock"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "values": {
+            "description": "Before tax, 100 at the start, one per date",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "beforeTax",
+          "afterTax",
+          "values"
+        ],
+        "type": "object"
+      },
+      "BacktestSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "costPct": {
+            "description": "Of each amount bought or sold",
+            "type": "string"
+          },
+          "currency": {
+            "description": "What results are measured in",
+            "enum": [
+              "KRW",
+              "USD"
+            ],
+            "type": "string"
+          },
+          "deductionKrw": {
+            "description": "Yearly; not applied when measured in dollars",
+            "type": "string"
+          },
+          "dividendYieldPct": {
+            "description": "Assumed part of the stock return paid as dividends each year; the data does not say",
+            "type": "string"
+          },
+          "from": {
+            "description": "First month, 2006-01; empty for the earliest the data allows",
+            "type": "string"
+          },
+          "gainsTaxPct": {
+            "description": "On a year's net realised gains over the deduction",
+            "type": "string"
+          },
+          "incomeTaxPct": {
+            "description": "On dividends and interest",
+            "type": "string"
+          },
+          "rebalance": {
+            "description": "When weights are brought back",
+            "enum": [
+              "none",
+              "monthly",
+              "yearly"
+            ],
+            "type": "string"
+          },
+          "startKrw": {
+            "description": "Money at the start; decides how much the yearly deduction is worth",
+            "type": "string"
+          },
+          "to": {
+            "description": "Last month; empty for the latest",
+            "type": "string"
+          },
+          "trendMonths": {
+            "description": "At each month's end, hold bills instead of any asset at or below its average over this many month ends; 0 is off",
+            "format": "int64",
+            "maximum": 24,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "weights": {
+            "description": "Adds up to 100",
+            "items": {
+              "$ref": "#/components/schemas/BacktestWeight"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "weights",
+          "rebalance",
+          "trendMonths",
+          "from",
+          "to",
+          "currency",
+          "startKrw",
+          "costPct",
+          "gainsTaxPct",
+          "deductionKrw",
+          "incomeTaxPct",
+          "dividendYieldPct"
+        ],
+        "type": "object"
+      },
+      "BacktestSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "afterTax": {
+            "$ref": "#/components/schemas/BacktestFigures"
+          },
+          "confidencePct": {
+            "description": "How probable it is that the strategy truly earns more than the same weights left alone, after tax, given how many specs were tried (deflated Sharpe ratio). Null when it is not compared: it is the same thing",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from": {
+            "description": "The day before the first return",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mock": {
+            "description": "Run on invented data",
+            "type": "boolean"
+          },
+          "months": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/BacktestSpec"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "createdAt",
+          "spec",
+          "from",
+          "to",
+          "months",
+          "afterTax",
+          "mock",
+          "confidencePct"
+        ],
+        "type": "object"
+      },
+      "BacktestView": {
+        "additionalProperties": false,
+        "properties": {
+          "afterTax": {
+            "$ref": "#/components/schemas/BacktestFigures"
+          },
+          "confidencePct": {
+            "description": "How probable it is that the strategy truly earns more than the same weights left alone, after tax, given how many specs were tried (deflated Sharpe ratio). Null when it is not compared: it is the same thing",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "dates": {
+            "description": "Month ends of values, the start first",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "from": {
+            "description": "The day before the first return",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mock": {
+            "description": "Run on invented data",
+            "type": "boolean"
+          },
+          "months": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "notes": {
+            "description": "What the figures assume or leave out",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "runs": {
+            "description": "The strategy, then what it is compared with",
+            "items": {
+              "$ref": "#/components/schemas/BacktestRun"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/HistorySource"
+            },
+            "type": "array"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/BacktestSpec"
+          },
+          "to": {
+            "type": "string"
+          },
+          "tries": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dates",
+          "runs",
+          "sources",
+          "notes",
+          "tries",
+          "id",
+          "createdAt",
+          "spec",
+          "from",
+          "to",
+          "months",
+          "afterTax",
+          "mock",
+          "confidencePct"
+        ],
+        "type": "object"
+      },
+      "BacktestWeight": {
+        "additionalProperties": false,
+        "properties": {
+          "asset": {
+            "enum": [
+              "us_stock",
+              "exus_stock",
+              "us_bond",
+              "us_bill"
+            ],
+            "type": "string"
+          },
+          "pct": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset",
+          "pct"
+        ],
+        "type": "object"
+      },
+      "BacktestsView": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Newest first",
+            "items": {
+              "$ref": "#/components/schemas/BacktestSummary"
+            },
+            "type": "array"
+          },
+          "tries": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "tries"
+        ],
+        "type": "object"
+      },
       "Baseline": {
         "additionalProperties": false,
         "properties": {
@@ -1683,6 +2135,43 @@
           "usdEffectivePct",
           "grossPct",
           "exposures"
+        ],
+        "type": "object"
+      },
+      "HistorySource": {
+        "additionalProperties": false,
+        "properties": {
+          "capturedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "lastDate": {
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "public",
+              "mock"
+            ],
+            "type": "string"
+          },
+          "setId": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "setId",
+          "key",
+          "provider",
+          "source",
+          "capturedAt",
+          "lastDate"
         ],
         "type": "object"
       },
@@ -4604,6 +5093,179 @@
         "summary": "Mark alerts as read; they stay listed",
         "tags": [
           "alerts"
+        ]
+      }
+    },
+    "/api/v1/backtest-data": {
+      "get": {
+        "operationId": "getBacktestData",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestDataView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "What can be tested, from when, and the defaults",
+        "tags": [
+          "backtests"
+        ]
+      }
+    },
+    "/api/v1/backtest-data/refresh": {
+      "post": {
+        "operationId": "refreshBacktestData",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestDataView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Download the long history again and keep what changed",
+        "tags": [
+          "backtests"
+        ]
+      }
+    },
+    "/api/v1/backtests": {
+      "get": {
+        "operationId": "listBacktests",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestsView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Every backtest run, newest first",
+        "tags": [
+          "backtests"
+        ]
+      },
+      "post": {
+        "operationId": "runBacktest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BacktestSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestView"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Test a strategy on past data; every attempt is kept",
+        "tags": [
+          "backtests"
+        ]
+      }
+    },
+    "/api/v1/backtests/{id}": {
+      "get": {
+        "operationId": "getBacktest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "One backtest as it came out, its confidence judged by the attempts made since",
+        "tags": [
+          "backtests"
         ]
       }
     },
