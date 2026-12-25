@@ -24,10 +24,17 @@ type Sources struct {
 	Risk       *app.Risk
 	Principles *app.Principles
 	Alerts     *app.Alerts
-	Strategies *app.Strategies
-	Backtests  *app.Backtests
-	Learning   *app.Learning
-	Profiles   *app.Profiles
+	// The agent proposes and never judges: it cannot register, run or approve
+	// anything, because it is not given a way to.
+	Strategies interface {
+		List(ctx context.Context) (app.StrategiesView, error)
+	}
+	Backtests interface {
+		List(ctx context.Context) (app.BacktestsView, error)
+	}
+	Research *app.Research
+	Learning *app.Learning
+	Profiles *app.Profiles
 }
 
 type tool struct {

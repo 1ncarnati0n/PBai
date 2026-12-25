@@ -37,6 +37,7 @@ type StrategyStore interface {
 	StrategyEvents(ctx context.Context) ([]domain.StrategyEvent, error)
 	AddStrategyRecords(ctx context.Context, events []domain.StrategyEvent, days []domain.PaperDay) error
 	PaperDays(ctx context.Context, strategyID string) ([]domain.PaperDay, error)
+	Candidate(ctx context.Context, id string) (domain.Candidate, error)
 }
 
 // Strategies takes a strategy from a written card to use: backtest, paper run,
@@ -362,6 +363,15 @@ func (s *Strategies) Register(ctx context.Context, card domain.StrategyCard) (St
 	}
 	if card.MaxLagPct.IsNegative() || card.MaxLagPct.GreaterThan(decimal.NewFromInt(20)) {
 		return bad("뒤처져도 되는 폭은 0에서 20 사이여야 합니다")
+	}
+	if card.CandidateID != "" {
+		c, err := s.store.Candidate(ctx, card.CandidateID)
+		if err != nil {
+			return StrategiesView{}, err
+		}
+		if len(c.Body.Problems) > 0 {
+			return bad("인용이나 규칙을 확인하지 못해 걸러진 후보입니다")
+		}
 	}
 	var err error
 	if card.Spec, err = normalise(card.Spec); err != nil {

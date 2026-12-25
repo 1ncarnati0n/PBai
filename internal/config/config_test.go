@@ -50,3 +50,19 @@ func TestAgentNeverPaysByAccident(t *testing.T) {
 		})
 	}
 }
+
+func TestResearchFollowsSource(t *testing.T) {
+	for _, tc := range []struct{ source, research, want string }{
+		{"mock", "", "mock"}, {"mock", "public", "public"}, {"live", "", "public"}, {"live", "mock", ""}, {"mock", "x", ""},
+	} {
+		t.Run(tc.source+tc.research, func(t *testing.T) {
+			for k, v := range map[string]string{"PBAI_API_TOKEN": "x", "TOSS_CLIENT_ID": "x", "TOSS_CLIENT_SECRET": "x", "PBAI_SOURCE": tc.source, "PBAI_RESEARCH": tc.research} {
+				t.Setenv(k, v)
+			}
+			c, err := Load()
+			if (err == nil) != (tc.want != "") || err == nil && c.Research != tc.want {
+				t.Errorf("%q %v", c.Research, err)
+			}
+		})
+	}
+}

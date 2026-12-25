@@ -24,6 +24,8 @@ type Config struct {
 	// History is where backtests get decades of market data: public downloads it, mock
 	// invents it. Empty follows Source. It needs no account, so a mock server may use the real one.
 	History string `env:"PBAI_HISTORY"`
+	// Research is where papers are looked up: public asks open indexes, mock invents. Empty follows Source.
+	Research string `env:"PBAI_RESEARCH"`
 	// Agent answers questions: claude (paid, needs the key), mock (invented) or off. Empty
 	// follows Source: mock never pays by accident, and live stays off until there is a key.
 	Agent      string `env:"PBAI_AGENT"`
@@ -52,6 +54,15 @@ func Load() (Config, error) {
 	}
 	if c.Source == "live" && c.History == "mock" {
 		return c, errors.New("PBAI_SOURCE=live refuses PBAI_HISTORY=mock: invented history beside a real account")
+	}
+	if c.Research == "" {
+		c.Research = map[string]string{"mock": "mock", "live": "public"}[c.Source]
+	}
+	if c.Research != "mock" && c.Research != "public" {
+		return c, fmt.Errorf("PBAI_RESEARCH must be public or mock, got %q", c.Research)
+	}
+	if c.Source == "live" && c.Research == "mock" {
+		return c, errors.New("PBAI_SOURCE=live refuses PBAI_RESEARCH=mock: invented papers beside a real account")
 	}
 	if c.Agent == "" {
 		switch {

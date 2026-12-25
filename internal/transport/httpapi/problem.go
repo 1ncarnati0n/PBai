@@ -43,7 +43,7 @@ func problem(ctx context.Context, err error) error {
 		wait := strconv.Itoa(int(math.Ceil(limited.RetryAfter.Seconds())))
 		return huma.ErrorWithHeaders(huma.Error503ServiceUnavailable(limited.Error()), http.Header{"Retry-After": {wait}})
 	}
-	for _, up := range []error{app.ErrUpstreamForbidden, app.ErrUpstreamCredentials, app.ErrUpstream, app.ErrHistory} {
+	for _, up := range []error{app.ErrUpstreamForbidden, app.ErrUpstreamCredentials, app.ErrUpstream, app.ErrHistory, app.ErrPapers} {
 		if errors.Is(err, up) {
 			slog.ErrorContext(ctx, "provider failed", "request", id, "err", err)
 			return huma.Error502BadGateway(up.Error())

@@ -5,6 +5,8 @@ package mock
 
 import (
 	"context"
+	"encoding/json"
+	"regexp"
 	"strings"
 
 	"github.com/shopspring/decimal"
@@ -19,7 +21,46 @@ func New() Model { return Model{} }
 func (Model) Name() string   { return "지어낸 답" }
 func (Model) Invented() bool { return true }
 
-func (Model) Start(agent.Prompt) agent.Session { return &session{} }
+func (Model) Start(p agent.Prompt) agent.Session {
+	if p.Schema != nil {
+		return &proposer{}
+	}
+	return &session{}
+}
+
+// proposer makes one candidate from the first abstract it is given and one
+// from a paper that does not exist, and holds on to both when told.
+type proposer struct{ reply string }
+
+var sourceRE = regexp.MustCompile(`<source id="([^"]+)"[^>]*>\n제목: ([^\n]+)\n초록: ([^\n]+)`)
+
+func (p *proposer) Ceiling(agent.Input) (decimal.Decimal, error) { return decimal.Zero, nil }
+
+func (p *proposer) Next(ctx context.Context, in agent.Input) (agent.Reply, error) {
+	if err := ctx.Err(); err != nil {
+		return agent.Reply{}, err
+	}
+	if p.reply == "" {
+		type m = map[string]any
+		candidate := func(name string, stock, trend int, id, title, quote string) m {
+			return m{"name": name, "hypothesis": "지어낸 후보입니다. 화면을 시험하려고 첫 자료를 그대로 인용합니다.", "against": "지어낸 것이라 근거가 없습니다.",
+				"weights": []m{{"asset": "us_stock", "pct": stock}, {"asset": "us_bond", "pct": 100 - stock}}, "rebalance": "yearly", "trendMonths": trend,
+				"citations": []m{{"id": id, "title": title, "quote": quote}}}
+		}
+		list := []m{}
+		if f := sourceRE.FindStringSubmatch(in.Text); f != nil {
+			quote := []rune(f[3])
+			list = append(list, candidate("지어낸 후보: 추세로 줄이기", 60, 10, f[1], f[2], string(quote[:min(len(quote), 160)])))
+		}
+		list = append(list, candidate("지어낸 후보: 없는 논문", 80, 0, "doi:10.0000/does.not.exist", "A Paper That Was Never Written", "This sentence was never printed anywhere at all."))
+		text, err := json.Marshal(m{"none": "", "candidates": list})
+		if err != nil {
+			return agent.Reply{}, err
+		}
+		p.reply = string(text)
+	}
+	return agent.Reply{Stop: agent.StopDone, Model: Model{}.Name(), Text: p.reply}, nil
+}
 
 type session struct{ question string }
 

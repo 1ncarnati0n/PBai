@@ -83,6 +83,7 @@ curl -H "Authorization: Bearer $PBAI_API_TOKEN" http://127.0.0.1:8780/api/v1/hea
 - 브라우저에서 쓰려면 [PBai_front](https://github.com/1ncarnati0n/PBai_front)를 띄우고 연결 화면에 이 서버 주소와 토큰을 넣습니다. 프론트 주소는 `PBAI_ALLOWED_ORIGINS`에 있어야 합니다. 기본값은 :5173과 :4173입니다.
 - 서버가 켜져 있으면 매일 한국 시간 07:00에 계좌를 읽어 기록합니다. `PBAI_DAILY_CAPTURE`로 시각을 바꾸거나 `off`로 끕니다.
 - 백테스트 자료는 `PBAI_HISTORY`로 고릅니다. `public`은 공개 자료를 내려받고 `mock`은 지어냅니다. 비우면 MOCK 서버는 `mock`, LIVE 서버는 `public`입니다.
+- 연구 자료는 `PBAI_RESEARCH`로 고릅니다. `public`은 논문 목록을 일주일에 한 번 읽고(무료, 키 없음) `mock`은 지어냅니다. 비우면 MOCK 서버는 `mock`, LIVE 서버는 `public`입니다. AI가 후보를 찾는 것은 화면에서 누를 때만입니다.
 - 에이전트는 `PBAI_AGENT`로 고릅니다. `claude`는 유료 API를, `mock`은 지어낸 답을 쓰고 `off`는 끕니다. 비우면 MOCK 서버는 `mock`, LIVE 서버는 `PBAI_ANTHROPIC_API_KEY`가 있을 때만 `claude`입니다.
 - 실주문 기능은 없습니다. 키와 토큰은 이 서버의 환경 변수에만 둡니다.
 

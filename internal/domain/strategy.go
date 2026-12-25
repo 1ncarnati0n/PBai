@@ -12,7 +12,8 @@ type StrategyCard struct {
 	Name           string          `json:"name" maxLength:"60"`
 	Hypothesis     string          `json:"hypothesis" maxLength:"1000" doc:"Why it should work, in the user's words"`
 	Reason         string          `json:"reason" enum:"goal,cost,defect,performance" doc:"Why it is considered now. Only a defect may be decided before the next date"`
-	Evidence       string          `json:"evidence" maxLength:"2000" doc:"Where the idea comes from; may be empty. Nothing checks that a source exists"`
+	Evidence       string          `json:"evidence" maxLength:"2000" doc:"Where the idea comes from; may be empty. Nothing checks that a source written here exists"`
+	CandidateID    string          `json:"candidateId,omitempty" maxLength:"64" doc:"The research candidate it came from, whose sources were checked"`
 	Spec           BacktestSpec    `json:"spec"`
 	MaxDrawdownPct decimal.Decimal `json:"maxDrawdownPct" pattern:"^[0-9]{1,3}([.][0-9]{1,2})?$" doc:"Dropped when the backtest fell further than this, after tax; in use it opens a review"`
 	MaxLagPct      decimal.Decimal `json:"maxLagPct" pattern:"^[0-9]{1,2}([.][0-9]{1,2})?$" doc:"Dropped when the backtest earned this much less a year, in percentage points after tax, than the same weights left alone"`

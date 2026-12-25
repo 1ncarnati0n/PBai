@@ -31,7 +31,7 @@ var prices = map[string]price{
 var standIn = map[string]string{"claude-opus-5-6": "claude-opus-5-5", "claude-sonnet-5-6": "claude-sonnet-5-5"}
 
 const (
-	// maxTokens bounds thinking and answer together, and with them what a call can cost.
+	// maxTokens usually bounds thinking and answer together, and with them what a call can cost.
 	maxTokens = 8000
 	// overhead covers what the API adds to a request that has tools; it is under 300 tokens.
 	overhead = 1000
@@ -68,6 +68,12 @@ func (m *Model) Start(p agent.Prompt) agent.Session {
 		OutputConfig: anthropic.BetaOutputConfigParam{Effort: anthropic.BetaOutputConfigEffortMedium},
 		Betas:        []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01},
 		Fallbacks:    anthropic.BetaFallbacksParamUnion{OfBetaFallbackArray: []anthropic.BetaFallbackParam{{Model: standIn[m.id]}}},
+	}
+	if p.MaxTokens > 0 {
+		params.MaxTokens = p.MaxTokens
+	}
+	if p.Schema != nil {
+		params.OutputConfig.Format = anthropic.BetaJSONOutputFormatParam{Schema: p.Schema}
 	}
 	for _, t := range p.Tools {
 		properties, required := map[string]any{}, []string{}
@@ -120,7 +126,7 @@ func (s *session) Ceiling(in agent.Input) (decimal.Decimal, error) {
 	if err != nil {
 		return decimal.Zero, err
 	}
-	once := cost(s.price, 0, int64(len(body)+overhead), 0, maxTokens)
+	once := cost(s.price, 0, int64(len(body)+overhead), 0, s.params.MaxTokens)
 	return once.Mul(decimal.NewFromInt(2)), nil
 }
 

@@ -42,6 +42,7 @@ type Deps struct {
 	Strategies    *app.Strategies
 	Learning      *app.Learning
 	Agent         *agent.Agent
+	Research      *app.Research
 	// Recheck is told that something the alerts depend on may have changed; nil when nothing watches.
 	Recheck func()
 	// DailyCapture reports the job's state; nil when the job is off.
@@ -78,6 +79,7 @@ func NewAPI(r chi.Router, d Deps) huma.API {
 	registerStrategies(api, d)
 	registerLearning(api, d)
 	registerAgent(api, d)
+	registerResearch(api, d)
 	return api
 }
 

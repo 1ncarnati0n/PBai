@@ -15,9 +15,11 @@ type Model interface {
 }
 
 type Prompt struct {
-	System string
-	Tools  []ToolSpec
-	Past   []Turn // earlier questions of the conversation, oldest first
+	System    string
+	Tools     []ToolSpec
+	Schema    map[string]any // of the reply, when it is to be JSON
+	MaxTokens int64          // of one reply, thinking included; 0 for the usual
+	Past      []Turn         // earlier questions of the conversation, oldest first
 }
 
 type Turn struct{ Question, Answer string }

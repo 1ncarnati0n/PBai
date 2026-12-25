@@ -77,6 +77,13 @@ type BarSet struct {
 	CapturedAt string
 }
 
+type Candidate struct {
+	ID    string
+	RunID string
+	At    string
+	Body  string
+}
+
 type ChartLine struct {
 	ID        string
 	Market    string
@@ -127,12 +134,33 @@ type Meta struct {
 	Source string
 }
 
+type Paper struct {
+	ID      string
+	AddedAt string
+	ByUser  int64
+	Body    string
+}
+
 type PaperDay struct {
 	StrategyID string
 	Date       string
 	RecordedAt string
 	Levels     string
 	Value      float64
+}
+
+type PaperFetch struct {
+	ID    string
+	At    string
+	Added int64
+	Error string
+}
+
+type PaperNote struct {
+	ID      string
+	PaperID string
+	At      string
+	Text    string
 }
 
 type Principle struct {
@@ -147,6 +175,13 @@ type Profile struct {
 	Name       string
 	BirthYear  sql.NullInt64
 	IncomeBand string
+}
+
+type ResearchRun struct {
+	RunID string
+	At    string
+	Read  string
+	None  string
 }
 
 type RiskRequest struct {

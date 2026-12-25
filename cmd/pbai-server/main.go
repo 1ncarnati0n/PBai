@@ -22,6 +22,8 @@ import (
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/mock"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/public"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/toss"
+	"github.com/1ncarnati0n/PBai_backEnd/internal/papers"
+	papersmock "github.com/1ncarnati0n/PBai_backEnd/internal/papers/mock"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/storage/sqlite"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/transport/httpapi"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
@@ -101,6 +103,12 @@ func run(log *slog.Logger) error {
 	backtests := app.NewBacktests(store, history)
 	strategies := app.NewStrategies(store, backtests, principles, alerts, provider)
 	go jobs.KeepStrategies(ctx, strategies, log)
+	var index app.PaperIndex = papers.New()
+	if cfg.Research == "mock" {
+		index = papersmock.New()
+	}
+	research := app.NewResearch(store, index, backtests, log)
+	go jobs.KeepResearch(ctx, research, log)
 	returns, profiles := app.NewReturns(ledger, store), app.NewProfiles(store)
 	learning := app.NewLearning(store, portfolio, principles, risk, backtests)
 	var model agent.Model
@@ -114,7 +122,7 @@ func run(log *slog.Logger) error {
 	}
 	helper := agent.New(store, agent.Sources{
 		Portfolio: portfolio, Targets: targets, Returns: returns, Risk: risk, Principles: principles, Alerts: alerts,
-		Strategies: strategies, Backtests: backtests, Learning: learning, Profiles: profiles,
+		Strategies: strategies, Backtests: backtests, Learning: learning, Profiles: profiles, Research: research,
 	}, model, log)
 	defer helper.Close() // before the database: its end is stored
 	watch := jobs.NewWatch(portfolio, alerts, log)
@@ -136,14 +144,14 @@ func run(log *slog.Logger) error {
 			Version: version, Source: cfg.Source, SchemaVersion: schemaVersion,
 			Workspaces: workspace.NewService(db), Portfolio: portfolio,
 			Charts: app.NewCharts(provider, store, cfg.Source), Lines: app.NewLines(store), Securities: securities, Principles: principles, Targets: targets,
-			Ledger: ledger, Returns: returns, Profiles: profiles, Learning: learning, Agent: helper, DailyCapture: dailyStatus,
+			Ledger: ledger, Returns: returns, Profiles: profiles, Learning: learning, Agent: helper, Research: research, DailyCapture: dailyStatus,
 			Risk: risk, Alerts: alerts, Backtests: backtests, Strategies: strategies, Recheck: watch.Recheck,
 		}, cfg.APIToken, cfg.AllowedOrigins),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	log.Info("pbai-server listening", "addr", cfg.Addr, "source", cfg.Source, "db", cfg.DBPath(), "schema", schemaVersion, "version", version, "dailyCapture", cfg.DailyCapture, "agent", cfg.Agent)
+	log.Info("pbai-server listening", "addr", cfg.Addr, "source", cfg.Source, "db", cfg.DBPath(), "schema", schemaVersion, "version", version, "dailyCapture", cfg.DailyCapture, "agent", cfg.Agent, "research", cfg.Research)
 
 	select {
 	case err := <-errc:

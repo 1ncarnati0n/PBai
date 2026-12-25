@@ -16,6 +16,7 @@ import (
 	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/domain"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/mock"
+	papersmock "github.com/1ncarnati0n/PBai_backEnd/internal/papers/mock"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/storage/sqlite"
 )
 
@@ -101,7 +102,8 @@ func newAgent(t *testing.T, m Model) (*Agent, domain.Account) {
 	ledger := app.NewLedger(mock.New(), portfolio, app.NewSecurities(mock.New(), mock.New(), store))
 	targets, risk := app.NewTargets(store, portfolio, principles), app.NewRisk(ledger)
 	alerts, backtests := app.NewAlerts(store, portfolio, targets, principles, risk), app.NewBacktests(store, mock.New())
-	a := New(store, Sources{Portfolio: portfolio, Targets: targets, Returns: app.NewReturns(ledger, store), Risk: risk, Principles: principles,
+	research := app.NewResearch(store, papersmock.New(), backtests, slog.New(slog.DiscardHandler))
+	a := New(store, Sources{Research: research, Portfolio: portfolio, Targets: targets, Returns: app.NewReturns(ledger, store), Risk: risk, Principles: principles,
 		Alerts: alerts, Strategies: app.NewStrategies(store, backtests, principles, alerts, mock.New()), Backtests: backtests,
 		Learning: app.NewLearning(store, portfolio, principles, risk, backtests), Profiles: app.NewProfiles(store)}, m, slog.New(slog.DiscardHandler))
 	t.Cleanup(a.Close)

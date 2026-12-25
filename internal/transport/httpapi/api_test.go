@@ -16,6 +16,7 @@ import (
 	agentmock "github.com/1ncarnati0n/PBai_backEnd/internal/agent/mock"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/app"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/marketdata/mock"
+	papersmock "github.com/1ncarnati0n/PBai_backEnd/internal/papers/mock"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/storage/sqlite"
 	"github.com/1ncarnati0n/PBai_backEnd/internal/workspace"
 )
@@ -56,10 +57,11 @@ func newServer(t *testing.T) *httptest.Server {
 	backtests := app.NewBacktests(store, mock.New())
 	strategies := app.NewStrategies(store, backtests, principles, alerts, mock.New())
 	returns, profiles, learning := app.NewReturns(ledger, store), app.NewProfiles(store), app.NewLearning(store, portfolio, principles, risk, backtests)
+	research := app.NewResearch(store, papersmock.New(), backtests, slog.New(slog.DiscardHandler))
 	helper := agent.New(store, agent.Sources{Portfolio: portfolio, Targets: targets, Returns: returns, Risk: risk, Principles: principles,
-		Alerts: alerts, Strategies: strategies, Backtests: backtests, Learning: learning, Profiles: profiles}, agentmock.New(), slog.New(slog.DiscardHandler))
+		Alerts: alerts, Strategies: strategies, Backtests: backtests, Learning: learning, Profiles: profiles, Research: research}, agentmock.New(), slog.New(slog.DiscardHandler))
 	t.Cleanup(helper.Close)
-	h := NewHandler(Deps{Learning: learning, Agent: helper, Risk: risk, Alerts: alerts, Backtests: backtests, Strategies: strategies, Recheck: recheck, Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: portfolio, Charts: app.NewCharts(mock.New(), store, "mock"), Lines: app.NewLines(store), Securities: securities, Ledger: ledger, Returns: returns, Profiles: profiles, Principles: principles, Targets: targets}, token, []string{origin})
+	h := NewHandler(Deps{Research: research, Learning: learning, Agent: helper, Risk: risk, Alerts: alerts, Backtests: backtests, Strategies: strategies, Recheck: recheck, Version: "test", Source: "mock", SchemaVersion: v, Workspaces: workspace.NewService(db), Portfolio: portfolio, Charts: app.NewCharts(mock.New(), store, "mock"), Lines: app.NewLines(store), Securities: securities, Ledger: ledger, Returns: returns, Profiles: profiles, Principles: principles, Targets: targets}, token, []string{origin})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv

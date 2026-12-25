@@ -146,6 +146,19 @@ func TestFailedCallIsNotRepeated(t *testing.T) {
 	}
 }
 
+func TestReplyInJSON(t *testing.T) {
+	m, got, _ := serve(t, answer)
+	p := agent.Prompt{System: "지침", Schema: map[string]any{"type": "object"}, MaxTokens: 16_000}
+	if _, err := m.Start(p).Next(t.Context(), agent.Input{Text: "질문"}); err != nil {
+		t.Fatal(err)
+	}
+	x := (*got)[0]
+	format, _ := x.OutputConfig["format"].(map[string]any)
+	if format["type"] != "json_schema" || format["schema"] == nil || x.OutputConfig["effort"] != "medium" || x.MaxTokens != 16_000 || len(x.Tools) != 0 {
+		t.Errorf("%+v", x)
+	}
+}
+
 func TestCeilingAndUnknownModel(t *testing.T) {
 	m, _, _ := serve(t)
 	most, err := m.Start(prompt).Ceiling(agent.Input{Text: strings.Repeat("가", 10_000)})

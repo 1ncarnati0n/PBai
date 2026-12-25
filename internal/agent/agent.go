@@ -335,6 +335,18 @@ func (a *Agent) Ask(ctx context.Context, in AskInput) (RunView, error) {
 		return RunView{}, err
 	}
 
+	return a.start(ctx, run, func(ctx context.Context) endBody {
+		if in.Topic != "" {
+			if err := a.sources.Learning.Asked(ctx, in.Topic); err != nil {
+				a.log.Error("could not note the question on a lesson", "err", err)
+			}
+		}
+		return a.answer(ctx, run, past, text, f)
+	})
+}
+
+// start runs work after the request is over, one at a time, and keeps its end.
+func (a *Agent) start(ctx context.Context, run domain.AgentRun, work func(context.Context) endBody) (RunView, error) {
 	a.mu.Lock()
 	if a.running != "" {
 		a.mu.Unlock()
@@ -356,14 +368,9 @@ func (a *Agent) Ask(ctx context.Context, in AskInput) (RunView, error) {
 		release()
 		return RunView{}, err
 	}
-	if in.Topic != "" {
-		if err := a.sources.Learning.Asked(ctx, in.Topic); err != nil {
-			a.log.Error("could not note the question on a lesson", "err", err)
-		}
-	}
 	go func() {
 		defer release()
-		end := a.answer(background, run, past, text, f)
+		end := work(background)
 		if end.State != "done" && background.Err() != nil {
 			end = endBody{State: "cancelled", Reason: "멈췄습니다"}
 			if errors.Is(background.Err(), context.DeadlineExceeded) {
@@ -469,7 +476,6 @@ var (
 
 // answer runs the exchange to its end.
 func (a *Agent) answer(ctx context.Context, run domain.AgentRun, past []Turn, text string, f *facts) endBody {
-	fail := func(reason string) endBody { return endBody{State: "failed", Reason: reason} }
 	session := a.model.Start(Prompt{System: system, Tools: specs(), Past: past})
 	for _, t := range past {
 		if a.add(ctx, run.ID, domain.AgentSent, sentBody{"이전 대화", t.Question + "\n\n" + t.Answer}) != nil {
@@ -486,15 +492,8 @@ func (a *Agent) answer(ctx context.Context, run domain.AgentRun, past []Turn, te
 		if err != nil && draft != nil {
 			return *draft
 		}
-		switch {
-		case errors.Is(err, errLimit):
-			set, _ := a.settings(ctx)
-			return endBody{State: "stopped", Reason: fmt.Sprintf("다음 호출이 이번 달 비용 한도 %s달러를 넘을 수 있어 멈췄습니다", set.MonthlyLimitUSD)}
-		case errors.Is(err, errRecord):
-			return fail("비용을 기록하지 못해 멈췄습니다")
-		case err != nil:
-			a.log.Error("model call failed", "run", run.ID, "err", err)
-			return fail("AI를 부르지 못했습니다. 잠시 뒤 다시 물어보세요")
+		if err != nil {
+			return a.failed(ctx, run.ID, err)
 		}
 		switch reply.Stop {
 		case StopTools:
@@ -523,19 +522,40 @@ func (a *Agent) answer(ctx context.Context, run domain.AgentRun, past []Turn, te
 				return end
 			}
 			in = Input{Text: fix}
-		case StopRefused:
-			return fail("AI가 이 질문에는 답하지 않았습니다. 다르게 물어보세요")
-		case StopLength:
-			return fail("답이 너무 길어 끊겼습니다. 질문을 나눠 보세요")
 		default:
-			a.log.Error("model stopped early", "run", run.ID, "detail", reply.Detail)
-			return fail("AI가 답을 마치지 못했습니다. 다시 물어보세요")
+			return a.unfinished(run.ID, reply)
 		}
 	}
 	if draft != nil {
 		return *draft
 	}
 	return fail("자료를 너무 많이 찾아 멈췄습니다. 질문을 좁혀 보세요")
+}
+
+func fail(reason string) endBody { return endBody{State: "failed", Reason: reason} }
+
+func (a *Agent) failed(ctx context.Context, runID string, err error) endBody {
+	switch {
+	case errors.Is(err, errLimit):
+		set, _ := a.settings(ctx)
+		return endBody{State: "stopped", Reason: fmt.Sprintf("다음 호출이 이번 달 비용 한도 %s달러를 넘을 수 있어 멈췄습니다", set.MonthlyLimitUSD)}
+	case errors.Is(err, errRecord):
+		return fail("비용을 기록하지 못해 멈췄습니다")
+	}
+	a.log.Error("model call failed", "run", runID, "err", err)
+	return fail("AI를 부르지 못했습니다. 잠시 뒤 다시 해 보세요")
+}
+
+// unfinished says why a reply is no answer.
+func (a *Agent) unfinished(runID string, r Reply) endBody {
+	switch r.Stop {
+	case StopRefused:
+		return fail("AI가 이 질문에는 답하지 않았습니다. 다르게 물어보세요")
+	case StopLength:
+		return fail("답이 너무 길어 끊겼습니다. 다시 하거나 질문을 나눠 보세요")
+	}
+	a.log.Error("model stopped early", "run", runID, "detail", r.Detail)
+	return fail("AI가 답을 마치지 못했습니다. 다시 해 보세요")
 }
 
 // call makes one call if the month can bear the most it could cost, and

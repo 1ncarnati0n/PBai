@@ -69,6 +69,27 @@
         ],
         "type": "object"
       },
+      "AddPaperInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "description": "What the user took from it; goes to the agent. May be empty",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "ref": {
+            "description": "DOI, arXiv number or ISBN, bare or in a link",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "note"
+        ],
+        "type": "object"
+      },
       "AgentLimitInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -1037,6 +1058,76 @@
         ],
         "type": "object"
       },
+      "CandidateView": {
+        "additionalProperties": false,
+        "properties": {
+          "against": {
+            "description": "Why it may not",
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/Citation"
+            },
+            "type": "array"
+          },
+          "hypothesis": {
+            "description": "Why it should work",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "preprintOnly": {
+            "description": "No cited source has been reviewed",
+            "type": "boolean"
+          },
+          "problems": {
+            "description": "Why it was screened out; empty when it passed",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "runId": {
+            "description": "Of the agent, to see what was sent",
+            "type": "string"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/BacktestSpec"
+          },
+          "strategyId": {
+            "description": "The strategy registered from it; empty for none",
+            "type": "string"
+          },
+          "triedBefore": {
+            "description": "The same rules have been backtested",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "runId",
+          "at",
+          "triedBefore",
+          "preprintOnly",
+          "strategyId",
+          "name",
+          "hypothesis",
+          "against",
+          "spec",
+          "citations",
+          "problems"
+        ],
+        "type": "object"
+      },
       "CaptureRun": {
         "additionalProperties": false,
         "properties": {
@@ -1397,6 +1488,61 @@
           "sma",
           "indicators",
           "futureDates"
+        ],
+        "type": "object"
+      },
+      "Citation": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "found": {
+            "description": "The source exists under this id and title",
+            "type": "boolean"
+          },
+          "fromNote": {
+            "description": "The quote is from the user's note, not from the abstract",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "As the agent wrote it, tidied",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "journal",
+              "preprint",
+              "book",
+              "other",
+              ""
+            ],
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "title": {
+            "description": "From the index when found; otherwise as the agent wrote it",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "venue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "quote",
+          "found",
+          "fromNote",
+          "venue",
+          "date",
+          "kind",
+          "url"
         ],
         "type": "object"
       },
@@ -4216,6 +4362,66 @@
         ],
         "type": "object"
       },
+      "ResearchView": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "description": "Latest first, screened-out ones too",
+            "items": {
+              "$ref": "#/components/schemas/CandidateView"
+            },
+            "type": "array"
+          },
+          "lastNone": {
+            "description": "Why the latest search proposed nothing, in the agent's words; empty when it did",
+            "type": "string"
+          },
+          "lookedAt": {
+            "description": "Last look for new papers",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notice": {
+            "description": "What went wrong in it; empty otherwise",
+            "type": "string"
+          },
+          "papers": {
+            "description": "Unread first, then the latest; at most 100",
+            "items": {
+              "$ref": "#/components/schemas/SourceView"
+            },
+            "type": "array"
+          },
+          "reading": {
+            "description": "How many the next search reads",
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unread": {
+            "description": "With something to read, and not read by the agent yet",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "papers",
+          "total",
+          "unread",
+          "reading",
+          "lookedAt",
+          "notice",
+          "candidates",
+          "lastNone"
+        ],
+        "type": "object"
+      },
       "RestSplit": {
         "additionalProperties": false,
         "properties": {
@@ -4693,6 +4899,82 @@
         ],
         "type": "object"
       },
+      "SourceView": {
+        "additionalProperties": false,
+        "properties": {
+          "abstract": {
+            "description": "May be empty",
+            "type": "string"
+          },
+          "addedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "authors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "byUser": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "preprint: not reviewed",
+            "enum": [
+              "journal",
+              "preprint",
+              "book",
+              "other"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "The user's; may be empty",
+            "type": "string"
+          },
+          "published": {
+            "description": "Day, month or year, as the index gives it",
+            "type": "string"
+          },
+          "read": {
+            "description": "The agent has read it since the note was written",
+            "type": "boolean"
+          },
+          "retracted": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "venue": {
+            "description": "Journal, or publisher of a book",
+            "type": "string"
+          }
+        },
+        "required": [
+          "note",
+          "read",
+          "addedAt",
+          "byUser",
+          "id",
+          "title",
+          "authors",
+          "venue",
+          "published",
+          "kind",
+          "abstract",
+          "retracted",
+          "url"
+        ],
+        "type": "object"
+      },
       "StatusView": {
         "additionalProperties": false,
         "properties": {
@@ -4822,13 +5104,18 @@
       "StrategyCard": {
         "additionalProperties": false,
         "properties": {
+          "candidateId": {
+            "description": "The research candidate it came from, whose sources were checked",
+            "maxLength": 64,
+            "type": "string"
+          },
           "dropWhen": {
             "description": "Other reasons to drop it, judged by the user; may be empty",
             "maxLength": 1000,
             "type": "string"
           },
           "evidence": {
-            "description": "Where the idea comes from; may be empty. Nothing checks that a source exists",
+            "description": "Where the idea comes from; may be empty. Nothing checks that a source written here exists",
             "maxLength": 2000,
             "type": "string"
           },
@@ -7996,6 +8283,140 @@
         "summary": "Save a new version of the profile. 409 when another version was saved first",
         "tags": [
           "profile"
+        ]
+      }
+    },
+    "/api/v1/research": {
+      "get": {
+        "operationId": "getResearch",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Papers gathered, and candidates for strategies drawn from them",
+        "tags": [
+          "research"
+        ]
+      }
+    },
+    "/api/v1/research/candidates": {
+      "post": {
+        "operationId": "findCandidates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Have the agent read what is new and propose. Returns at once with the agent's run; may cost money. Registers nothing",
+        "tags": [
+          "research"
+        ]
+      }
+    },
+    "/api/v1/research/papers": {
+      "post": {
+        "operationId": "addPaper",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddPaperInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Add a source of the user's, once an index confirms it exists; or a new note on one",
+        "tags": [
+          "research"
+        ]
+      }
+    },
+    "/api/v1/research/refresh": {
+      "post": {
+        "operationId": "refreshResearch",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Look for new papers now. Free; the server also does it weekly",
+        "tags": [
+          "research"
         ]
       }
     },
