@@ -29,4 +29,5 @@ data/
 .vscode/
 
 # Reference books (copyrighted, local only)
-docs/ref/
+docs/refBooks
+.claude
