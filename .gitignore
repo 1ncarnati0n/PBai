@@ -1,25 +1,44 @@
-# Build output
-# Old Rust build output; safe to delete
-/target/
+# Build output (target/ is from the old Rust app)
 /bin/
+/target/
+
+# Go: test binaries, coverage and profiles, local workspace
+*.test
+*.out
+*.prof
+go.work
+go.work.sum
 
 # Secrets & environment files (keep .env.example tracked)
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
 
 # Local SQLite databases & runtime data
 data/
 *.db
-*.db-wal
-*.db-shm
+*.db-*
 *.sqlite
 *.sqlite3
+*.sqlite-*
+*.sqlite3-*
 
-# Logs & keys
+# Reference books (copyrighted, local only)
+docs/ref/
+docs/refBooks/
+
+# Logs & scratch
 *.log
-*.pem
-*.key
+/tmp/
+__pycache__/
+
+# Claude Code: worktrees and personal settings
+.claude/worktrees/
+.claude/settings.local.json
+CLAUDE.local.md
 
 # OS & editor files
 .DS_Store
@@ -27,6 +46,4 @@ data/
 .LSOverride
 .idea/
 .vscode/
-
-# Reference books (copyrighted, local only)
-docs/ref/
+*.swp
